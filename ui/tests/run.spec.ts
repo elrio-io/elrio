@@ -58,7 +58,7 @@ test("a_run_that_does_not_stop_says_so", async ({ page }) => {
   });
   await page.goto(`/runs/${run}`);
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Stopping");
-  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Asked to stop by the operator");
+  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Asked to stop by a person");
   await expect(page.locator('[data-field="still-stopping"]')).toContainText("older version of elrio");
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   release();

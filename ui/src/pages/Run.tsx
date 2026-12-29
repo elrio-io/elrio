@@ -54,7 +54,7 @@ import { PageHeader } from "../components/ui/PageHeader";
 import { ProgressBar } from "../components/ui/ProgressBar";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { StepRows, type StepRow } from "../components/ui/StepRows";
-import { bytes, duration, failure, pipelineName, runFailure, sourceFailure, stateWord, toneOf, verdictWords, when, who, type Tone } from "../lib/format";
+import { agreedBy, bytes, duration, failure, pipelineName, runFailure, sourceFailure, stateWord, toneOf, verdictWords, when, who, type Tone } from "../lib/format";
 import { allSkipped, builtSheet, shapeOf, toneOfAll, type RunShape } from "../lib/run";
 
 const TONE_TEXT: Record<Tone, string> = {
@@ -179,18 +179,18 @@ function Header({
   }
   // Who stopped it, or asked for that (ARCHITECTURE.md §15).
   if (v.stop) {
-    const agreed = who(v.stop.approved_by, accounts);
+    const agreed = agreedBy(v.stop.approved_by, accounts);
     const asked = v.state === "cancelled" ? "Stopped" : "Asked to stop";
     facts.push(
       <span data-field="run-stop" className="font-semibold text-ink">
-        {`${asked} by ${who(v.stop.by, accounts)}${agreed ? `, ${v.stop.approved_by?.type === "account" ? "approved by" : "agreed in"} ${agreed}` : ""}`}
+        {`${asked} by ${who(v.stop.by, accounts)}${agreed ? `, ${agreed}` : ""}`}
       </span>,
     );
   }
   facts.push(
     `${steps} ${steps === 1 ? "step" : "steps"}${more && tasks === 0 ? "" : ` · ${more ? "at least " : ""}${tasks} ${tasks === 1 ? "task" : "tasks"}`}`,
     `Started ${when(v.started_ms)}${who(v.started_by, accounts) ? ` by ${who(v.started_by, accounts)}` : ""}${
-      v.approved_by ? `, ${v.approved_by.type === "account" ? "approved by" : "agreed in"} ${who(v.approved_by, accounts)}` : ""
+      v.approved_by ? `, ${agreedBy(v.approved_by, accounts)}` : ""
     }`,
   );
   if (v.started_ms != null) facts.push(`${v.ended_ms ? "Took" : "Running for"} ${duration((v.ended_ms ?? now) - v.started_ms)}`);

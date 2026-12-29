@@ -36,7 +36,7 @@ import { Field, inputClass } from "../components/ui/Field";
 import { PageHeader } from "../components/ui/PageHeader";
 import { ProgressBar } from "../components/ui/ProgressBar";
 import { ScrollTable } from "../components/ui/ScrollTable";
-import { day, duration, pipelineName, toneOf, toneOfVerdict, verdictWords, who } from "../lib/format";
+import { agreedBy, day, duration, pipelineName, toneOf, toneOfVerdict, verdictWords, who } from "../lib/format";
 
 type Filter = "all" | RunSummary["state"];
 
@@ -423,7 +423,7 @@ export function Runs() {
                   <span
                     data-field="by"
                     className="block truncate text-ink-2"
-                    title={who(r.approved_by) ? `agreed in ${who(r.approved_by, accounts.data)}` : undefined}
+                    title={agreedBy(r.approved_by, accounts.data)}
                   >
                     {who(r.started_by, accounts.data) ?? "–"}
                   </span>

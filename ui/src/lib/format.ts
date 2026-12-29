@@ -1,14 +1,16 @@
 // Plain words for what the API reports.
 import type { Actor, FailureReason, Account, MachineFault, PipelineRef, RunFailure, SourceFailure, StepState, Verdict } from "../api/types";
 
-/** Who started or agreed to a run, in words. */
+/** Who started or agreed to a run, in words. Without logins, elrio knows only
+ * that it was a person and not an agent: it can't say "you", because several
+ * people may share its database. */
 export function who(a: Actor | null | undefined, accounts: Account[] = []): string | undefined {
   if (!a) return undefined;
   switch (a.type) {
     case "account":
       return accounts.find((p) => p.number === a.account)?.name ?? `account ${a.account}`;
     case "operator":
-      return "the operator";
+      return "a person";
     case "agent":
       if (a.for_account == null) return `agent ${a.name}`;
       return `${a.name}, acting for ${accounts.find((p) => p.number === a.for_account)?.name ?? `account ${a.for_account}`}`;
@@ -17,6 +19,12 @@ export function who(a: Actor | null | undefined, accounts: Account[] = []): stri
     case "web_page":
       return "someone on the web page";
   }
+}
+
+/** Who agreed to what an agent asked for, such as "approved by Sam Okafor". */
+export function agreedBy(a: Actor | null | undefined, accounts: Account[] = []): string | undefined {
+  // A prompt is a place, in an agent's app: elrio can't know who answered it.
+  return a ? `${a.type === "prompt" ? "agreed in" : "approved by"} ${who(a, accounts)}` : undefined;
 }
 
 /** A run's pipeline, such as "rnaseq 1.0", or "rnaseq draft" for files
