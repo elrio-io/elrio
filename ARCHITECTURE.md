@@ -1539,8 +1539,8 @@ and `cancel_orphans` never runs late. The scale hook runs only after the
 database has answered.
 
 **Versions.** `core_types::VERSION` is the release number CI builds in
-(`ELRIO_VERSION`, `0.2.N` for the Nth commit on `main`, so numbers are
-skipped between releases), or the crate version with `-dev`. `RunStarted.engine_version` records it. Every job in
+(`ELRIO_VERSION`, the one after the last release's, such as `0.2.5`), or the
+crate version with `-dev`. `RunStarted.engine_version` records it. Every job in
 `elrio_tasks` carries the `version` of the process that queued it, and
 `claim_with` takes only jobs of the worker's own version (or `''`, queued
 before versions), so a run finishes on the version it started with across

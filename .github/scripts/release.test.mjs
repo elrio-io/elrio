@@ -16,7 +16,7 @@ const job = (name) => release.match(new RegExp(`^  ${name}:\\n((?:    .*\\n|\\n)
 
 test('only a person starts a release, never a merge', () => {
   const triggers = release.match(/^on: *\n((?: .*\n|\n)*)/m)[1];
-  assert.equal(triggers.trim(), 'workflow_dispatch:');
+  assert.deepEqual(triggers.match(/^  \S.*$/gm), ['  workflow_dispatch:']);
 });
 
 /** A GitHub with these releases, and a full run of the tests that ended so. */
@@ -25,19 +25,38 @@ const github = (releases, proof) => (path) => {
   if (path.includes('/jobs?')) return { jobs: [{ name: 'proof', conclusion: proof }] };
   return { workflow_runs: [{ id: 1, event: 'workflow_dispatch' }] };
 };
-const main = { commit: 'abc', count: 37, ref: 'refs/heads/main' };
+const main = { commit: 'abc', ref: 'refs/heads/main', step: 'patch' };
+const releases = (...tags) => tags.map((tag) => ({ tag_name: tag, target_commitish: `commit of ${tag}` }));
 
-test('a release is numbered after its commit, and says whether everything was tested', () => {
-  const before = [{ tag_name: 'v0.2.4' }];
-  assert.deepEqual(start('o/r', main, github(before, 'success')), { version: '0.2.37', tested: true });
-  assert.deepEqual(start('o/r', main, github(before, 'skipped')), { version: '0.2.37', tested: false });
+test('a release takes the next number, and says whether everything was tested', () => {
+  const before = releases('v0.2.4', 'v0.2.1');
+  assert.deepEqual(start('o/r', main, github(before, 'success')), { version: '0.2.5', tested: true });
+  assert.deepEqual(start('o/r', main, github(before, 'skipped')), { version: '0.2.5', tested: false });
+});
+
+test('the next number follows the highest release, whatever order GitHub lists them in', () => {
+  const next = (...tags) => start('o/r', main, github(releases(...tags), 'success')).version;
+  assert.equal(next('v0.2.9', 'v0.2.10', 'v0.2.4'), '0.2.11');
+  assert.equal(next('v0.2.30', 'v0.3.0', 'something-else'), '0.3.1');
+});
+
+test('a bigger step starts the smaller parts again', () => {
+  const next = (step) => start('o/r', { ...main, step }, github(releases('v0.2.4'), 'success')).version;
+  assert.equal(next('minor'), '0.3.0');
+  assert.equal(next('major'), '1.0.0');
+  assert.throws(() => next('huge'), /patch, minor or major/);
+  const offered = release.match(/^        options: \[(.*)\]$/m)[1];
+  assert.equal(offered, 'patch, minor, major');
+  assert.match(release, /^        default: patch$/m);
+  assert.match(job('start'), /^          STEP: \$\{\{ inputs\.step \}\}$/m);
 });
 
 test('a commit that is already released is refused', () => {
-  assert.throws(() => start('o/r', main, github([{ tag_name: 'v0.2.37' }], 'success')), /0\.2\.37 is already released/);
+  const released = [{ tag_name: 'v0.2.4', target_commitish: 'abc' }];
+  assert.throws(() => start('o/r', main, github(released, 'success')), /already released as 0\.2\.4/);
   // A branch is built to try the workflow, and never published.
   const branch = { ...main, ref: 'refs/heads/work/x' };
-  assert.equal(start('o/r', branch, github([{ tag_name: 'v0.2.37' }], 'success')).version, '0.2.37');
+  assert.equal(start('o/r', branch, github(released, 'success')).version, '0.2.5');
 });
 
 test('a release that has not been tested runs every check', () => {

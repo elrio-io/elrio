@@ -8,9 +8,9 @@ name: Release
 # workflow". Merging to main releases nothing, so that a piece of work can go
 # in over several pull requests and reach people once it is whole.
 #
-# It releases the newest commit on main as 0.2.N, where N is the number of
-# commits on main, so numbers are skipped between releases (ARCHITECTURE.md
-# §14.3). Every check runs first, unless all have passed on that commit, and
+# It releases the newest commit on main under the next number, such as 0.2.5
+# after 0.2.4, or 0.3.0 or 1.0.0 when the person asks for a bigger step.
+# Every check runs first, unless all have passed on that commit, and
 # nothing is published if one fails: a pull request's own run leaves some
 # checks out, and never sees the pull requests merged after it. Started on
 # another branch, it tests and builds, and publishes nothing.
@@ -24,6 +24,12 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      step:
+        description: Which part of the number to raise (from 0.2.4, patch gives 0.2.5, minor 0.3.0, major 1.0.0)
+        type: choice
+        options: [patch, minor, major]
+        default: patch
 
 # Each job can only read the code, unless it says otherwise.
 permissions:
@@ -50,14 +56,13 @@ jobs:
       tested: ${{ steps.start.outputs.tested }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - id: start
         run: |
           node .github/scripts/release.mjs > start
           tee -a "$GITHUB_OUTPUT" < start
         env:
           GH_TOKEN: ${{ github.token }}
+          STEP: ${{ inputs.step }}
 
   tests:
     needs: start
