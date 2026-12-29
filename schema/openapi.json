@@ -7734,7 +7734,7 @@
             "description": "The error, in plain words"
           }
         },
-        "summary": "A picture or an HTML report as itself, sealed off: the browser gives it no login, no access to elrio and no internet. `415` for any other file"
+        "summary": "A picture or an HTML report as itself, sealed off: for a frame or an image in a page, with no login and no access to elrio (ARCHITECTURE.md §15.3). `400` when a browser opens it as a whole page, and `415` for any other file"
       }
     },
     "/api/v1/folders": {

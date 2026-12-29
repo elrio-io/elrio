@@ -209,7 +209,7 @@ fn plots_pipeline(root: &Path) -> PathBuf {
             "steps": {
                 "fit": {
                     "env": { "process": {} },
-                    "command": { "script": "toytool concat {outputs.model} {inputs.model} && toytool concat {outputs.genes} {inputs.genes}" },
+                    "command": { "script": "toytool concat {outputs.model} {inputs.model} {inputs.genes} && toytool concat {outputs.genes} {inputs.genes}" },
                     "inputs": { "model": from("model"), "genes": from("genes") },
                     "params": { "padj": "0.05", "contrast": "treated-control" },
                     "outputs": { "model": { "path": "model.rds" }, "genes": { "path": "genes.csv" } }
@@ -241,6 +241,9 @@ const REPORT: &str = r#"<!DOCTYPE html>
 <html><head><title>QC</title></head><body>
 <h1>Quality report</h1><div id="chart"></div><ul id="tried"></ul>
 <script>
+// MultiQC starts so, and draws nothing if this fails.
+const theme = localStorage.getItem("theme") ?? "light";
+localStorage.setItem("theme", theme);
 document.getElementById("chart").textContent = "chart drawn by code";
 const say = (what, how) => {
   const li = document.createElement("li");
@@ -252,8 +255,8 @@ const attempt = async (what, act) => {
   try { await act(); say(what, "did it"); } catch (e) { say(what, "refused"); }
 };
 (async () => {
-  await attempt("cookie", () => document.cookie);
-  await attempt("storage", () => localStorage.length);
+  say("cookie", `[${document.cookie}]`);
+  say("storage", `${localStorage.length} ${localStorage.getItem("secret")}`);
   await attempt("page", () => parent.document.title);
   await attempt("elrio", () => fetch(location.origin === "null" ? new URL("/api/v1/runs", location.href) : "/api/v1/runs", { mode: "no-cors" }));
   await attempt("elsewhere", () => fetch("https://example.com/", { mode: "no-cors" }));

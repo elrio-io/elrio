@@ -1,46 +1,75 @@
-// Reading a CSV or TSV result into rows, for a file's page.
+// Reading a CSV or TSV result into rows, for a file's page. A table with a
+// value in the wrong column is worse than none, so a file that doesn't fit
+// one exactly is not a table, and its page shows it as text.
 
-/** What parts a file's columns, or nothing when it is not a table. The name
- * says so for `.csv` and `.tsv`. Any other text is a table if its first
- * lines all have as many tabs, and at least one. */
-export function separatorOf(name: string, text: string): "," | "\t" | undefined {
-  const lines = text.split("\n", 6).filter((l) => l.trim() !== "");
-  const tabs = lines.map((l) => l.split("\t").length - 1);
-  const tabbed = lines.length > 1 && (tabs[0] ?? 0) > 0 && tabs.slice(0, 5).every((n) => n === tabs[0]);
-  if (/\.csv$/i.test(name)) return tabbed && !lines[0]?.includes(",") ? "\t" : ",";
-  if (/\.(tsv|tab)$/i.test(name)) return "\t";
-  return tabbed ? "\t" : undefined;
-}
+type Separator = "," | ";" | "\t";
 
-/** The rows of a table, at most `most` of them. A cell in quotes may hold
- * the separator, a new line, and a quote written twice. */
-export function rowsOf(text: string, separator: "," | "\t", most: number): string[][] {
+/** The rows of a table, at most `most` of them, or nothing when a quote is
+ * out of place. A cell in quotes may hold the separator, a new line, and a
+ * quote written twice. */
+function rowsOf(text: string, separator: Separator, most: number): string[][] | undefined {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
-  let quoted = false;
-  const endRow = () => {
+  let quoted: "no" | "open" | "closed" = "no";
+  const endCell = () => {
     row.push(cell);
     cell = "";
+    quoted = "no";
+  };
+  const endRow = () => {
+    endCell();
     // An empty line is no row.
     if (row.length > 1 || row[0] !== "") rows.push(row);
     row = [];
   };
   for (let i = text.startsWith("\uFEFF") ? 1 : 0; i < text.length && rows.length < most; i++) {
     const c = text.charAt(i);
-    if (quoted) {
+    if (quoted === "open") {
       if (c !== '"') cell += c;
       else if (text.charAt(i + 1) === '"') {
         cell += '"';
         i++;
-      } else quoted = false;
-    } else if (c === '"' && cell === "") quoted = true;
-    else if (c === separator) {
-      row.push(cell);
-      cell = "";
-    } else if (c === "\n") endRow();
-    else if (c !== "\r") cell += c;
+      } else quoted = "closed";
+    } else if (c === separator) endCell();
+    else if (c === "\n") endRow();
+    else if (c === "\r") continue;
+    else if (quoted === "closed") return undefined;
+    else if (c === '"' && cell === "") quoted = "open";
+    else cell += c;
   }
+  // Never closed: it took in whatever followed.
+  if (quoted === "open") return undefined;
   if (rows.length < most && (cell !== "" || row.length > 0)) endRow();
   return rows;
+}
+
+/** Those rows, if each has as many cells as the headings. R leaves out the
+ * heading of its first column. */
+function fitted(rows: string[][] | undefined): string[][] | undefined {
+  const [head, first, ...rest] = rows ?? [];
+  if (!head || !first || head.length < 2) return undefined;
+  const width = first.length;
+  if (rest.some((r) => r.length !== width)) return undefined;
+  if (head.length === width) return [head, first, ...rest];
+  return head.length === width - 1 ? [["", ...head], first, ...rest] : undefined;
+}
+
+/** What may part the columns, by the file's name: Excel and R save a `.csv`
+ * with semicolons where the decimal sign is a comma. */
+function separators(name: string): Separator[] {
+  return /\.csv$/i.test(name) ? [",", ";", "\t"] : ["\t"];
+}
+
+/** A file as a table: its headings and up to `most` rows, and whether there
+ * are more; nothing when it is not one. `cut` says that `text` is only the
+ * file's start. */
+export function tableOf(name: string, text: string, cut: boolean, most: number): { rows: string[][]; more: boolean } | undefined {
+  // The last line of a file that goes on may be half a line.
+  const whole = cut ? text.slice(0, text.lastIndexOf("\n") + 1) : text;
+  const fits = separators(name).map((s) => fitted(rowsOf(whole, s, most + 2))).filter((r) => r !== undefined);
+  const [rows] = fits;
+  // Two ways to read it: nobody can say which is right.
+  if (!rows || fits.length > 1) return undefined;
+  return { rows: rows.slice(0, most + 1), more: cut || rows.length > most + 1 };
 }

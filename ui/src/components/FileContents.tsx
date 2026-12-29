@@ -8,7 +8,7 @@ import { getFile, viewUrl } from "../api/client";
 import { useFetch } from "../api/useFetch";
 import { cx } from "../lib/cx";
 import { bytes } from "../lib/format";
-import { rowsOf, separatorOf } from "../lib/table";
+import { tableOf } from "../lib/table";
 import { Loading, Problem } from "./common";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
@@ -23,9 +23,7 @@ const isNumber = (s: string | undefined) => s !== undefined && s.trim() !== "" &
 
 function Table({ name, rows, more }: { name: string; rows: string[][]; more: boolean }) {
   const [head = [], ...body] = rows;
-  // R leaves the name of the first column out.
-  const columns = Math.max(...rows.map((r) => r.length));
-  const heads = head.length === columns - 1 ? ["", ...head] : head;
+  const columns = head.length;
   const cells = Array.from({ length: columns }, (_, i) => i);
   const numeric = cells.map((i) => body.length > 0 && body.slice(0, 50).every((r) => isNumber(r[i]) || r[i] === "NA" || r[i] === ""));
   return (
@@ -36,7 +34,7 @@ function Table({ name, rows, more }: { name: string; rows: string[][]; more: boo
             <tr>
               {cells.map((i) => (
                 <th key={i} scope="col" className={cx("sticky top-0 border-b border-line bg-subtle px-4 py-1.5 font-semibold whitespace-nowrap", numeric[i] ? "text-right" : "text-left")}>
-                  {heads[i]}
+                  {head[i]}
                 </th>
               ))}
             </tr>
@@ -70,7 +68,7 @@ function Report({ digest, name }: { digest: string; name: string }) {
     <div className={cx("flex flex-col", full && "fixed inset-0 z-50 bg-surface")}>
       <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-1.5">
         <p className="text-xs text-muted">
-          Sealed off from elrio and the internet, because a report can contain code. Anything that it loads from a website stays blank; download it to see that.
+          Shown sealed off, because a report can contain code: it can't reach your login or anything else in elrio. What it loads from a website stays blank.
         </p>
         <Button variant="quiet" className="ml-auto" aria-pressed={full} onClick={() => setFull(!full)}>
           {full ? "Back to the page" : "Fill the window"}
@@ -100,13 +98,7 @@ export function FileContents({
   const got = file.data;
   const table = useMemo(() => {
     if (!got || "folder" in got || got.shownAs || got.text.includes("\u0000")) return undefined;
-    const separator = separatorOf(name, got.text);
-    if (!separator) return undefined;
-    // The last line of a file that goes on may be half a line.
-    const text = got.truncated ? got.text.slice(0, got.text.lastIndexOf("\n") + 1) : got.text;
-    const rows = rowsOf(text, separator, ROWS + 2);
-    const more = got.truncated || rows.length > ROWS + 1;
-    return rows.length > 1 ? { rows: rows.slice(0, ROWS + 1), more } : undefined;
+    return tableOf(name, got.text, got.truncated, ROWS);
   }, [got, name]);
   if (file.error) return <Problem error={file.error} />;
   if (!got) return <Loading />;

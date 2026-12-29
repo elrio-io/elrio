@@ -14,7 +14,7 @@ use anyhow::{Context as _, Result};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Extension, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Json, Redirect, Response};
@@ -1192,13 +1192,50 @@ async fn file(
 /// What a browser may do with a file that a pipeline made (ARCHITECTURE.md
 /// §15.3). A report's own code runs, and draws its charts, in a page of no
 /// site: it has no login, can read nothing of elrio, and loads and sends
-/// nothing, so only what is inside the file shows.
+/// nothing, but for what [`NO_CONNECTIONS`] says.
 const SEALED: &str = "sandbox allow-scripts; default-src 'none'; \
     script-src 'unsafe-inline' 'unsafe-eval' data: blob:; \
     style-src 'unsafe-inline' data: blob:; img-src data: blob:; \
     font-src data: blob:; media-src data: blob:; worker-src blob:; \
     connect-src data: blob:; form-action 'none'; base-uri 'none'; \
     frame-ancestors 'self'";
+
+/// Shuts the ways out that `SEALED` has no word for: calls between browsers
+/// (WebRTC), and leaving for a website with something in the address. Only
+/// Chromium's browsers know this header, since 2026.
+const NO_CONNECTIONS: (HeaderName, HeaderValue) = (
+    HeaderName::from_static("connection-allowlist"),
+    HeaderValue::from_static("()"),
+);
+
+/// Put before a report's own code. In a page of no site, reading
+/// `localStorage` or a cookie is an error, and MultiQC reads both as it
+/// starts and would draw nothing. This stands in for them, and keeps nothing.
+const STAND_IN_STORAGE: &str = "<script>for(const n of['localStorage','sessionStorage']){\
+    const m=new Map();Object.defineProperty(window,n,{value:{\
+    getItem:k=>m.get(String(k))??null,setItem:(k,v)=>{m.set(String(k),String(v))},\
+    removeItem:k=>{m.delete(String(k))},clear:()=>m.clear(),\
+    key:i=>[...m.keys()][i]??null,get length(){return m.size}}})}\
+    Object.defineProperty(document,'cookie',{get:()=>'',set(){}})</script>";
+
+/// Where an HTML file's own content starts: after its doctype, which has to
+/// stay first, or the browser lays the page out as it did in the 1990s.
+fn after_doctype(start: &[u8]) -> usize {
+    let at = |b: &[u8]| {
+        start
+            .windows(b.len())
+            .position(|w| w.eq_ignore_ascii_case(b))
+    };
+    // One in a comment or after the page's first tag is no doctype.
+    let (Some(doctype), html) = (at(b"<!doctype html"), at(b"<html")) else {
+        return 0;
+    };
+    if html.is_some_and(|h| h < doctype) {
+        return 0;
+    }
+    let end = start.iter().skip(doctype).position(|c| *c == b'>');
+    end.map_or(0, |e| doctype + e + 1)
+}
 
 /// On a file's bytes: what `view_file` would send it as, if it would.
 const SHOWN_AS: &str = "elrio-shown-as";
@@ -1267,18 +1304,36 @@ async fn view_file(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
     Path(digest): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, Fail> {
+    // On elrio's own address, a file could pose as elrio and ask for a
+    // password. A browser says when it opens a whole page.
+    if headers
+        .get("sec-fetch-dest")
+        .is_some_and(|to| to == "document")
+    {
+        return Err(Fail::Bad(format!(
+            "elrio shows this file only inside its own page: open /files/{digest}"
+        )));
+    }
     let (d, store) = visible_file(&app, &caller, &digest).await?;
     let mut pieces = ReaderStream::new(store.stream(&d).await.map_err(EngineError::from)?);
-    let start = start_of(&mut pieces, d).await?;
+    let mut start = start_of(&mut pieces, d).await?;
     let Some(kind) = shown_as(&start) else {
         return Err(Fail::Unsupported(format!(
             "{d} is neither a picture nor an HTML report"
         )));
     };
+    if kind.starts_with("text/html") {
+        let at = after_doctype(&start);
+        start.splice(at..at, STAND_IN_STORAGE.bytes());
+    }
     let first = futures::stream::iter([Ok(axum::body::Bytes::from(start))]);
     Ok((
+        [NO_CONNECTIONS],
         [
+            // An answer kept for the frame is not for a whole page.
+            (header::VARY, "sec-fetch-dest"),
             (header::CONTENT_TYPE, kind),
             (header::CONTENT_SECURITY_POLICY, SEALED),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),

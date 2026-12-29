@@ -2145,15 +2145,34 @@ of elrio, it could start runs in their name. So
 
 - **`Content-Security-Policy: sandbox allow-scripts`** gives it an origin of
   its own. It has no cookies or storage, can't read elrio's pages or answers,
-  and can't open windows, send forms or move the page around it. The header
-  holds also when somebody opens the address by itself.
+  and can't open windows, send forms or move the page around it.
 - **`default-src 'none'`,** with only inline, `data:` and `blob:` content
-  allowed: it loads and sends nothing over the network, so it can't pass on
-  what it holds either. A report that takes its charts library from a website
-  stays partly blank, and the page says so.
+  allowed: it makes no requests. A report that takes its charts library from
+  a website stays partly blank.
+- **`Connection-Allowlist: ()`** shuts the ways out that a policy has no word
+  for: WebRTC calls, and leaving for a website with something in the address.
 - **The page around it** shows it in `<iframe sandbox="allow-scripts">`, and
-  elrio's pages are sent with `frame-src 'self'`. Without that, a report could
-  still leave for a website with its contents in the address.
+  elrio's pages are sent with `frame-src 'self'`, which keeps the frame from
+  leaving in browsers that don't know the header above.
+- **Not as a whole page.** On elrio's own address a file could draw a sign-in
+  box and pose as elrio. `/view` answers 400 when the browser says
+  `Sec-Fetch-Dest: document`, and `Vary` keeps the frame's copy from being
+  used for a page.
+
+**What is left.** Only Chromium's browsers, such as Chrome and Edge, know
+`Connection-Allowlist` (tried with Chromium 159 in December 2026). In Firefox
+and Safari a report's code can still pass on what is in the report itself
+through WebRTC. It can't get at the login or at anything else in elrio there
+either. Taking WebRTC away with code of our own doesn't hold, because a frame
+that the report makes gets a new one. Browsers send `Sec-Fetch-Dest` only over
+https and to this computer, so on a plain `http://` address elsewhere a link
+straight to `/view` does open the file, sandboxed, as a whole page.
+
+**One thing is added to a report:** a script before its own code, after its
+doctype, that stands in for `localStorage`, `sessionStorage` and cookies and
+keeps nothing. Reading those is an error in a sandbox, and MultiQC reads them
+as it starts and would draw no chart. The download is the file as it is
+stored.
 
 The type comes from how the file starts, never from its name, and is one of
 PNG, JPEG, GIF, WebP, SVG and HTML, sent with `nosniff`. Every other file is
@@ -2171,8 +2190,14 @@ otherwise ignores them.
 
 **End results.** `OutputView.read_by_a_step` says whether another step of the
 run read an output, or a file inside it. The run's page lists the others first
-once the run has succeeded. Folders are only looked into after the run ends,
-because each look reads their listings.
+once the run has succeeded. The history has only the fingerprints of what a
+step read, so two files with the same bytes, such as two empty lists of
+warnings, can't be told apart. An output counts as read only if nothing else
+could be meant, or if that is clear for the same output of another sample. A
+result missing from the list is worse than one too many. Folder listings are
+read, several at once, only when a step read a file that no input and no whole
+output explains: on S3 each is a request, and reading all of them took 47
+seconds for a run of 40 folder results.
 
 ## 16. Reuse only when chosen
 
@@ -3029,7 +3054,9 @@ work for people without an agent, who start and follow runs in a browser.
 **HTML reports open in elrio's pages, sealed off.** People had to download each
 MultiQC report to look at it. Switching a report's code off would be simpler,
 but its charts are drawn by that code and would be blank. The seal costs the
-parts that a report loads from websites (§15.3).
+parts that a report loads from websites, and in Firefox and Safari it doesn't
+stop a report from passing on its own contents (§15.3). A downloaded report
+can do that in every browser.
 
 **An agent asks a person before it starts a run, reuses work or publishes a
 version.** Those cost money or decide what others rely on. This is the starting

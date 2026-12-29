@@ -56,13 +56,16 @@ step's settings and software.
 
 A file opens on a page of its own. Pictures, tables and HTML reports are shown there,
 and the page says which step, settings, software and inputs made the file, and whether
-that run was rejected. Of a long table you see the first 1,000 rows. PDFs and other
+that run was rejected. Of a long table you see the first 1,000 rows, and a
+file that doesn't fit into columns exactly is shown as text. PDFs and other
 kinds have to be downloaded.
 
 A report such as MultiQC's contains code, and whoever wrote the code could use it to act
 in your name. elrio therefore shows a report sealed off: its charts work, but it can't
-reach elrio or the internet. If a report loads something from a website, that part stays
-blank. Download the report to see it whole.
+reach your login or anything else in elrio. In Chrome and Edge it can't reach the internet
+either. Firefox and Safari have no setting that stops every way out, so there a report
+written to do harm could still pass on what is in the report itself. If a report loads
+something from a website, that part stays blank. Download the report to see it whole.
 
 If you accept a second run in an analysis, the page tells you that one is already
 accepted, because somebody who takes the accepted results can't tell which of the two to

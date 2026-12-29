@@ -288,7 +288,7 @@ pub const ENDPOINTS: &[Endpoint] = &[
         method: Method::Get,
         body: None,
         path: "/api/v1/files/{digest}/view",
-        summary: "A picture or an HTML report as itself, sealed off: the browser gives it no login, no access to elrio and no internet. `415` for any other file",
+        summary: "A picture or an HTML report as itself, sealed off: for a frame or an image in a page, with no login and no access to elrio (ARCHITECTURE.md §15.3). `400` when a browser opens it as a whole page, and `415` for any other file",
         params: &[DIGEST],
         answer: Answer::Shown,
     },
@@ -923,6 +923,7 @@ pub fn openapi() -> Value {
                 let as_is = json!({ "schema": { "type": "string" } });
                 json!({
                     "200": { "description": "The file, with its own type, sealed off", "content": { "text/html": as_is, "image/*": as_is } },
+                    "400": error,
                     "415": error,
                 })
             }

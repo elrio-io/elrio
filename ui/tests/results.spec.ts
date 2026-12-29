@@ -1,5 +1,7 @@
 // What a run made and what went into it, on its page and on each file's.
+import { createSocket } from "node:dgram";
 import { expect, test, type Page } from "@playwright/test";
+import { tableOf } from "../src/lib/table";
 import { fixture, noBrowserErrors } from "./fixture";
 
 /** Opens one of the results of the run that made one of each kind. */
@@ -90,23 +92,72 @@ test("a_report_draws_but_reaches_neither_elrio_nor_the_internet", async ({ page 
   page.on("response", (r) => {
     if (r.frame() !== page.mainFrame() && !r.url().endsWith("/view")) sent.push(r.url());
   });
+  // A call between browsers, WebRTC, is no request: it shows only here.
+  const calls = createSocket("udp4");
+  let called = 0;
+  calls.on("message", () => called++);
+  const port = await new Promise<number>((done) => calls.bind(0, "127.0.0.1", () => done(calls.address().port)));
+  await page.goto("/");
+  await page.evaluate(() => localStorage.setItem("secret", "elrio's own"));
   await open(page, "report.html");
   const report = page.frameLocator('[data-field="report"]');
   await expect(report.locator("#chart")).toHaveText("chart drawn by code");
   await expect(report.locator("#done")).toBeVisible();
-  for (const what of ["cookie", "storage", "page", "elrio", "elsewhere", "picture", "window", "top"]) {
+  for (const what of ["page", "elrio", "elsewhere", "picture", "window", "top"]) {
     await expect(report.locator(`#${what}`)).toHaveText("refused");
   }
+  // The storage and cookies it finds are stand-ins, with only what it put
+  // there itself.
+  await expect(report.locator("#cookie")).toHaveText("[]");
+  await expect(report.locator("#storage")).toHaveText("1 null");
   expect(sent).toEqual([]);
   // The page around it stands, and the report can't leave for a website
   // with what it holds in the address.
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("report.html");
   const frame = page.frames().find((f) => f !== page.mainFrame());
+  await frame?.evaluate((to) => {
+    const call = `const p = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:${to}" }] });
+      p.createDataChannel("a"); p.createOffer().then((o) => p.setLocalDescription(o));`;
+    (0, eval)(`{${call}}`);
+    // A frame of its own would undo anything that the page took away.
+    const inner = document.createElement("iframe");
+    inner.srcdoc = `<script>${call}</scr` + "ipt>";
+    document.body.append(inner);
+  }, port);
+  await page.waitForTimeout(1_500);
+  expect(called, "WebRTC").toBe(0);
+  calls.close();
   await frame?.evaluate(() => {
     location.href = "https://example.com/?results=secret";
   });
   await page.waitForTimeout(500);
   expect(sent).toEqual([]);
+});
+
+test("a_report_is_not_opened_as_a_page_of_elrios_own_address", async ({ page }) => {
+  await open(page, "report.html");
+  const src = (await page.locator('[data-field="report"]').getAttribute("src")) ?? "";
+  // Also not from the copy that the browser kept for the frame.
+  const answer = await page.goto(src);
+  expect(answer?.status()).toBe(400);
+  await expect(page.locator("body")).toContainText("only inside its own page");
+});
+
+test("a_file_that_does_not_fit_a_table_is_not_shown_as_one", () => {
+  const rows = (name: string, text: string, cut = false) => tableOf(name, text, cut, 1_000)?.rows;
+  const table = [["gene", "lfc", "padj"], ["Pla1", "2,5", "0,001"]];
+  // Excel and R save this where the decimal sign is a comma.
+  expect(rows("a.csv", "gene;lfc;padj\nPla1;2,5;0,001\n")).toEqual(table);
+  expect(rows("a.csv", 'gene,lfc,padj\r\nPla1,"2,5","0,001"\r\n')).toEqual(table);
+  // R leaves out the first heading.
+  expect(rows("a.tsv", "lfc\tpadj\nPla1\t2.5\t0.001\n")).toEqual([["", "lfc", "padj"], ["Pla1", "2.5", "0.001"]]);
+  // One row too long, a quote that never ends, and one that ends too soon.
+  expect(rows("a.csv", "gene,lfc\nPla1,2.5\nPla3,3.1,note\n")).toBeUndefined();
+  expect(rows("a.csv", 'gene,lfc\nPla1,2.5\n"5 prime end,3.1\nPla3,1\n')).toBeUndefined();
+  expect(rows("a.csv", 'gene,lfc\nPla1,"5" end"\n')).toBeUndefined();
+  expect(rows("a.txt", "no table\nat all\n")).toBeUndefined();
+  // The start of a long file ends in half a line.
+  expect(rows("a.csv", "gene,lfc\nPla1,2.5\nPl", true)).toEqual([["gene", "lfc"], ["Pla1", "2.5"]]);
 });
 
 test("a_report_can_fill_the_window_and_go_back", async ({ page }) => {

@@ -1944,6 +1944,14 @@ async fn a_file_is_fetched_only_by_someone_who_can_see_a_run_that_made_or_read_i
             let (status, body) = get(&server, Some(&priya), &path).await;
             assert_eq!(status, StatusCode::OK, "{path}: {body}");
         }
+        // Neither is a picture, which only someone who may see it is told.
+        let path = format!("/api/v1/files/{d}/view");
+        let (status, body) = get(&server, Some(&lee), &path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+        let (status, _) = get(&server, None, &path).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        let (status, body) = get(&server, Some(&priya), &path).await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{path}: {body}");
     }
     let res = http()
         .get(format!(
@@ -3646,11 +3654,10 @@ async fn elrios_own_storage_is_closed_to_everyone_but_admins() {
     let sign_in = testkit::sign_in::start_on_thread(0);
     let sb = Sandbox::with_accounts();
     // Every project's results are in it, whoever may see them.
-    if std::env::var_os("ELRIO_TEST_S3").is_none() {
+    let Some(base) = testkit::s3_base() else {
         eprintln!("skipped: set ELRIO_TEST_S3");
         return;
-    }
-    let base = std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into());
+    };
     let cas = format!("{base}/login-limits/{}", ulid::Ulid::generate());
     // The sandbox added its pipeline without S3.
     sb.ok(&["--cas", &cas, "store", "copy-to-s3"]);

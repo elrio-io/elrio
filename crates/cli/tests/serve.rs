@@ -21,8 +21,8 @@ struct Sandbox {
 
 /// With `ELRIO_TEST_S3`, a fresh S3 prefix for a sandbox's blobs.
 fn test_s3() -> Option<String> {
-    std::env::var_os("ELRIO_TEST_S3")?;
-    let base = std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into());
+    // With ELRIO_TEST_S3 only.
+    let base = testkit::s3_base()?;
     Some(format!(
         "{}/{}",
         base.trim_end_matches('/'),
@@ -224,11 +224,23 @@ impl Answer {
 
 impl Server {
     fn request(&self, method: &str, path: &str) -> Answer {
+        self.request_with(method, path, &[])
+    }
+
+    fn get_with(&self, path: &str, headers: &[(&str, &str)]) -> Answer {
+        self.request_with("GET", path, headers)
+    }
+
+    fn request_with(&self, method: &str, path: &str, headers: &[(&str, &str)]) -> Answer {
+        let more: String = headers
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}\r\n"))
+            .collect();
         let mut s = TcpStream::connect(&self.addr).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         write!(
             s,
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Length: 0\r\nConnection: close\r\n{more}\r\n",
             self.addr
         )
         .unwrap();
@@ -1568,7 +1580,27 @@ fn a_report_is_sent_as_a_page_that_has_no_login_and_no_way_out() {
             Some("application/octet-stream")
         );
         assert_eq!(plain.header("elrio-shown-as"), Some(kind));
-        assert_eq!(plain.body, a.body);
+        if name == "plot" {
+            assert_eq!(plain.body, a.body);
+        } else {
+            // With a stand-in for the browser's storage before its own code,
+            // and after its doctype, which has to come first.
+            let (file, shown) = (
+                String::from_utf8(plain.body).unwrap(),
+                String::from_utf8(a.body.clone()).unwrap(),
+            );
+            let (before, after) = file.split_once("html>").unwrap();
+            assert!(shown.starts_with(&format!("{before}html><script>for(")));
+            assert!(shown.ends_with(&format!("</script>{after}")), "{shown}");
+        }
+        assert_eq!(a.header("connection-allowlist"), Some("()"));
+        // Opened as a whole page, it could pose as elrio.
+        assert_eq!(a.header("vary"), Some("sec-fetch-dest"));
+        let path = format!("/api/v1/files/{}/view", file(name));
+        for (to, status) in [("iframe", 200), ("image", 200), ("document", 400)] {
+            let a = server.get_with(&path, &[("sec-fetch-dest", to)]);
+            assert_eq!(a.status, status, "{name} for {to}");
+        }
     }
     let words = file("words");
     assert_eq!(
