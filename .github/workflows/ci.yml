@@ -94,6 +94,9 @@ jobs:
             node .github/scripts/changes.mjs > needed
           fi
           tee -a "$GITHUB_OUTPUT" < needed
+      - name: No Rust package version under 7 days old
+        if: github.event_name == 'pull_request'
+        run: node .github/scripts/crate-ages.mjs HEAD^1
 
   docs-tests:
     # The Rust tests that read the docs, for a change that needs no others:

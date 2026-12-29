@@ -249,6 +249,11 @@ published less than 7 days ago (`minimumReleaseAge` in their
 can be removed. When upgrading pnpm itself, pin a version at least 7 days
 old too.
 
+Rust package versions must be 7 days old as well. CI checks those that a pull
+request adds to `Cargo.lock`, because Dependabot's can hold newer ones. Set each
+back with `cargo update -p <package> --precise <version>`, or add an exception in
+`.github/scripts/crate-ages.mjs`, with the same three things.
+
 Every commit must pass fmt, clippy with `-D warnings` and the tests. The
 `schema_fresh` test fails if `schema/` is stale, and the `docs` test fails if
 the docs are.
