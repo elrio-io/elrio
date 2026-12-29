@@ -1930,7 +1930,8 @@ answer that comes after a change is thrown away.
 `TableSpec.from_folder` (`FromFolder::Fastq`, `"fastq"`, the only kind),
 which is not part of the plan, so it changes no fingerprint. `columns(spec, table)` lists a
 samplesheet's columns: its key, its file columns, then every other column
-the spec reads (`row.<name>` anywhere in a step, and the columns derived
+the spec reads (an input `from` or variant `by` `row.<name>`, `{row.<name>}`
+where it is filled in, `per`, `where` and `match`, and the columns derived
 columns read) or lists in `accepts`, with `choices` from `accepts`, or else
 when a one-column `lookup` limits it to its map's keys. `pair(files, file_columns)` turns an S3 folder's FASTQ files
 (`.fastq`, `.fq`, either gzipped) into rows. A name ends, before its

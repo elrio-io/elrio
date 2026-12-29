@@ -102,7 +102,7 @@ function optionOf(options: LaunchOption[], p: LaunchProblem): string | undefined
 
 /** What a samplesheet's column holds. */
 function holds(c: SheetColumn): string {
-  if (c.kind === "key") return "a name for the row. Rows with the same name run together, such as two lanes of one sample";
+  if (c.kind === "key") return "a name for the row. Several rows may share one, such as two lanes of one sample";
   if (c.kind === "file") return "a file: its s3:// address, or its path from the samplesheet's folder";
   const choices = (c.choices ?? []).map((v) => v || "nothing");
   if (choices.length === 0) return "a value that the pipeline uses";
