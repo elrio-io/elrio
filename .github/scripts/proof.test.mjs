@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { artifactsFrom, merge, mergeProofs, parseJunit, runsFor, suitesFrom } from './proof.mjs';
+import { artifactsFrom, merge, mergeProofs, parseJunit, runsFor, suitesFrom, testArgs } from './proof.mjs';
 
 const root = '/repo';
 const artifacts = artifactsFrom(
@@ -119,4 +119,14 @@ test('every test runs once with S3, and those that can use either store run agai
   assert.deepEqual(more, []);
   const [one, ...none] = runsFor({ s3: false });
   assert.deepEqual([one.env, one.tests, none], [{ ELRIO_TEST_DOCKER: '1' }, undefined, []]);
+});
+
+test('only a quick run leaves the slow tests out', () => {
+  // The profile's default-filter leaves them out unless nextest is told not to.
+  for (const run of runsFor({ s3: true })) {
+    for (const prebuilt of [true, false]) {
+      assert.ok(testArgs(run, { quick: false, prebuilt }).includes('--ignore-default-filter'));
+      assert.ok(!testArgs(run, { quick: true, prebuilt }).includes('--ignore-default-filter'));
+    }
+  }
 });

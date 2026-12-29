@@ -366,10 +366,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # `changes` and at least one more have to pass: every file needs a check.
       - name: Every check passed, or was not needed
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")'
+          echo "$RESULTS" | jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped") and ([.[] | select(.result == "success")] | length > 1)'
         env:
           RESULTS: ${{ toJSON(needs) }}
 

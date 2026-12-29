@@ -18,7 +18,6 @@ default-filter = '''not (
   + test(=a_launch_that_did_not_start_never_starts_later)
   + test(=a_launch_with_a_large_image_is_given_time_to_start)
   + test(=a_lost_run_is_not_said_to_be_stopping)
-  + test(=an_agent_is_told_that_its_run_is_still_starting)
   + test(=asking_for_the_runs_again_does_not_read_their_histories_again)
   + test(=someone_new_after_a_crash_takes_nobody_for_lost)
   + test(=a_fresh_laptop_goes_from_nothing_to_a_working_database)

@@ -40,4 +40,21 @@ test('it fails unless each check passed or was not needed', () => {
   assert.equal(passes({ changes: 'success', build: 'cancelled', ui: 'skipped' }), false);
   // Every check is skipped when the job that chooses them fails.
   for (const result of ['failure', 'cancelled', 'skipped']) assert.equal(passes({ changes: result, build: 'skipped' }), false, result);
+  // Every change needs at least one check, so none at all is a fault.
+  assert.equal(passes({ changes: 'success', build: 'skipped', ui: 'skipped' }), false);
+});
+
+test('only a pull request leaves tests out', () => {
+  // Without a base to compare with, changes.mjs asks for every check.
+  assert.match(jobs.get('changes'), /^          BASE: \$\{\{ github\.event_name == 'pull_request' && 'HEAD\^1' \|\| '' \}\}$/m);
+  assert.match(jobs.get('tests'), /^          QUICK: \$\{\{ needs\.changes\.outputs\.slow != 'true' && '--quick' \|\| '' \}\}$/m);
+  assert.equal(ci.match(/--quick/g).length, 1);
+});
+
+test('the machines that share the tests run every part of them', () => {
+  for (const [job, option] of [['ui', '--shard='], ['tests', '--partition ']]) {
+    const parts = jobs.get(job).match(/^        part: \[(.*)\]$/m)[1].split(', ');
+    assert.deepEqual(parts, parts.map((_, i) => String(i + 1)), job);
+    assert.ok(jobs.get(job).includes(`${option}\${{ matrix.part }}/${parts.length}`), job);
+  }
 });

@@ -188,10 +188,11 @@ function unpack(folder) {
   fs.copyFileSync(path.join(folder, packed.sources), path.join(unpacked, packed.sources));
 }
 
-/** One test run with cargo-nextest: the binaries' source files, then the tests' results. */
-function testRun({ packages, tests = [], env }, { partition, quick, prebuilt }) {
-  const only = tests.flatMap((t) => ['--test', t]);
-  const what = `${[...packages, ...only].join(' ')} (${Object.keys(env).join(' ')})`;
+/** cargo's names for the tests of a run. */
+const cargoArgs = ({ packages, tests = [] }) => [...packages, ...tests.flatMap((t) => ['--test', t])];
+
+/** nextest's options that choose the tests of a run. */
+export function testArgs({ packages, tests = [] }, { quick, prebuilt }) {
   // Built tests are chosen by name: cargo's own options would build again.
   const args = prebuilt
     ? [
@@ -199,11 +200,19 @@ function testRun({ packages, tests = [], env }, { partition, quick, prebuilt }) 
         '--binaries-metadata', path.join(unpacked, 'binaries-metadata.json'),
         ...(tests.length ? ['-E', tests.map((t) => `binary(=${t})`).join(' + ')] : []),
       ]
-    : [...packages, ...only];
+    : cargoArgs({ packages, tests });
   if (!quick) args.push('--ignore-default-filter');
+  return args;
+}
+
+/** One test run with cargo-nextest: the binaries' source files, then the tests' results. */
+function testRun(run, { partition, quick, prebuilt }) {
+  const { env } = run;
+  const what = `${cargoArgs(run).join(' ')} (${Object.keys(env).join(' ')})`;
+  const args = testArgs(run, { quick, prebuilt });
   const artifacts = prebuilt
     ? new Map(JSON.parse(fs.readFileSync(path.join(unpacked, packed.sources), 'utf8')))
-    : timed(`build ${what}`, () => build([...packages, ...only], env));
+    : timed(`build ${what}`, () => build(cargoArgs(run), env));
   const suites = suitesFrom(nextest(['list', ...args, '--profile', 'proof', '--message-format', 'json'], env), artifacts, repoRoot);
   const junit = path.join(repoRoot, 'target/nextest/proof/junit.xml');
   fs.rmSync(junit, { force: true });

@@ -87,7 +87,9 @@ runs:
   download can change by itself.
 
 GitHub lets nobody merge until the check called `checks` has passed on the
-newest commit. To run everything on a branch, start CI by hand there.
+newest commit. To run everything on a branch, start CI by hand there. If you
+change which branch a pull request goes into, push to it again, because GitHub
+starts no new run and the old pass still counts.
 
 1. Run fmt, clippy and the affected tests locally before you push, and push
    finished work: with every push running CI, many small ones make other pull
