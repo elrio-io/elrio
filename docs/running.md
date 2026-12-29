@@ -56,6 +56,10 @@ read, such as a table of genes or a plot. "Every file" adds the ones in between,
 as trimmed reads. Further down it lists what went into the run: its inputs, and each
 step's settings and software.
 
+A step's page has its log. You can search it, go to the first line that reports an
+error, wrap long lines, and copy or download the whole of it. Below are charts of the
+memory and CPU the step used; point at one to read off a value.
+
 A file opens on a page of its own. Pictures, tables and HTML reports are shown there,
 and the page says which step, settings, software and inputs made the file, and whether
 that run was rejected. Of a long table you see the first 1,000 rows, and a
