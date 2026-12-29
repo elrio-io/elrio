@@ -1140,7 +1140,7 @@ fn fetch(url: &str) -> Answer {
 #[test]
 fn a_download_from_an_s3_store() {
     let Some(sb) = Sandbox::new_s3("toy") else {
-        return; // needs ELRIO_TEST_S3 (LocalStack); CI's proof job sets it
+        return; // needs ELRIO_TEST_S3 (LocalStack); CI sets it
     };
     let run = sb.run();
     let server = sb.serve();
@@ -1168,7 +1168,7 @@ fn a_download_from_an_s3_store() {
 #[test]
 fn looking_at_a_result_in_s3_does_not_copy_it_to_the_server() {
     let Some(sb) = Sandbox::new_s3("toy") else {
-        return; // needs ELRIO_TEST_S3 (LocalStack); CI's proof job sets it
+        return; // needs ELRIO_TEST_S3 (LocalStack); CI sets it
     };
     let run = sb.run();
     // The server machine has a disk of its own, as on AWS.

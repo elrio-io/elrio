@@ -1,4 +1,4 @@
-# cargo-nextest (ARCHITECTURE.md §13): CI's proof jobs run the tests with it,
+# cargo-nextest (ARCHITECTURE.md §13): CI runs the tests with it,
 # because it runs every test binary at once where `cargo test` runs them one
 # after another. Results go to target/nextest/proof/junit.xml, which
 # .github/scripts/proof.mjs reads.
@@ -6,11 +6,23 @@
 fail-fast = false
 # Say which tests are slow, so the log shows what to speed up next.
 slow-timeout = "30s"
-# Left out of a pull request's run unless it changes what they cover
-# (.github/scripts/changes.mjs); the scheduled run on main runs them all.
-# `pipeline_a…` takes over 4 minutes, most of it building a 1.4 GB R image:
-# longer than everything else on its machine.
-default-filter = 'not binary(=expression)'
+# The slowest tests, which a pull request runs only if it changes what they
+# cover (.github/scripts/changes.mjs). All run on main after a merge. A test
+# that protects results, such as one that kills a run, never belongs here.
+#
+# The first line's build containers, up to a 1.4 GB R image, or fetch software.
+# The others wait up to a minute for elrio to give up on something.
+default-filter = '''not (
+  binary(=expression) + binary(=variants) + (binary(=pixi) & package(=cli))
+  + test(=the_rnaseq_pipeline_can_be_added_to_the_catalogue)
+  + test(=a_launch_that_did_not_start_never_starts_later)
+  + test(=a_launch_with_a_large_image_is_given_time_to_start)
+  + test(=a_lost_run_is_not_said_to_be_stopping)
+  + test(=asking_for_the_runs_again_does_not_read_their_histories_again)
+  + test(=someone_new_after_a_crash_takes_nobody_for_lost)
+  + test(=a_fresh_laptop_goes_from_nothing_to_a_working_database)
+  + test(=when_docker_hangs_elrio_soon_says_to_restart_it)
+)'''
 
 [profile.proof.junit]
 path = "junit.xml"

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { artifactsFrom, merge, mergeProofs, parseJunit, s3Tests, suitesFrom } from './proof.mjs';
+import { artifactsFrom, merge, mergeProofs, parseJunit, runsFor, suitesFrom, testArgs } from './proof.mjs';
 
 const root = '/repo';
 const artifacts = artifactsFrom(
@@ -96,7 +96,7 @@ test('a failure in either run counts as failed, and a pass beats not run', () =>
   });
 });
 
-test("two jobs' results combine into one file, with what each ran", () => {
+test("the machines' results combine into one file, with what each ran", () => {
   const docker = { commit: 'c1', time: '2026-12-04T10:00:00.000Z', environment: { docker: true, s3: false }, results: { a: 'passed', b: 'not run' } };
   const s3 = { commit: 'c1', time: '2026-12-04T10:02:00.000Z', environment: { docker: false, s3: true }, results: { b: 'passed', c: 'failed' } };
   assert.deepEqual(mergeProofs([docker, s3]), {
@@ -108,11 +108,25 @@ test("two jobs' results combine into one file, with what each ran", () => {
   assert.throws(() => mergeProofs([docker, { ...s3, commit: 'c2' }]), /different commits/);
 });
 
-test('the S3 half runs every test file that needs S3', () => {
-  // Without ELRIO_TEST_S3 such a test returns early and counts as passed.
-  const files = s3Tests();
-  for (const f of ['remote_store', 'acceptance', 's3_inputs', 'distributed', 'agent', 'install', 'serve', 'sign_in']) {
-    assert.ok(files.includes(f), `${f} is missing from ${files}`);
+test('every test runs once with S3, and those that can use either store run again with a folder', () => {
+  // Without ELRIO_TEST_S3 a test that needs S3 returns early and counts as
+  // passed, so no list says which ones do.
+  const [all, folder, ...more] = runsFor({ s3: true });
+  assert.deepEqual(all.env, { ELRIO_TEST_DOCKER: '1', ELRIO_TEST_S3: '1' });
+  assert.deepEqual(all.tests, undefined);
+  assert.deepEqual(folder.env, { ELRIO_TEST_DOCKER: '1' });
+  assert.deepEqual(folder.tests, ['acceptance', 'distributed']);
+  assert.deepEqual(more, []);
+  const [one, ...none] = runsFor({ s3: false });
+  assert.deepEqual([one.env, one.tests, none], [{ ELRIO_TEST_DOCKER: '1' }, undefined, []]);
+});
+
+test('only a quick run leaves the slow tests out', () => {
+  // The profile's default-filter leaves them out unless nextest is told not to.
+  for (const run of runsFor({ s3: true })) {
+    for (const prebuilt of [true, false]) {
+      assert.ok(testArgs(run, { quick: false, prebuilt }).includes('--ignore-default-filter'));
+      assert.ok(!testArgs(run, { quick: true, prebuilt }).includes('--ignore-default-filter'));
+    }
   }
-  assert.ok(!files.includes('docs'), `${files}`);
 });

@@ -1,27 +1,27 @@
 name: CI
 
-# Not on merges to main, for speed while elrio is young: the pull request's
-# run tests the same code just before. It is to come back, but not yet (issue
-# 81, "Make the repository ready for strangers"). A release does wait for
-# everything here to pass (release.yml).
+# On every push to a pull request, only the checks that its files can affect
+# run (.github/scripts/changes.mjs), without the slowest tests, so that they
+# take minutes. The `checks` job sums them up, and GitHub lets nobody merge
+# until it has passed.
 #
-# Nor on each push to a pull request: adding the label "run CI" to it starts
-# a run of its newest commit, merged into main. The run takes the label off,
-# so that adding it again starts another.
+# After each merge everything runs on main, where nobody waits for it, and a
+# failure opens an issue (.github/scripts/scheduled.mjs). It finds what the
+# pull request's run left out, and two pull requests that each passed but
+# don't work together. Nothing is released from a commit where it hasn't
+# passed (release.yml).
 #
-# For speed too, a pull request runs only the checks that its files can
-# affect (.github/scripts/changes.mjs) and leaves out the slowest test. Early
-# on Mondays and Thursdays, everything runs on main, unless it has already
-# passed on the newest commit, and a failure opens an issue
-# (.github/scripts/scheduled.mjs). A run started by hand, on any branch, runs
-# everything too.
+# Early on Mondays everything runs again even if nothing was merged, because
+# what the tests download can change by itself. A run started by hand, on any
+# branch, runs everything too.
 on:
   pull_request:
-    types: [labeled]
+  push:
+    branches: [main]
   workflow_dispatch:
   workflow_call: # by release.yml, for everything
   schedule:
-    - cron: "23 2 * * 1,4" # UTC
+    - cron: "23 2 * * 1" # UTC
 
 # Each job can only read the code, unless it says otherwise.
 permissions:
@@ -30,36 +30,30 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # cargo-nextest for the proof jobs: at least 7 days old when pinned, as
+  # cargo-nextest for the tests: at least 7 days old when pinned, as
   # for packages (CLAUDE.md).
   NEXTEST_VERSION: 0.9.152
   # Most tests wait (for a step, a log line, a timer) rather than compute,
-  # so nextest runs more of them at once than the runner's 2 cores.
-  NEXTEST_TEST_THREADS: 8
+  # so nextest runs more of them at once than the runner's 4 cores.
+  NEXTEST_TEST_THREADS: 12
   # No debug information: the tests build and link much faster and take a
   # third of the disk. A failed test still says its file and line.
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_DEV_STRIP: symbols
 
-# A newer run of the same pull request cancels the one still going. Any other
-# label is a group of its own, so that adding one cancels nothing. Runs
-# started by hand each run to the end.
+# A push to a pull request cancels the run of the one before it. On main a run
+# goes on to its end, and of the merges meanwhile only the newest waits its
+# turn: it has the others in it. Any other run is on its own.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}-${{ github.event.label.name }}
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && 'main') || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A job that hangs stops after 30 minutes, not GitHub's 6 hours, which are paid.
+  # A job that hangs stops after 30 minutes, not GitHub's 6 hours.
   changes:
-    # Which of the checks below this run needs. Every other job needs this
-    # one, so another label than "run CI" runs nothing.
-    if: github.event_name != 'pull_request' || github.event.label.name == 'run CI'
+    # Which of the checks below this run needs.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: read # to see whether main's newest commit has been tested
-      pull-requests: write # to take the label off
     outputs:
       rust: ${{ steps.changes.outputs.rust }}
       slow: ${{ steps.changes.outputs.slow }}
@@ -67,12 +61,6 @@ jobs:
       docs: ${{ steps.changes.outputs.docs }}
       aws: ${{ steps.changes.outputs.aws }}
     steps:
-      - name: Take the label off
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LABEL: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels/run%20CI
-        run: gh api -X DELETE "$LABEL" --silent || echo "It was off already."
       - uses: actions/checkout@v4
         with:
           # A pull request is tested merged into main: its first parent is
@@ -81,18 +69,9 @@ jobs:
       - run: node --test .github/scripts/*.test.mjs
       - id: changes
         env:
-          EVENT: ${{ github.event_name }}
-          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: |
-          if [ "$EVENT" = pull_request ]; then
-            node .github/scripts/changes.mjs HEAD^1 > needed
-          # If GitHub does not answer, everything runs.
-          elif [ "$EVENT" = schedule ] && [ "$(node .github/scripts/scheduled.mjs tested)" = true ]; then
-            echo "Every check has already passed on this commit."
-            : > needed
-          else
-            node .github/scripts/changes.mjs > needed
-          fi
+          node .github/scripts/changes.mjs $BASE > needed
           tee -a "$GITHUB_OUTPUT" < needed
       - name: No Rust package version under 7 days old
         if: github.event_name == 'pull_request'
@@ -134,6 +113,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: python3 deploy/aws/scripts/test_rotate_db_password.py
@@ -175,6 +156,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: tests
+          # Pull requests read main's cache. If each push saved its own, they
+          # would push main's out of the 10 GB that GitHub keeps.
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Install cargo-nextest
         run: curl -sSfL https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C ~/.cargo/bin
       - uses: actions/setup-node@v4
@@ -197,14 +181,14 @@ jobs:
     # fresh, it builds, and its browser tests pass against a real
     # `elrio serve` over toy runs (crates/cli/tests/ui_fixture.rs). The
     # launch form takes S3 locations only, so LocalStack serves its files.
-    # Split over two machines, by test file, each with its own server.
-    name: ui (${{ matrix.part }}/2)
+    # Split over three machines, by test file, each with its own server.
+    name: ui (${{ matrix.part }}/3)
     needs: [changes, build]
     if: needs.changes.outputs.ui == 'true'
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -261,7 +245,7 @@ jobs:
       - name: Wait for LocalStack
         run: |
           for i in $(seq 1 60); do curl -sf localhost:4566/_localstack/health | grep -q '"s3": "\(available\|running\)"' && break; sleep 1; done
-      - run: pnpm --filter ui test --shard=${{ matrix.part }}/2
+      - run: pnpm --filter ui test --shard=${{ matrix.part }}/3
         env:
           UI_TEST_PREBUILT: 1
       # The style guide's screenshots, compared on Linux only
@@ -277,73 +261,17 @@ jobs:
             ui/playwright-report-screenshots
             ui/test-results
 
-  proof-docker:
-    # Every Rust test, with Docker, run by cargo-nextest. Its results go to the proof job.
-    # The tests are split over three machines that run at once, each running
-    # the tests whose names hash to its part.
-    name: proof-docker (${{ matrix.part }}/3)
+  tests:
+    # The Rust tests, with Docker and with S3 (LocalStack), run by
+    # cargo-nextest. They are split over three machines that run at once, each
+    # running the tests whose names hash to its part.
+    name: tests (${{ matrix.part }}/3)
     needs: [changes, build]
     if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
         part: [1, 2, 3]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: elrio
-          POSTGRES_PASSWORD: elrio
-          POSTGRES_DB: elrio
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U elrio" --health-interval 2s --health-timeout 5s --health-retries 30
-    env:
-      CARGO_TERM_COLOR: never
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install cargo-nextest
-        run: curl -sSfL https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C ~/.cargo/bin
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      # The runner's preinstalled toolkits that nothing here uses take about
-      # 20 GB, and the tests' images need the room. Deleting them takes over
-      # a minute, so it goes on while the tests start.
-      - name: Free disk space
-        run: |
-          df -h /
-          nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
-      - uses: actions/download-artifact@v4
-        with:
-          name: built-tests
-          path: ${{ runner.temp }}/built-tests
-      - run: node .github/scripts/proof.mjs unpack "$RUNNER_TEMP/built-tests"
-      - run: docker pull alpine:3.20
-      - name: Docker diagnostics
-        run: |
-          docker version
-          docker info --format '{{.Driver}} {{.DriverStatus}}'
-          docker image inspect alpine:3.20 --format '{{.Id}} {{.Os}}/{{.Architecture}}'
-      # Each test runs once, with Docker, on one of the three machines.
-      - run: node .github/scripts/proof.mjs collect docker --prebuilt $QUICK --partition ${{ matrix.part }}/3 --out proof-docker-${{ matrix.part }}.json
-        env:
-          QUICK: ${{ needs.changes.outputs.slow != 'true' && '--quick' || '' }}
-      - run: df -h /
-        if: ${{ !cancelled() }}
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: proof-docker-${{ matrix.part }}
-          path: proof-docker-${{ matrix.part }}.json
-
-  proof-s3:
-    # The S3 and multi-worker tests against LocalStack.
-    needs: [changes, build]
-    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -377,27 +305,44 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # The runner's preinstalled toolkits that nothing here uses take about
+      # 20 GB, and the tests' images need the room. Deleting them takes over
+      # a minute, so it goes on while the tests start.
+      - name: Free disk space
+        run: |
+          df -h /
+          nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
       - uses: actions/download-artifact@v4
         with:
           name: built-tests
           path: ${{ runner.temp }}/built-tests
       - run: node .github/scripts/proof.mjs unpack "$RUNNER_TEMP/built-tests"
+      - run: docker pull alpine:3.20
+      - name: Docker diagnostics
+        run: |
+          docker version
+          docker info --format '{{.Driver}} {{.DriverStatus}}'
+          docker image inspect alpine:3.20 --format '{{.Id}} {{.Os}}/{{.Architecture}}'
       - name: Create test bucket
         run: |
           for i in $(seq 1 60); do curl -sf localhost:4566/_localstack/health | grep -q '"s3": "\(available\|running\)"' && break; sleep 1; done
           curl -sf -X PUT localhost:4566/elrio-test
-      - run: node .github/scripts/proof.mjs collect s3 --prebuilt --out proof-s3.json
+      - run: node .github/scripts/proof.mjs collect --prebuilt $QUICK --partition ${{ matrix.part }}/3 --out proof-${{ matrix.part }}.json
+        env:
+          QUICK: ${{ needs.changes.outputs.slow != 'true' && '--quick' || '' }}
+      - run: df -h /
+        if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: proof-s3
-          path: proof-s3.json
+          name: proof-${{ matrix.part }}
+          path: proof-${{ matrix.part }}.json
 
   proof:
-    # Both halves' results in one proof.json. Fails if any test failed. The
-    # scheduled run looks for this job to know that everything passed.
-    needs: [build, proof-docker, proof-s3]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.proof-docker.result != 'skipped' }}
+    # The machines' results in one proof.json, for a run of everything. A
+    # release looks for this job to know that everything passed.
+    needs: [build, tests]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -409,17 +354,33 @@ jobs:
         with:
           pattern: proof-*
           merge-multiple: true
-      - run: node .github/scripts/proof.mjs merge proof-docker-1.json proof-docker-2.json proof-docker-3.json proof-s3.json
+      - run: node .github/scripts/proof.mjs merge proof-1.json proof-2.json proof-3.json
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: proof
           path: target/proof.json
 
+  checks:
+    # The one check that GitHub asks for before a merge. It has to run even
+    # when others fail, because GitHub counts a skipped check as passed.
+    needs: [changes, docs-tests, lint, aws-setup, build, ui, tests, proof]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # `changes` and at least one more have to pass: every file needs a check.
+      - name: Every check passed, or was not needed
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped") and ([.[] | select(.result == "success")] | length > 1)'
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+
   report:
-    # A failed scheduled run opens an issue, so that someone hears of it.
-    needs: [changes, lint, aws-setup, build, ui, proof-docker, proof-s3, proof]
-    if: ${{ always() && github.event_name == 'schedule' }}
+    # A failure on main opens an issue, so that someone hears of it.
+    needs: [changes, lint, aws-setup, build, ui, tests, proof]
+    if: ${{ always() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:

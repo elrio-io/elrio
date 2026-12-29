@@ -2,10 +2,10 @@
 //
 //   node .github/scripts/changes.mjs [<base>]
 //
-// prints `name=true|false` lines for $GITHUB_OUTPUT. Without a base (the
-// scheduled run on main, or a run started by hand) every check is needed. A
-// file that no rule here knows needs every check, so that a new folder is
-// tested too much rather than too little.
+// prints `name=true|false` lines for $GITHUB_OUTPUT. Without a base (a run
+// on main, or one started by hand) every check is needed. A file that no rule
+// here knows needs every check, so that a new folder is tested too much rather
+// than too little.
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -16,10 +16,13 @@ const RULES = [
   // Changes to CI itself try everything.
   [/^\.github\/|^\.config\//, ALL],
   // The packaged-up example pipelines, and what builds and runs their
-  // containers. The slow test (.config/nextest.toml) covers these.
+  // containers; the files of the other slow tests (.config/nextest.toml);
+  // and the code that those are about.
   [/^examples\/.*\.md$/, ['docs']],
-  [/^examples\/expression\//, ['rust', 'slow']],
-  [/^crates\/cli\/tests\/expression\.rs$/, ['rust', 'slow', 'docs']],
+  [/^examples\/(expression|variants)\//, ['rust', 'slow']],
+  [/^tests\/fixtures\/rnaseq\//, ['rust', 'slow', 'ui', 'docs']],
+  [/^crates\/cli\/tests\/(expression|variants|pixi|launch|agent|serve|first_use)\.rs$|^crates\/engine\/tests\/database_restart\.rs$/, ['rust', 'slow', 'ui', 'docs']],
+  [/^crates\/cli\/src\/(serve|db|local|mcp)\.rs$|^crates\/engine\/(src\/(session|migrations)\.rs$|migrations\/)/, ['rust', 'slow', 'ui', 'docs']],
   [/^crates\/engine\/src\/(pixi|builds|images)\.rs$|^crates\/executor-local\/src\/container/, ['rust', 'slow', 'ui', 'docs', 'aws']],
   [/^examples\//, ['rust']],
   // The AWS setup's tests read crates/cli/src/cloud.rs, and the program

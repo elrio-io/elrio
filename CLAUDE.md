@@ -75,24 +75,30 @@ file. The description is what a developer reviews. It lists each change, and
 each leads with what changes for a user, with one concrete example, before any
 detail for engineers.
 
-**CI starts from a label.** Pushing does not start it, to save paid minutes: a
-full run costs about 35 of the 2,000 a month that GitHub includes. So:
+**CI runs by itself.** Nobody should wait long for a test, so there are two
+runs:
 
-1. Run fmt, clippy and the affected tests locally before each commit.
-2. A thread that did not write the pull request reviews it, with the tests run
-   locally.
-3. Once the review is done and its fixes are in, add the label:
-   `gh api repos/elrio-io/elrio/issues/<number>/labels -f 'labels[]=run CI'`. CI
-   tests the newest commit and takes the label off.
-4. If CI fails, fix the cause and test it locally before adding the label again.
-   Any later change to the code needs another run.
+- Every push to a pull request runs the checks that its files can affect
+  (`.github/scripts/changes.mjs`), without the slowest tests. It should take
+  about 5 minutes. A newer push cancels the run before it.
+- After a merge, everything runs on `main`. A failure opens an issue, and
+  fixing it comes before other work, because nothing can be released until
+  `main` passes. Everything also runs early on Mondays, because what the tests
+  download can change by itself.
 
-A pull request is ready to merge only when CI has passed on its newest commit.
-Skipped checks are not a pass: adding any other label shows every check as
-skipped. CI runs only the checks a pull request's files can affect
-(`.github/scripts/changes.mjs`), and leaves the slowest test to a run of
-everything on `main` early on Mondays and Thursdays, which opens an issue if it
-fails. Start CI by hand on a branch to run everything there.
+GitHub lets nobody merge until the check called `checks` has passed on the
+newest commit. To run everything on a branch, start CI by hand there. If you
+change which branch a pull request goes into, push to it again, because GitHub
+starts no new run and the old pass still counts.
+
+1. Run fmt, clippy and the affected tests locally before you push, and push
+   finished work: with every push running CI, many small ones make other pull
+   requests wait for machines.
+2. Someone, or a thread, that did not write the pull request reviews it while CI
+   runs. A pull request that changes only docs needs no such review.
+3. A test that fails now and then is a fault to find, so CI does not retry the
+   Rust tests, and it retries a browser test once. The one bug in elrio that
+   CI found in December 2026 showed up that way.
 
 **Releases are made by hand.** Merging to `main` releases nothing, so that work
 split over several pull requests reaches people once it is whole. To release
@@ -324,8 +330,7 @@ through S3, like separate machines.
   possible, and prefer a little code of our own to a library.
 - **Dependabot** (`.github/dependabot.yml`) opens pull requests for security
   updates as they are needed, and for routine updates once a month. They have
-  no roadmap item and need no docs, and they have not been tested until
-  someone adds `run CI`: no checks, or skipped ones, are not a pass. A
+  no roadmap item and need no docs. A
   JavaScript security update often leaves `pnpm-lock.yaml` out, or fills it
   with unrelated versions under 7 days old, which pnpm refuses. Then put back
   `main`'s lockfile (`git checkout origin/main -- pnpm-lock.yaml`), run
