@@ -1,7 +1,7 @@
 // Every pipeline in the catalogue: its versions, which is the default,
 // where each came from, and what a launch of it needs.
 import { useState, type FormEvent } from "react";
-import { addVersion, allowed, getPermissions, listPipelines, type PipelineListing } from "../api/client";
+import { addVersion, allowed, getPermissions, listPipelines, whyNotStart, type PipelineListing } from "../api/client";
 import type { PipelineSource } from "../api/types";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
@@ -17,7 +17,7 @@ export function source(s: PipelineSource): string {
   return `${s.repository}${folder}, ${s.asked_for} (commit ${s.commit.slice(0, 12)})`;
 }
 
-function Versions({ p }: { p: PipelineListing }) {
+function Versions({ p, start }: { p: PipelineListing; start: boolean }) {
   return (
     <ul>
       {p.versions.map((v) => {
@@ -32,7 +32,7 @@ function Versions({ p }: { p: PipelineListing }) {
                 <Button variant="quiet" to={at}>
                   Graph of steps
                 </Button>
-                {!v.retired && !v.error && <Button to={`${at}/start`}>Start a run</Button>}
+                {start && !v.retired && !v.error && <Button to={`${at}/start`}>Start a run</Button>}
               </div>
             </div>
             <p className="text-xs wrap-anywhere text-muted">From {source(v.source)}</p>
@@ -127,6 +127,7 @@ export function Pipelines() {
   const pipelines = useFetch("pipelines", (signal) => listPipelines(signal));
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const mayAdd = !!permissions.data?.adds_versions && allowed(permissions.data, "publish-version");
+  const start = !!permissions.data && whyNotStart(permissions.data) !== "role";
   const n = pipelines.data?.length ?? 0;
   return (
     <section className="grid gap-4">
@@ -144,7 +145,7 @@ export function Pipelines() {
       {pipelines.data?.map((p) => (
         <div key={p.name} data-pipeline={p.name}>
           <Card title={<span className="font-mono">{p.name}</span>} flush>
-            <Versions p={p} />
+            <Versions p={p} start={start} />
           </Card>
         </div>
       ))}

@@ -293,6 +293,14 @@ export function allowed(p: Permissions | undefined, action: Action): boolean {
   return p?.can?.includes(action) ?? false;
 }
 
+/** Why the person at this page can start no run: the server has starting
+ * switched off, or their role does not start runs. Nothing when they can. */
+export function whyNotStart(p: Permissions | undefined): "off" | "role" | undefined {
+  if (!p) return undefined;
+  if (!p.can_change) return "off";
+  return p.account && !allowed(p, "start-run") ? "role" : undefined;
+}
+
 /** Every account that may log in to a server with logins, and that could once. */
 export function listAccounts(signal?: AbortSignal) {
   return getJson<Account[]>("/accounts", signal);

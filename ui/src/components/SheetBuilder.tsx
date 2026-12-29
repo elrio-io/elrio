@@ -5,6 +5,7 @@
 import { useState } from "react";
 import { tableFromFolder, type BuiltTable } from "../api/client";
 import { Problem } from "./common";
+import { browseFrom, S3Browser } from "./S3Browser";
 import { Banner } from "./ui/Banner";
 import { Button } from "./ui/Button";
 import { cellInputClass, inputClass } from "./ui/Field";
@@ -102,7 +103,14 @@ export function SheetBuilder({
   const [folder, setFolder] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
+  const [browsing, setBrowsing] = useState<string>();
   const id = `folder-${option}`;
+
+  const browse = () => {
+    const from = browseFrom(folder, true);
+    setError("problem" in from ? new Error(from.problem) : undefined);
+    setBrowsing("start" in from ? from.start : undefined);
+  };
 
   const find = async () => {
     setError(undefined);
@@ -209,11 +217,22 @@ export function SheetBuilder({
           placeholder="s3://lab-data/2026-11-10/"
           className={`${inputClass} flex-1`}
         />
+        <Button onClick={browse}>Browse</Button>
         <Button disabled={busy} onClick={() => void find()}>
           Build rows
         </Button>
       </div>
       {error && <Problem error={error} />}
+      {browsing && (
+        <S3Browser
+          key={browsing}
+          start={browsing}
+          onFolder={(l) => {
+            setFolder(l);
+            setBrowsing(undefined);
+          }}
+        />
+      )}
       {sheet && (
         <>
           <p className="text-ink-2">

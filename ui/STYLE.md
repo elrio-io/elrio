@@ -104,3 +104,4 @@ Tests enforce the first three.
    button after it: "Remove the account" and not "OK".
 8. **A run goes by its number everywhere,** such as `RNASEQ-14`
    (`runName`), and by the start of its run ID only if it has none.
+9. **Say at the top what a person can't do,** before they fill anything in.

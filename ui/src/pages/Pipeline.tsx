@@ -2,7 +2,7 @@
 // the chosen step's container, resources and inputs.
 import { useState } from "react";
 import { Link, useParams } from "react-router";
-import { allowed, buildImages, getPermissions, getPipeline, type GraphNode, type ImagesBuilding, type PipelineVersionView } from "../api/client";
+import { allowed, buildImages, getPermissions, getPipeline, whyNotStart, type GraphNode, type ImagesBuilding, type PipelineVersionView } from "../api/client";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
@@ -135,7 +135,7 @@ export function Pipeline() {
         title={`${v.name} ${v.version}`}
         badge={v.retired ? <Badge tone="wait">retired</Badge> : v.default ? <Badge tone="ok">default</Badge> : undefined}
         actions={
-          !v.retired && !v.error ? (
+          !v.retired && !v.error && permissions.data && whyNotStart(permissions.data) !== "role" ? (
             <Button variant="primary" to={`${at}/start`}>
               Start a run
             </Button>

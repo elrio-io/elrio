@@ -113,6 +113,7 @@ test("each_pages_tab_says_what_it_shows", async ({ page }) => {
     ["/projects/atlas", "Tumour atlas · elrio"],
     ["/analyses/1", "Batch 3 quantification · elrio"],
     ["/pipelines/fanout/1.0", "fanout 1.0 · elrio"],
+    ["/pipelines/fanout/1.0/start", "Start fanout 1.0 · elrio"],
     ["/nowhere", "Page not found · elrio"],
   ] as const) {
     await page.goto(path);
@@ -150,6 +151,7 @@ test("an_address_with_nothing_behind_it_says_so_and_leads_on", async ({ page }) 
     ["/analyses/999", "Analysis not found", "See all analyses"],
     ["/projects/nope", "Project not found", "See all projects"],
     ["/pipelines/nope/1.0", "Pipeline not found", "See all pipelines"],
+    ["/pipelines/nope/1.0/start", "Pipeline not found", "See all pipelines"],
     ["/builds/01K00000000000000000000000", "Build not found", "See all builds"],
   ] as const) {
     await page.goto(path);

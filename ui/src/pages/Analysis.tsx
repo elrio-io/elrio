@@ -15,6 +15,7 @@ import {
   renameAnalysis,
   runAddress,
   runName,
+  whyNotStart,
   type Action,
   type AnalysisView,
   type PipelineListing,
@@ -179,7 +180,7 @@ export function Analysis() {
   return (
     <section className="grid gap-4">
       <PageHeader crumbs={[{ label: "Analyses", to: "/analyses" }, { label: <Mono>{a.number}</Mono> }]} title={a.name} facts={facts} />
-      {pipelines.data && <StartRun key={a.number} a={a} pipelines={pipelines.data} />}
+      {pipelines.data && permissions.data && whyNotStart(permissions.data) !== "role" && <StartRun key={a.number} a={a} pipelines={pipelines.data} />}
       {(can("rename-analysis") || can("file-analysis")) && projects.data && (
         <Changes
           key={`${a.number}:${a.name}:${a.project ?? ""}`}

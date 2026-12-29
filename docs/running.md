@@ -56,7 +56,9 @@ can leave the pages open, or show them to others, without worrying that somebody
 starts a run.
 
 To start a run, open a pipeline and press Start a run. Inputs you choose there have
-to be in S3. If the pipeline [allows it](writing-pipelines.md#name-the-inputs), you can
+to be in S3. Browse looks through a bucket once you have typed its address, such as
+`s3://lab-data/`, because elrio doesn't ask S3 which buckets you have. The next time, it
+opens the folder you looked in last. If the pipeline [allows it](writing-pipelines.md#name-the-inputs), you can
 pick a folder of FASTQ files and elrio
 pairs the files into a samplesheet by their names. It shows the files it couldn't
 pair, so that a sample doesn't go missing without anyone noticing. Before anything
