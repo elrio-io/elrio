@@ -68,12 +68,10 @@ jobs:
     needs: start
     if: needs.start.outputs.tested != 'true'
     uses: ./.github/workflows/ci.yml
-    # All that ci.yml's jobs ask for, or GitHub refuses to start it. The two
-    # that write do so only for a pull request or a scheduled run.
+    # All that ci.yml's jobs ask for, or GitHub refuses to start it. The one
+    # that writes runs only after a merge and on Mondays.
     permissions:
       contents: read
-      actions: read
-      pull-requests: write
       issues: write
 
   build:

@@ -14,6 +14,7 @@ const runs = (...list) => (path) => {
 
 test('a commit counts as tested once a full run has passed on it', () => {
   assert.equal(tested('o/r', 'abc', runs(['schedule', 'success'])), true);
+  assert.equal(tested('o/r', 'abc', runs(['push', 'success'])), true);
   assert.equal(tested('o/r', 'abc', runs(['schedule', 'skipped'], ['workflow_dispatch', 'success'])), true);
 });
 

@@ -19,8 +19,7 @@ const entry = (ecosystem, folders, group, { routine = true, ignore = '' } = {}) 
     directories: [${folders.join(', ')}]
     schedule:
       interval: monthly
-${routine ? '    cooldown:\n      default-days: 7\n' : '    open-pull-requests-limit: 0\n'}    labels: [no label]
-    assignees: [speizerj]
+${routine ? '    cooldown:\n      default-days: 7\n' : '    open-pull-requests-limit: 0\n'}    assignees: [speizerj]
 ${ignore}    groups:
       ${group}-security:
         applies-to: security-updates

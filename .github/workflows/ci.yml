@@ -1,27 +1,27 @@
 name: CI
 
-# Not on merges to main, for speed while elrio is young: the pull request's
-# run tests the same code just before. It is to come back, but not yet (issue
-# 81, "Make the repository ready for strangers"). A release does wait for
-# everything here to pass (release.yml).
+# On every push to a pull request, only the checks that its files can affect
+# run (.github/scripts/changes.mjs), without the slowest tests, so that they
+# take minutes. The `checks` job sums them up, and GitHub lets nobody merge
+# until it has passed.
 #
-# Nor on each push to a pull request: adding the label "run CI" to it starts
-# a run of its newest commit, merged into main. The run takes the label off,
-# so that adding it again starts another.
+# After each merge everything runs on main, where nobody waits for it, and a
+# failure opens an issue (.github/scripts/scheduled.mjs). It finds what the
+# pull request's run left out, and two pull requests that each passed but
+# don't work together. Nothing is released from a commit where it hasn't
+# passed (release.yml).
 #
-# For speed too, a pull request runs only the checks that its files can
-# affect (.github/scripts/changes.mjs) and leaves out the slowest test. Early
-# on Mondays and Thursdays, everything runs on main, unless it has already
-# passed on the newest commit, and a failure opens an issue
-# (.github/scripts/scheduled.mjs). A run started by hand, on any branch, runs
-# everything too.
+# Early on Mondays everything runs again even if nothing was merged, because
+# what the tests download can change by itself. A run started by hand, on any
+# branch, runs everything too.
 on:
   pull_request:
-    types: [labeled]
+  push:
+    branches: [main]
   workflow_dispatch:
   workflow_call: # by release.yml, for everything
   schedule:
-    - cron: "23 2 * * 1,4" # UTC
+    - cron: "23 2 * * 1" # UTC
 
 # Each job can only read the code, unless it says otherwise.
 permissions:
@@ -41,25 +41,19 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_DEV_STRIP: symbols
 
-# A newer run of the same pull request cancels the one still going. Any other
-# label is a group of its own, so that adding one cancels nothing. Runs
-# started by hand each run to the end.
+# A push to a pull request cancels the run of the one before it. On main a run
+# goes on to its end, and of the merges meanwhile only the newest waits its
+# turn: it has the others in it. Any other run is on its own.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}-${{ github.event.label.name }}
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && 'main') || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A job that hangs stops after 30 minutes, not GitHub's 6 hours, which are paid.
+  # A job that hangs stops after 30 minutes, not GitHub's 6 hours.
   changes:
-    # Which of the checks below this run needs. Every other job needs this
-    # one, so another label than "run CI" runs nothing.
-    if: github.event_name != 'pull_request' || github.event.label.name == 'run CI'
+    # Which of the checks below this run needs.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: read # to see whether main's newest commit has been tested
-      pull-requests: write # to take the label off
     outputs:
       rust: ${{ steps.changes.outputs.rust }}
       slow: ${{ steps.changes.outputs.slow }}
@@ -67,12 +61,6 @@ jobs:
       docs: ${{ steps.changes.outputs.docs }}
       aws: ${{ steps.changes.outputs.aws }}
     steps:
-      - name: Take the label off
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LABEL: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels/run%20CI
-        run: gh api -X DELETE "$LABEL" --silent || echo "It was off already."
       - uses: actions/checkout@v4
         with:
           # A pull request is tested merged into main: its first parent is
@@ -81,18 +69,9 @@ jobs:
       - run: node --test .github/scripts/*.test.mjs
       - id: changes
         env:
-          EVENT: ${{ github.event_name }}
-          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: |
-          if [ "$EVENT" = pull_request ]; then
-            node .github/scripts/changes.mjs HEAD^1 > needed
-          # If GitHub does not answer, everything runs.
-          elif [ "$EVENT" = schedule ] && [ "$(node .github/scripts/scheduled.mjs tested)" = true ]; then
-            echo "Every check has already passed on this commit."
-            : > needed
-          else
-            node .github/scripts/changes.mjs > needed
-          fi
+          node .github/scripts/changes.mjs $BASE > needed
           tee -a "$GITHUB_OUTPUT" < needed
 
   docs-tests:
@@ -131,6 +110,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: python3 deploy/aws/scripts/test_rotate_db_password.py
@@ -172,6 +153,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: tests
+          # Pull requests read main's cache. If each push saved its own, they
+          # would push main's out of the 10 GB that GitHub keeps.
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Install cargo-nextest
         run: curl -sSfL https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C ~/.cargo/bin
       - uses: actions/setup-node@v4
@@ -391,10 +375,10 @@ jobs:
           path: proof-s3.json
 
   proof:
-    # Both halves' results in one proof.json. Fails if any test failed. The
-    # scheduled run looks for this job to know that everything passed.
+    # Both halves' results in one proof.json, for a run of everything. A
+    # release looks for this job to know that everything passed.
     needs: [build, proof-docker, proof-s3]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.proof-docker.result != 'skipped' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -413,10 +397,25 @@ jobs:
           name: proof
           path: target/proof.json
 
+  checks:
+    # The one check that GitHub asks for before a merge. It has to run even
+    # when others fail, because GitHub counts a skipped check as passed.
+    needs: [changes, docs-tests, lint, aws-setup, build, ui, proof-docker, proof-s3, proof]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every check passed, or was not needed
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")'
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+
   report:
-    # A failed scheduled run opens an issue, so that someone hears of it.
+    # A failure on main opens an issue, so that someone hears of it.
     needs: [changes, lint, aws-setup, build, ui, proof-docker, proof-s3, proof]
-    if: ${{ always() && github.event_name == 'schedule' }}
+    if: ${{ always() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
