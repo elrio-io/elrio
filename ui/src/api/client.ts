@@ -32,6 +32,7 @@ import type {
   Provenance,
   Readings,
   RunChanged,
+  RunCounts,
   RunStopping,
   RunSummary,
   RunView,
@@ -75,6 +76,7 @@ export type {
   ProjectView,
   Provenance,
   Readings,
+  RunCounts,
   RunSummary,
   RunView,
   StreamReading,
@@ -132,7 +134,7 @@ export function stepName(step: string, key?: string): string {
 }
 
 export function listRuns(
-  opts: { before?: string; limit?: number; project?: string; analysis?: number } = {},
+  opts: { before?: string; limit?: number; project?: string; analysis?: number; state?: RunSummary["state"] } = {},
   signal?: AbortSignal,
 ) {
   const q = new URLSearchParams();
@@ -140,8 +142,14 @@ export function listRuns(
   if (opts.limit) q.set("limit", String(opts.limit));
   if (opts.project) q.set("project", opts.project);
   if (opts.analysis) q.set("analysis", String(opts.analysis));
+  if (opts.state) q.set("state", opts.state);
   const qs = q.toString();
   return getJson<RunSummary[]>(`/runs${qs ? `?${qs}` : ""}`, signal);
+}
+
+/** How many runs there are, in a project when it is given, and at each state. */
+export function countRuns(project?: string, signal?: AbortSignal) {
+  return getJson<RunCounts>(`/runs/counts${project ? `?project=${encodeURIComponent(project)}` : ""}`, signal);
 }
 
 export function getRun(run: string, signal?: AbortSignal) {
@@ -158,6 +166,12 @@ export function listProjects(signal?: AbortSignal) {
  * Pages show `RNASEQ-14`. */
 export function runAddress(r: { run_id: string; number?: string | null }): string {
   return `/runs/${r.number?.toLowerCase() ?? r.run_id}`;
+}
+
+/** What pages call a run: its number, such as `RNASEQ-14`, or the start of
+ * its run ID if it has none. */
+export function runName(r: { run_id: string; number?: string | null }): string {
+  return r.number ?? r.run_id.slice(0, 12);
 }
 
 export function listAnalyses(signal?: AbortSignal) {

@@ -19,6 +19,7 @@ import {
   runAddress,
   getAnalysis,
   setRunAnalysis,
+  runName,
   setRunTitle,
   signOff,
   stepPath,
@@ -36,6 +37,7 @@ import { StopRun } from "../components/StopRun";
 import { WaitingLaunch } from "../components/WaitingLaunch";
 import { Loading, Mono, Problem } from "../components/common";
 import { peakMb, ranMs, StepDetail, stepTime, type Reading } from "../components/StepDetail";
+import { ErrorPage } from "../components/ErrorPage";
 import { NotUpdating } from "../components/NotUpdating";
 import { Badge } from "../components/ui/Badge";
 import { Banner } from "../components/ui/Banner";
@@ -85,15 +87,16 @@ function failureTitle(failed: StepView[], skipped: string[]): string {
 /** "93 done · 3 failed", "96 of 96 done", "not run: quant failed". */
 function countWords(list: StepView[], why?: string): string {
   const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
-  const [ok, bad, run] = [n("ok"), n("bad"), n("run")];
+  const [ok, bad, run, cut] = [n("ok"), n("bad"), n("run"), n("warn")];
   const queued = list.filter((s) => s.state === "queued").length;
   if (list.length > 0 && list.every((s) => s.state === "skipped")) return why ? `not run: ${why}` : "not run";
   if (list.length === 1) return stateWord(list[0]?.state ?? "pending");
-  if (bad === 0 && run === 0 && queued === 0) return `${ok} of ${list.length} done`;
+  if (bad === 0 && run === 0 && queued === 0 && cut === 0) return `${ok} of ${list.length} done`;
   const parts = [`${ok} done`];
   if (run) parts.push(`${run} running`);
   if (queued) parts.push(`${queued} waiting for a machine`);
   if (bad) parts.push(`${bad} failed`);
+  if (cut) parts.push(`${cut} cancelled`);
   return parts.join(" · ");
 }
 
@@ -120,6 +123,7 @@ function Header({
 }) {
   const pv = v.pipeline_version;
   const tasks = Object.keys(v.steps).length;
+  const nameOf = (r: string) => runName({ run_id: r, number: v.numbers?.[r] });
   const facts: ReactNode[] = [];
   // Where it is filed, and what it is for (ARCHITECTURE.md §18).
   if (v.analysis) {
@@ -145,7 +149,7 @@ function Header({
   if (v.title) facts.push(<span data-field="run-title" className="font-semibold text-ink">{v.title}</span>);
   // Its verdict within its analysis (ARCHITECTURE.md §18).
   if (v.verdict) {
-    const [first, ...rest] = verdictWords(v.verdict.verdict).split(": ");
+    const [first, ...rest] = verdictWords(v.verdict.verdict, nameOf).split(": ");
     const by = who(v.verdict.by, accounts);
     facts.push(
       <span data-field="run-verdict" className="font-semibold text-ink">
@@ -190,9 +194,9 @@ function Header({
   if (v.reuse_from) {
     facts.push(
       <span data-field="reuse-from">
-        Reuses steps from run{" "}
-        <Link to={`/runs/${v.reuse_from}`} className="font-mono text-link">
-          {v.reuse_from}
+        Reuses steps from{" "}
+        <Link to={runAddress({ run_id: v.reuse_from, number: v.numbers?.[v.reuse_from] })} className="font-mono text-link">
+          {nameOf(v.reuse_from)}
         </Link>
       </span>,
     );
@@ -210,6 +214,7 @@ function Header({
         { label: <Mono>{id}</Mono> },
       ]}
       title={title}
+      tab={[id, v.title ?? what].filter(Boolean).join(" · ")}
       badge={
         <span data-field="run-state">
           <Badge tone={toneOf(v.state)}>{state}</Badge>
@@ -537,7 +542,7 @@ export function Run() {
     if (view.error instanceof ApiError && view.error.status === 404) {
       return <WaitingLaunch run={run} notFound={view.error} onStarted={view.reload} />;
     }
-    return <Problem error={view.error} />;
+    return <ErrorPage error={view.error} what="run" name={run} on={{ label: "See all runs", to: "/" }} />;
   }
   if (!view.data)
     return (
@@ -575,13 +580,13 @@ export function Run() {
       children: many ? (
         <StepTasks run={run} group={group} list={list} now={now} readings={readings} />
       ) : single ? (
-        <StepDetail run={run} s={single} reading={readings[single.name]} now={now} named={false} />
+        <StepDetail run={run} numbers={v.numbers} s={single} reading={readings[single.name]} now={now} named={false} />
       ) : null,
     };
   });
   const tally = (t: Tone) => ordered.filter((s) => toneOf(s.state) === t).length;
   const queued = ordered.filter((s) => s.state === "queued").length;
-  const others = tally("wait") + tally("warn") - queued;
+  const others = tally("wait") - queued;
 
   return (
     <div className="grid gap-4">
@@ -692,6 +697,7 @@ export function Run() {
             <span className="font-semibold text-ok-ink">{tally("ok")} done</span>
             {tally("run") > 0 && <span className="font-semibold text-run-ink">{tally("run")} running</span>}
             {tally("bad") > 0 && <span className="font-semibold text-bad-ink">{tally("bad")} failed</span>}
+            {tally("warn") > 0 && <span className="font-semibold text-warn-ink">{tally("warn")} cancelled</span>}
             {queued > 0 && <span>{queued} waiting for a machine</span>}
             {others > 0 && <span>{others} waiting or not run</span>}
           </p>

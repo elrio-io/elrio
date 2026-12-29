@@ -2,16 +2,16 @@
 // menu button above the page. On a server with logins, the sidebar names
 // who is logged in, with a Sign out button (ARCHITECTURE.md §19).
 import { useState, type ReactNode } from "react";
-import { NavLink } from "react-router";
+import { Link, NavLink, useLocation } from "react-router";
 import { getPermissions, signOut, type Account } from "../../api/client";
 import { useFetch } from "../../api/useFetch";
 import { cx } from "../../lib/cx";
 
-const LINKS: { to: string; label: string; end?: boolean; icon: ReactNode }[] = [
+const LINKS: { to: string; label: string; /** Other pages that belong to it. */ also?: string[]; icon: ReactNode }[] = [
   {
     to: "/",
     label: "Runs",
-    end: true,
+    also: ["/runs", "/files"],
     icon: <path d="M2 4h12M2 8h12M2 12h8" />,
   },
   {
@@ -76,28 +76,32 @@ const REQUESTS: (typeof LINKS)[number] = {
 };
 
 function Nav({ onPick, accounts }: { onPick?: () => void; accounts: boolean }) {
+  const { pathname } = useLocation();
+  const under = (part: string) => pathname === part || (part !== "/" && pathname.startsWith(`${part}/`));
   return (
     <ul className="grid gap-0.5">
-      {(accounts ? [...LINKS, REQUESTS, AGENTS, ACCOUNTS] : LINKS).map((l) => (
+      {(accounts ? [...LINKS, REQUESTS, AGENTS, ACCOUNTS] : LINKS).map((l) => {
+        // The pages of one run, one project and so on belong to its list.
+        const here = [l.to, ...(l.also ?? [])].some(under);
+        return (
         <li key={l.to}>
-          <NavLink
+          <Link
             to={l.to}
-            end={l.end}
             onClick={onPick}
-            className={({ isActive }) =>
-              cx(
-                "flex items-center gap-2 rounded-md px-2 py-1.5",
-                isActive ? "bg-selected font-semibold text-selected-ink" : "text-ink-2 hover:bg-subtle",
-              )
-            }
+            aria-current={pathname === l.to ? "page" : here ? "true" : undefined}
+            className={cx(
+              "flex items-center gap-2 rounded-md px-2 py-1.5",
+              here ? "bg-selected font-semibold text-selected-ink" : "text-ink-2 hover:bg-subtle",
+            )}
           >
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
               {l.icon}
             </svg>
             {l.label}
-          </NavLink>
+          </Link>
         </li>
-      ))}
+        );
+      })}
     </ul>
   );
 }

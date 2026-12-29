@@ -481,6 +481,46 @@ fn reclaimed_run(db: &str) -> String {
     run.to_string()
 }
 
+/// Runs from before all the others, written straight into the history: 50,
+/// a whole page of the runs list, of which only the oldest failed.
+fn old_runs(db: &str) -> String {
+    use core_types::event::{Event, RunStatus};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let log = engine::eventlog::EventLog::connect(db).await.unwrap();
+        let mut oldest = None;
+        for _ in 0..50 {
+            let run = core_types::ids::RunId::new();
+            let oldest = *oldest.get_or_insert(run);
+            for e in [
+                Event::RunStarted {
+                    plan_hash: core_types::Digest::of_blob(b"an old plan"),
+                    engine_version: "fixture".into(),
+                    executor: "process".into(),
+                    bindings: Default::default(),
+                    reuse: None,
+                    pipeline: None,
+                    samplesheets: Default::default(),
+                    started_by: None,
+                    approved_by: None,
+                    pipeline_version: None,
+                },
+                Event::RunFinished {
+                    status: if run == oldest {
+                        RunStatus::Failed
+                    } else {
+                        RunStatus::Succeeded
+                    },
+                    reason: None,
+                },
+            ] {
+                log.append(run, e).await.unwrap();
+            }
+        }
+        oldest.unwrap().to_string()
+    })
+}
+
 #[test]
 #[ignore = "the browser tests' server; run by ui/playwright.config.ts"]
 fn serve_the_ui_fixture() {
@@ -534,6 +574,7 @@ fn serve_the_ui_fixture() {
     }
 
     // Finished before the tests start, oldest first.
+    let oldest = old_runs(&db);
     let big = pipeline(
         &root,
         "big",
@@ -621,6 +662,7 @@ fn serve_the_ui_fixture() {
         );
     }
     let runs = json!({
+        "oldest": oldest,
         "lost": lost_run(&db),
         "reclaimed": reclaimed_run(&db),
         "big": run(&big),

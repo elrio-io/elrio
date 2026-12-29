@@ -146,12 +146,11 @@ test("a_64_mib_log_scrolls", async ({ page }) => {
 });
 
 test("a_reused_step_links_to_its_source_runs_log", async ({ page }) => {
-  const { reused, ok } = fixture().runs;
-  await page.goto(`/runs/${reused}/steps/repeat`);
-  const from = page.getByRole("link", { name: ok });
-  await expect(page.getByText(/This step was reused from run/)).toBeVisible();
-  await from.click();
-  await expect(page).toHaveURL(new RegExp(`/runs/${ok}/steps/repeat$`));
+  await page.goto(`/runs/${fixture().runs.reused}/steps/repeat`);
+  const words = page.getByText(/^This step was reused from/);
+  await expect(words).toBeVisible();
+  await words.getByRole("link", { name: fixture().numbers.ok ?? "" }).click();
+  await expect(page).toHaveURL(new RegExp(`/runs/${runAt("ok")}/steps/repeat$`));
   await expect(page.locator('[data-field="log"]')).toContainText("hello");
 });
 

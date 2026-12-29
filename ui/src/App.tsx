@@ -2,7 +2,8 @@
 // each project's runs, the analyses and each analysis's runs, a run, a step, a file, the pipelines, a pipeline's graph of steps, its launch form,
 // the image builds and one build, and the style guide, each at its own
 // address, inside the sidebar.
-import { Route, Routes } from "react-router";
+import { Route, Routes, useLocation } from "react-router";
+import { ErrorPage } from "./components/ErrorPage";
 import { AppShell } from "./components/ui/AppShell";
 import { Analyses } from "./pages/Analyses";
 import { Analysis } from "./pages/Analysis";
@@ -21,8 +22,8 @@ import { Runs } from "./pages/Runs";
 import { Step } from "./pages/Step";
 import { StyleGuide } from "./pages/StyleGuide";
 
-function Placeholder({ title }: { title: string }) {
-  return <h1 className="text-xl font-semibold">{title}</h1>;
+function Nowhere() {
+  return <ErrorPage what="page" name={useLocation().pathname} on={{ label: "See all runs", to: "/" }} />;
 }
 
 export function App() {
@@ -49,7 +50,7 @@ export function App() {
           <Route path="/builds" element={<Builds />} />
           <Route path="/builds/:build" element={<Build />} />
           <Route path="/style" element={<StyleGuide />} />
-          <Route path="*" element={<Placeholder title="Not found" />} />
+          <Route path="*" element={<Nowhere />} />
         </Routes>
     </AppShell>
   );

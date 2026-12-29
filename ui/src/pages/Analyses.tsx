@@ -11,7 +11,7 @@ import { Card } from "../components/ui/Card";
 import { Field, inputClass } from "../components/ui/Field";
 import { PageHeader } from "../components/ui/PageHeader";
 import { ScrollTable } from "../components/ui/ScrollTable";
-import { when } from "../lib/format";
+import { day } from "../lib/format";
 
 function AddAnalysis({ projects }: { projects: ProjectView[] }) {
   const navigate = useNavigate();
@@ -117,7 +117,7 @@ export function Analyses() {
                   </span>
                 ),
               },
-              { key: "created", label: "Added", width: 1.2, cell: (a) => <span className="text-ink-2">{when(a.created_ms)}</span> },
+              { key: "created", label: "Added", width: 1.2, cell: (a) => <span className="text-ink-2">{day(a.created_ms)}</span> },
             ]}
           />
         </Card>

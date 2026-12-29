@@ -11,7 +11,7 @@ import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { PageHeader } from "../components/ui/PageHeader";
-import { who } from "../lib/format";
+import { day, who } from "../lib/format";
 
 /** What a request asks, in words: its summary while it waits, otherwise
  * what the history keeps. */
@@ -125,7 +125,7 @@ export function Requests() {
                       {stateWords(r, names)}
                     </Badge>
                   </span>
-                  <span className="text-xs text-muted">{new Date(r.asked_ms).toLocaleString("en-GB")}</span>
+                  <span className="text-xs text-muted">{day(r.asked_ms)}</span>
                 </div>
                 <p className="text-ink-2">{asks(r)}</p>
                 {r.state === "waiting" && <Answer r={r} permissions={permissions.data} onAnswered={requests.reload} />}

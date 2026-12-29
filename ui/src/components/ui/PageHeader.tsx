@@ -1,6 +1,6 @@
 // The top of a page: where it is, what it is, its state, what can be done,
 // and a line of facts.
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { Link } from "react-router";
 
 export interface Crumb {
@@ -8,9 +8,13 @@ export interface Crumb {
   to?: string;
 }
 
+/** What the browser's tab says while a page shows nothing of its own yet. */
+const NO_TITLE = "elrio";
+
 export function PageHeader({
   crumbs = [],
   title,
+  tab = typeof title === "string" ? title : undefined,
   description,
   badge,
   actions,
@@ -18,6 +22,9 @@ export function PageHeader({
 }: {
   crumbs?: Crumb[];
   title: ReactNode;
+  /** What the browser's tab and history call the page: its title, unless
+   * another says more there, such as a run's own title. */
+  tab?: string;
   /** A short line beside the title, cut off with "…" when there is no room. */
   description?: string;
   badge?: ReactNode;
@@ -25,6 +32,12 @@ export function PageHeader({
   actions?: ReactNode;
   facts?: ReactNode[];
 }) {
+  useEffect(() => {
+    document.title = tab ? `${tab} · ${NO_TITLE}` : NO_TITLE;
+    return () => {
+      document.title = NO_TITLE;
+    };
+  }, [tab]);
   return (
     <header
       data-component="PageHeader"

@@ -11,6 +11,7 @@ import { Card } from "../components/ui/Card";
 import { Field, inputClass } from "../components/ui/Field";
 import { PageHeader } from "../components/ui/PageHeader";
 import { ScrollTable } from "../components/ui/ScrollTable";
+import { day } from "../lib/format";
 
 function MakeKey({ onMade }: { onMade: () => void }) {
   const [agent, setAgent] = useState("");
@@ -134,7 +135,7 @@ export function Agents() {
                     <span className="font-semibold text-ink">{k.agent}</span>
                   ),
               },
-              { key: "made", label: "Key made", width: 1.4, cell: (k) => new Date(k.created_ms).toLocaleString("en-GB") },
+              { key: "made", label: "Key made", width: 1.4, cell: (k) => day(k.created_ms) },
               {
                 key: "ends",
                 label: "Ends",

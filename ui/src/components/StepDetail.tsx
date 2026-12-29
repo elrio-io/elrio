@@ -4,7 +4,7 @@
 // at the top of a task's own page.
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { readLog, stepPath, type Machine, type StepView, type StreamReading } from "../api/client";
+import { readLog, runAddress, runName, stepPath, type Machine, type RunView, type StepView, type StreamReading } from "../api/client";
 import { bytes, duration, failure, handBack, stateWord, toneOf } from "../lib/format";
 import { Badge } from "./ui/Badge";
 
@@ -103,8 +103,11 @@ export function StepDetail({
   title,
   named = true,
   logLink = true,
+  numbers = {},
 }: {
   run: string;
+  /** The numbers of the runs that its steps were reused from. */
+  numbers?: RunView["numbers"];
   s: StepView;
   reading?: Reading;
   now: number;
@@ -115,6 +118,7 @@ export function StepDetail({
   /** Off on the task's own page, which shows the log itself. */
   logLink?: boolean;
 }) {
+  const from = s.reused_from && { run_id: s.reused_from, number: numbers[s.reused_from] };
   const live = s.state === "running" ? latest(s, reading) : undefined;
   const usage = s.attempts[s.attempts.length - 1]?.usage;
   return (
@@ -124,11 +128,11 @@ export function StepDetail({
         <span data-field="state">
           <Badge tone={toneOf(s.state)}>{stateWord(s.state)}</Badge>
         </span>
-        {s.reused_from && (
+        {from && (
           <span className="text-muted">
             from{" "}
-            <Link to={`/runs/${s.reused_from}/steps/${stepPath(s.name)}`} className="font-mono text-link">
-              {s.reused_from.slice(0, 8)}
+            <Link to={`${runAddress(from)}/steps/${stepPath(s.name)}`} className="font-mono text-link">
+              {runName(from)}
             </Link>
           </span>
         )}

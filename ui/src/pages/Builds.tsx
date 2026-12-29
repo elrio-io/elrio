@@ -6,11 +6,12 @@ import { Link, useParams } from "react-router";
 import { getBuild, listBuilds, listAccounts, type BuildState, type BuildView } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
 import { Loading, Problem } from "../components/common";
+import { ErrorPage } from "../components/ErrorPage";
 import { NotUpdating } from "../components/NotUpdating";
 import { Badge } from "../components/ui/Badge";
 import { Card } from "../components/ui/Card";
 import { PageHeader } from "../components/ui/PageHeader";
-import { bytes, duration, who, type Tone } from "../lib/format";
+import { bytes, day, duration, who, type Tone } from "../lib/format";
 
 const STATE: Record<BuildState, { words: string; tone: Tone }> = {
   waiting: { words: "Waiting", tone: "wait" },
@@ -64,7 +65,7 @@ export function Builds() {
                   <span data-field="build-state">
                     <Badge tone={STATE[b.state].tone}>{STATE[b.state].words}</Badge>
                   </span>
-                  <span className="text-xs text-muted">{new Date(b.requested_ms).toLocaleString("en-GB")}</span>
+                  <span className="text-xs text-muted">{day(b.requested_ms)}</span>
                 </div>
                 <p className="text-sm text-ink-2">
                   {[who(b.asked_by, names) && `asked by ${who(b.asked_by, names)}`, b.host && `on ${b.host}`, took(b) && `took ${took(b)}`]
@@ -100,6 +101,7 @@ export function Build() {
         ["pixi.lock", b.lock, "build-lock"],
       ]
     : [];
+  if (got.error) return <ErrorPage error={got.error} what="build" name={build} on={{ label: "See all builds", to: "/builds" }} />;
   return (
     <section className="grid gap-4">
       <PageHeader
@@ -114,8 +116,7 @@ export function Build() {
         }
       />
       <NotUpdating late={got.late} />
-      {got.error && <Problem error={got.error} />}
-      {!got.data && !got.error && <Loading />}
+      {!got.data && <Loading />}
       {b && got.data && (
         <>
           {b.message && (

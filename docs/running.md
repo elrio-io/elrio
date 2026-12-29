@@ -47,8 +47,9 @@ elrio serve --allow-launch
 Open http://127.0.0.1:8080. If another program uses that port, choose one with
 `--listen 127.0.0.1:8090`, or set `ELRIO_PORT=8090` where your agent's app starts elrio.
 You can see every run, open any step, read its log, and
-download its files. Each file has a page that shows which script, settings and inputs
-made it. Pages update by themselves, within about two seconds.
+download its files. The list starts with the newest 50 runs. A button below them shows
+older ones, and the filters, such as Failed, look through every run. Each file has a page that shows which script, settings and inputs
+made it, and says so if that run was rejected. Pages update by themselves, within about two seconds.
 
 Without `--allow-launch` the pages only show things. That is the default so that you
 can leave the pages open, or show them to others, without worrying that somebody

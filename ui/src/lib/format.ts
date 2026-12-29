@@ -78,10 +78,17 @@ export function when(ms: number | null | undefined): string {
   return new Date(ms).toLocaleString("en-GB", {
     day: "numeric",
     month: "short",
+    year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+/** As `when`, without the seconds, for lists. */
+export function day(ms: number | null | undefined): string {
+  if (ms == null) return "–";
+  return new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
 const STATE_WORDS: Record<StepState, string> = {
@@ -122,6 +129,10 @@ export function toneOf(s: string): Tone {
     default:
       return "wait";
   }
+}
+
+export function toneOfVerdict(v: Verdict): Tone {
+  return v.type === "accepted" ? "ok" : v.type === "rejected" ? "bad" : "warn";
 }
 
 /** The colour class for a step's or a run's state. */

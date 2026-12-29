@@ -67,7 +67,7 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 | Block | What it is |
 |---|---|
 | `AppShell` | The sidebar (Runs, Pipelines, Start a run) and the page beside it; a menu button on a phone |
-| `PageHeader` | Breadcrumbs, the title with a short description beside it, a status badge, actions or steps on the right, and a line of facts; it stays in view as the page scrolls |
+| `PageHeader` | Breadcrumbs, the title with a short description beside it, a status badge, actions or steps on the right, and a line of facts; it stays in view as the page scrolls, and names the browser's tab |
 | `Button` | `primary` (one per page), `secondary`, or a link styled as a button |
 | `Badge` | A state in words with its dot, such as "Failed" |
 | `Card` | A titled box, with optional actions in its header |
@@ -102,3 +102,5 @@ Tests enforce the first three.
 7. **Ask before what is hard to undo,** such as removing a person or
    cancelling a key, with `AskFirst`. Say what will happen, and name the
    button after it: "Remove the account" and not "OK".
+8. **A run goes by its number everywhere,** such as `RNASEQ-14`
+   (`runName`), and by the start of its run ID only if it has none.

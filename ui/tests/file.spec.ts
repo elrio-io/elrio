@@ -8,6 +8,7 @@ test("a_result_is_traced_back_to_its_source", async ({ page }) => {
   await page.locator('[data-step="count"] > button[aria-expanded]').click();
   await page.locator('[data-step="count"] a', { hasText: "out" }).click();
   await expect(page).toHaveURL(/\/files\/[0-9a-f]{64}$/);
+  await expect(page.locator(`[data-made-by="${fixture().runs.ok}"]`)).toHaveText(fixture().numbers.ok ?? "");
   const chain: string[] = [];
   for (;;) {
     const producer = page.locator('[data-field="producer-step"]');

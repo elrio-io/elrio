@@ -11,7 +11,7 @@ import { Card } from "../components/ui/Card";
 import { Field, inputClass } from "../components/ui/Field";
 import { PageHeader } from "../components/ui/PageHeader";
 import { ScrollTable } from "../components/ui/ScrollTable";
-import { when } from "../lib/format";
+import { day } from "../lib/format";
 
 function AddProject({ onAdded }: { onAdded: () => void }) {
   const [name, setName] = useState("");
@@ -101,7 +101,7 @@ export function Projects() {
                   </span>
                 ),
               },
-              { key: "created", label: "Added", width: 1.2, cell: (p) => <span className="text-ink-2">{when(p.created_ms)}</span> },
+              { key: "created", label: "Added", width: 1.2, cell: (p) => <span className="text-ink-2">{day(p.created_ms)}</span> },
             ]}
           />
         </Card>

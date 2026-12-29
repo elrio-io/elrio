@@ -14,6 +14,7 @@ import {
   projectAddress,
   renameAnalysis,
   runAddress,
+  runName,
   type Action,
   type AnalysisView,
   type PipelineListing,
@@ -21,13 +22,14 @@ import {
 } from "../api/client";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
+import { ErrorPage } from "../components/ErrorPage";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Field, inputClass } from "../components/ui/Field";
 import { PageHeader } from "../components/ui/PageHeader";
 import { ScrollTable } from "../components/ui/ScrollTable";
-import { pipelineName, toneOf, verdictWords, when } from "../lib/format";
+import { pipelineName, toneOf, verdictWords, day } from "../lib/format";
 
 function Changes({
   a,
@@ -155,7 +157,7 @@ export function Analysis() {
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const can = (action: Action) => allowed(permissions.data, action);
   const pipelines = useFetch("pipelines", (signal) => listPipelines(signal));
-  if (view.error) return <Problem error={view.error} />;
+  if (view.error) return <ErrorPage error={view.error} what="analysis" name={number} on={{ label: "See all analyses", to: "/analyses" }} />;
   const a = view.data;
   if (!a) return <Loading />;
   const projectName = a.project ? (projects.data?.find((p) => p.key === a.project)?.name ?? a.project) : undefined;
@@ -172,7 +174,7 @@ export function Analysis() {
     ),
     `Analysis ${a.number}`,
     `${a.runs.length} ${a.runs.length === 1 ? "run" : "runs"}`,
-    `Added ${when(a.created_ms)}`,
+    `Added ${day(a.created_ms)}`,
   ];
   return (
     <section className="grid gap-4">
@@ -205,16 +207,16 @@ export function Analysis() {
               width: 1.6,
               cell: (r) => (
                 <Link to={runAddress(r)} className="font-mono font-semibold text-ink hover:underline">
-                  {r.number ?? r.run_id.slice(0, 12)}
+                  {runName(r)}
                 </Link>
               ),
             },
-            { key: "title", label: "Title", width: 2, cell: (r) => <span className="truncate text-ink-2">{r.title ?? "–"}</span> },
+            { key: "title", label: "Title", width: 2, cell: (r) => <span className="block wrap-anywhere text-ink-2">{r.title ?? "–"}</span> },
             {
               key: "pipeline",
               label: "Pipeline",
               width: 1.6,
-              cell: (r) => <span className="truncate text-ink-2">{pipelineName(r.pipeline_version, r.pipeline)}</span>,
+              cell: (r) => <span className="block wrap-anywhere text-ink-2">{pipelineName(r.pipeline_version, r.pipeline)}</span>,
             },
             {
               key: "state",
@@ -227,14 +229,14 @@ export function Analysis() {
               label: "Verdict",
               width: 1.6,
               cell: (r) => (
-                <span data-field="verdict" className="truncate text-ink-2">
+                <span data-field="verdict" className="block wrap-anywhere text-ink-2">
                   {r.verdict
                     ? verdictWords(r.verdict.verdict, (id) => a.runs.find((x) => x.run_id === id)?.number ?? id.slice(0, 12))
                     : "–"}
                 </span>
               ),
             },
-            { key: "started", label: "Started", width: 1.2, cell: (r) => <span className="text-ink-2">{when(r.started_ms)}</span> },
+            { key: "started", label: "Started", width: 1.2, cell: (r) => <span data-field="started" className="block text-ink-2">{day(r.started_ms)}</span> },
           ]}
         />
       </Card>
