@@ -34,14 +34,14 @@ export function Button({
   const classes = cx(BASE, LOOK[variant], className);
   if (href) {
     return (
-      <a data-component="Button" href={href} download={download} className={classes}>
+      <a data-component="Button" href={href} download={download} aria-label={rest["aria-label"]} className={classes}>
         {children}
       </a>
     );
   }
   if (to) {
     return (
-      <Link data-component="Button" to={to} className={classes}>
+      <Link data-component="Button" to={to} aria-label={rest["aria-label"]} className={classes}>
         {children}
       </Link>
     );

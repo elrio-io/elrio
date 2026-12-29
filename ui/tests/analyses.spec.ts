@@ -163,7 +163,7 @@ test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async
   await expect(page.locator('[data-field="run-verdict"]')).toHaveText("Rejected by someone on the web page: wrong annotation");
   // Wherever the run or its files are shown, it no longer looks fine.
   await page.locator('[data-step="count"] > button[aria-expanded]').click();
-  const file = await page.locator('[data-step="count"] a', { hasText: "out" }).getAttribute("href");
+  const file = await page.locator('[data-step="count"] a', { hasText: "counts.txt" }).getAttribute("href");
   await page.goto("/");
   await expect(page.locator(`[data-run="${run}"] [data-field="verdict"]`)).toHaveText("Rejected");
   await page.goto(file ?? "");

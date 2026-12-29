@@ -4,8 +4,9 @@
 // at the top of a task's own page.
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { readLog, runAddress, runName, stepPath, type Machine, type RunView, type StepView, type StreamReading } from "../api/client";
+import { fileAddress, readLog, runAddress, runName, stepPath, type Machine, type RunView, type StepView, type StreamReading } from "../api/client";
 import { bytes, duration, failure, handBack, stateWord, toneOf } from "../lib/format";
+import { Software } from "./Software";
 import { Badge } from "./ui/Badge";
 
 export type Reading = StreamReading["reading"];
@@ -184,13 +185,18 @@ export function StepDetail({
           <li className="text-muted">Results:</li>
           {s.outputs.map((o) => (
             <li key={o.name}>
-              <Link to={`/files/${o.digest}`} className="font-mono text-link">
-                {o.name}
+              <Link to={fileAddress(o.digest, { run, step: s.name })} title={`Its output ${o.name}`} className="font-mono text-link">
+                {o.file_name || o.name}
               </Link>{" "}
               <span className="text-muted">{o.kind === "dir" ? "folder" : bytes(o.size)}</span>
             </li>
           ))}
         </ul>
+      )}
+      {s.program && (
+        <p className="text-ink-2">
+          <span className="text-muted">Software:</span> <Software program={s.program} />
+        </p>
       )}
     </div>
   );

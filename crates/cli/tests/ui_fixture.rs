@@ -164,6 +164,108 @@ fn wide_pipeline(root: &Path, name: &str, failing: &[usize]) -> PathBuf {
     dir
 }
 
+/// A pipeline whose results are of every kind that a page shows: a picture,
+/// a table, an HTML report, a folder, and bytes. The report's own code
+/// draws, and then tries everything that a page must not let it do.
+fn plots_pipeline(root: &Path) -> PathBuf {
+    let dir = root.join("plots");
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    // 2 by 1 pixels, red and blue.
+    let png: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x7b,
+        0x40, 0xe8, 0xdd, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8,
+        0xcf, 0x00, 0x04, 0xff, 0x01, 0x07, 0x00, 0x01, 0xff, 0xe2, 0x23, 0x9e, 0x59, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    let mut genes = String::from("gene,description,log2fc,padj\n");
+    genes.push_str("Pla1,\"lipase, \"\"PLA1\"\" family\",2.5,0.001\n");
+    for i in 2..=1_500 {
+        genes.push_str(&format!("Gene{i},,{}.5,NA\n", i % 7));
+    }
+    for (name, bytes) in [
+        ("volcano.png", png.to_vec()),
+        ("genes.csv", genes.into_bytes()),
+        ("report.html", REPORT.as_bytes().to_vec()),
+        (
+            "heatmap.svg",
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"40\" height=\"20\" fill=\"teal\"/></svg>".to_vec(),
+        ),
+        ("model.rds", b"\x1f\x8b\x00\x00\x00model".to_vec()),
+    ] {
+        std::fs::write(dir.join("data").join(name), bytes).unwrap();
+    }
+    let input = |name: &str| json!({ "path": format!("data/{name}") });
+    let from = |name: &str| json!({ "from": format!("inputs.{name}") });
+    std::fs::write(
+        dir.join("pipeline.json"),
+        serde_json::to_vec_pretty(&json!({
+            "scheme": 1,
+            "inputs": {
+                "volcano": input("volcano.png"), "genes": input("genes.csv"),
+                "report": input("report.html"), "heatmap": input("heatmap.svg"),
+                "model": input("model.rds")
+            },
+            "steps": {
+                "fit": {
+                    "env": { "process": {} },
+                    "command": { "script": "toytool concat {outputs.model} {inputs.model} && toytool concat {outputs.genes} {inputs.genes}" },
+                    "inputs": { "model": from("model"), "genes": from("genes") },
+                    "params": { "padj": "0.05", "contrast": "treated-control" },
+                    "outputs": { "model": { "path": "model.rds" }, "genes": { "path": "genes.csv" } }
+                },
+                "draw": {
+                    "env": { "process": {} },
+                    "command": { "script": "mkdir -p out/plots && toytool concat {outputs.volcano} {inputs.volcano} && toytool concat {outputs.report} {inputs.report} && mkdir -p {outputs.plots}/by_group && toytool concat {outputs.plots}/by_group/heatmap.svg {inputs.heatmap}" },
+                    "inputs": {
+                        "volcano": from("volcano"), "report": from("report"), "heatmap": from("heatmap"),
+                        "model": { "from": "steps.fit.outputs.model" }
+                    },
+                    "outputs": {
+                        "volcano": { "path": "plots/volcano.png" },
+                        "report": { "path": "report.html" },
+                        "plots": { "path": "more", "kind": "dir" }
+                    }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    dir
+}
+
+/// Draws a chart with code, then writes what each thing it must not do
+/// came to. `ui/tests/results.spec.ts` reads that.
+const REPORT: &str = r#"<!DOCTYPE html>
+<html><head><title>QC</title></head><body>
+<h1>Quality report</h1><div id="chart"></div><ul id="tried"></ul>
+<script>
+document.getElementById("chart").textContent = "chart drawn by code";
+const say = (what, how) => {
+  const li = document.createElement("li");
+  li.id = what;
+  li.textContent = how;
+  document.getElementById("tried").append(li);
+};
+const attempt = async (what, act) => {
+  try { await act(); say(what, "did it"); } catch (e) { say(what, "refused"); }
+};
+(async () => {
+  await attempt("cookie", () => document.cookie);
+  await attempt("storage", () => localStorage.length);
+  await attempt("page", () => parent.document.title);
+  await attempt("elrio", () => fetch(location.origin === "null" ? new URL("/api/v1/runs", location.href) : "/api/v1/runs", { mode: "no-cors" }));
+  await attempt("elsewhere", () => fetch("https://example.com/", { mode: "no-cors" }));
+  await attempt("picture", () => new Promise((yes, no) => {
+    const i = new Image(); i.onload = yes; i.onerror = no; i.src = "/api/v1/runs?picture"; }));
+  await attempt("window", () => { if (!open("https://example.com/")) throw new Error(); });
+  await attempt("top", () => { top.location.href = "https://example.com/?top"; });
+  say("done", "done");
+})();
+</script></body></html>
+"#;
+
 /// The S3 settings for LocalStack: the environment's, or CLAUDE.md's.
 fn s3_env() -> Vec<(String, String)> {
     [
@@ -633,6 +735,19 @@ fn serve_the_ui_fixture() {
             .unwrap_or_else(|_| panic!("run {args:?}: {}", String::from_utf8_lossy(&out.stderr)));
         report["run_id"].as_str().unwrap().to_owned()
     };
+    let plots = plots_pipeline(&root);
+    let out = Command::new(&elrio)
+        .args(["--store", store.to_str().unwrap(), "--db", &db])
+        .args(["pipelines", "add", "plots"])
+        .arg(&plots)
+        .args(["--version", "1.0"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "adding plots: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let samplesheet = wide_failed.join("samples.csv");
     let wide_runs = [
         run_named(&["wide"]),
@@ -672,6 +787,7 @@ fn serve_the_ui_fixture() {
         "wide_failed": wide_runs[1],
         "reused": run_with(&ok, &["--reuse-from", &ok_run]),
         "ok": ok_run,
+        "plots": run_named(&["plots"]),
     });
     // Each run's number, where it has one.
     let out = Command::new(&elrio)
