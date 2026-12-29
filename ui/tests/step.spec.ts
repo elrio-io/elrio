@@ -179,6 +179,8 @@ test("a_log_can_be_searched_wrapped_and_saved", async ({ page }) => {
   const errors = noBrowserErrors(page);
   const lines = Array.from({ length: 500 }, (_, i) => `read ${i}`);
   lines[20] = "finished with 0 errors";
+  lines[21] = "No. of allowed errors: 1";
+  lines[22] = "Maximum error rate: 10%";
   lines[100] = "ERROR: library (type IU) is not supported";
   lines[300] = `Library ${"x".repeat(2000)}`;
   await fakeLog(page, `${lines.join("\n")}\n`);
@@ -305,4 +307,31 @@ test("a_task_that_ran_under_emulation_says_so", async ({ page }) => {
   await expect(page.locator('[data-field="task"]')).toContainText("Peak memory");
   await expect(page.locator('[data-field="emulated"]')).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test("a_search_finds_a_line_that_was_still_being_written", async ({ page }) => {
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.fetch = (input, init) => {
+      if (!String(input).includes("/steps/repeat/log")) return real(input, init);
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          const say = (l: object) => c.enqueue(new TextEncoder().encode(`${JSON.stringify(l)}\n`));
+          Object.assign(window, { say: (text: string) => say({ type: "output", stream: "stdout", text }) });
+        },
+      });
+      return Promise.resolve(new Response(body));
+    };
+  });
+  await page.goto(`/runs/${fixture().runs.ok}/steps/repeat`);
+  const say = (text: string) => page.evaluate((t) => (window as unknown as { say: (t: string) => void }).say(t), text);
+  await page.waitForFunction(() => "say" in window);
+  await say("one line\nreads fou");
+  await expect(page.locator('[data-field="line-count"]')).toHaveText("2 lines");
+  await page.getByLabel("Search the log").fill("found");
+  await expect(page.locator('[data-field="found"]')).toHaveText("Not found");
+  await say("nd: 12");
+  await expect(page.locator('[data-field="found"]')).toHaveText("1 line");
+  await say("\nfound again\n");
+  await expect(page.locator('[data-field="found"]')).toHaveText("2 lines");
 });

@@ -18,9 +18,9 @@ interface Line {
 
 const ROW = 18;
 
-/** How a tool says that something went wrong, but not "0 errors" or
- * "no errors". */
-const ERROR = /(?<!\b(?:0|no) )\b(?:errors?|exception|fatal|panicked|traceback|command not found)\b/i;
+/** How a tool says that something went wrong, but not "0 errors", "no
+ * errors", or the "allowed errors" and "error rate" of every trimming log. */
+const ERROR = /(?<!\b(?:0|no|allowed) )\b(?:errors?(?! rate)|exception|fatal|panicked|traceback|command not found)\b/i;
 
 /** What people typed, found as it is written and in any case. */
 const looking = (words: string, flags: string) => new RegExp(words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
@@ -40,6 +40,8 @@ function Marked({ text, words }: { text: string; words: string }) {
 export function LogView({ run, step, attempt, follow }: { run: string; step: string; attempt?: string; follow: boolean }) {
   const lines = useRef<Line[]>([]);
   const [count, setCount] = useState(0);
+  // Counts the batches: one may only finish a line, and add none.
+  const [, setBatch] = useState(0);
   const [end, setEnd] = useState<LogLine | null>(null);
   const [error, setError] = useState<string>();
   const box = useRef<HTMLDivElement>(null);
@@ -69,6 +71,7 @@ export function LogView({ run, step, attempt, follow }: { run: string; step: str
     const flush = () => {
       timer = undefined;
       setCount(lines.current.length);
+      setBatch((n) => n + 1);
     };
     const add = (l: LogLine) => {
       if (l.type !== "output") {
