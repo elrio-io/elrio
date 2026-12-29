@@ -55,7 +55,7 @@ jobs:
       version: ${{ steps.start.outputs.version }}
       tested: ${{ steps.start.outputs.tested }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: start
         run: |
           node .github/scripts/release.mjs start > start
@@ -78,14 +78,14 @@ jobs:
     needs: start
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add x86_64-unknown-linux-musl
       - run: sudo apt-get update && sudo apt-get install -y musl-tools cmake
       - uses: Swatinem/rust-cache@v2
       # The user interface first, so that the binary embeds it.
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -101,7 +101,7 @@ jobs:
           target/x86_64-unknown-linux-musl/release/elrio --version | grep -qx "elrio ${{ needs.start.outputs.version }}"
       - name: Check it embeds the user interface, not the notice
         run: grep -a -c 'assets/index-' target/x86_64-unknown-linux-musl/release/elrio
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: elrio-x86_64-linux-musl
           path: target/x86_64-unknown-linux-musl/release/elrio
@@ -118,7 +118,7 @@ jobs:
           cp deploy/aws/scripts/elrio-pool release/elrio-pool
           cp elrio.template.json install.sh release/
           node .github/scripts/notices.mjs release/THIRD-PARTY-NOTICES.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-linux
           path: release/
@@ -131,12 +131,12 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
       ELRIO_VERSION: ${{ needs.start.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -157,7 +157,7 @@ jobs:
             fi
           done
           release/elrio-aarch64-apple-darwin --version | grep -qx "elrio $ELRIO_VERSION"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-mac
           path: release/
@@ -174,8 +174,8 @@ jobs:
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.start.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
