@@ -100,7 +100,7 @@ export function SheetBuilder({
   sheet: Sheet | undefined;
   onChange: (s: Sheet | undefined) => void;
 }) {
-  const [folder, setFolder] = useState("");
+  const [folder, setFolder] = useState(sheet?.built.location ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
   const [browsing, setBrowsing] = useState<string>();

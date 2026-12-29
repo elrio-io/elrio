@@ -89,7 +89,9 @@ opens the folder you looked in last. If the pipeline [allows it](writing-pipelin
 pick a folder of FASTQ files and elrio
 pairs the files into a samplesheet by their names. It shows the files it couldn't
 pair, so that a sample doesn't go missing without anyone noticing. Before anything
-starts, you see how many times each step will run and which files it will read.
+starts, you see how many times each step will run and which files it will read. The
+form stays as you left it in that browser tab, also when you press Back or open the page
+again, until the run starts.
 
 These checks look at names and sizes. They can't tell that two samples' reads were
 swapped. Checks of [what is inside the files](https://github.com/elrio-io/elrio/issues/96)

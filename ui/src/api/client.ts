@@ -499,6 +499,12 @@ export async function answerRequest(request: string, approved: boolean): Promise
 export async function signOut(): Promise<void> {
   const res = await postJson("/sign-out", {});
   if (!res.ok) throw await failure(res);
+  try {
+    // Forms that this person left half filled in.
+    sessionStorage.clear();
+  } catch {
+    // Nothing is kept in this browser.
+  }
   window.location.assign("/sign-in");
 }
 

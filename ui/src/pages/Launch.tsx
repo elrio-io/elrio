@@ -5,8 +5,10 @@
 // everything and links each problem back to its step. Start asks which
 // analysis the run joins, if any (`?analysis=N` chooses it in advance), and
 // otherwise which project, remembering the last one, and for a title.
-// `?like=<run>` fills it in with what that run was given.
-import { useState } from "react";
+// `?like=<run>` fills it in with what that run was given. The step is in the
+// address (`?step=`), so that the browser's Back goes to the step before, and
+// what is filled in stays in this browser tab until the run starts.
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   fileText,
@@ -22,6 +24,7 @@ import {
   startLaunch,
   type LaunchPreview,
   type LaunchProblem,
+  type Permissions,
   type RunView,
 } from "../api/client";
 import type { LaunchOption } from "../api/types";
@@ -58,6 +61,34 @@ function rememberProject(key: string) {
     localStorage.setItem(LAST_PROJECT, key);
   } catch {
     // Not kept: the form starts with no project next time.
+  }
+}
+
+/** What a person has filled in. */
+interface Draft {
+  values: Record<string, string>;
+  sheets: Record<string, Sheet | undefined | null>;
+  kept: Record<string, string>;
+  project: string;
+  analysis: string;
+  title: string;
+}
+
+function savedDraft(key: string): Draft | undefined {
+  try {
+    const text = sessionStorage.getItem(key);
+    return text ? (JSON.parse(text) as Draft) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function saveDraft(key: string, draft: string | undefined) {
+  try {
+    if (draft === undefined) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, draft);
+  } catch {
+    // Not kept: the form is empty after the page is left.
   }
 }
 
@@ -258,7 +289,9 @@ export function Launch() {
   const [search] = useSearchParams();
   const run = search.get("like");
   const like = useFetch(`like:${name}:${version}:${run ?? ""}`, (signal) => (run ? likeRun(run, name, version, signal) : Promise.resolve(null)));
-  if (like.data === undefined && !like.error) return <Loading />;
+  const permissions = useFetch("permissions", (signal) => getPermissions(signal));
+  const [round, setRound] = useState(0);
+  if ((like.data === undefined && !like.error) || (!permissions.data && !permissions.error)) return <Loading />;
   // It is asked for again until there is an answer. An empty form meanwhile
   // would start a run on the pipeline's own files.
   if (like.data === undefined && like.error && isAway(like.error)) {
@@ -276,62 +309,86 @@ export function Launch() {
       </section>
     );
   }
-  return <LaunchForm key={`${name}:${version}:${run ?? ""}:${like.data ? "filled" : "empty"}`} like={like.data ?? undefined} likeError={like.error} />;
+  // Each person's own: two may use one browser, one after the other.
+  const draftKey = ["elrio:start", permissions.data?.account?.number ?? "", name, version, run ?? "", search.get("analysis") ?? ""].join(":");
+  return (
+    <LaunchForm
+      key={`${draftKey}:${like.data ? "filled" : "empty"}:${round}`}
+      like={like.data ?? undefined}
+      likeError={like.error}
+      permissions={permissions.data}
+      draftKey={draftKey}
+      onStartAgain={() => {
+        saveDraft(draftKey, undefined);
+        setRound((n) => n + 1);
+      }}
+    />
+  );
 }
 
-function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
+function LaunchForm({
+  like,
+  likeError,
+  permissions,
+  draftKey,
+  onStartAgain,
+}: {
+  like?: Like;
+  likeError?: Error;
+  permissions?: Permissions;
+  /** Where what is filled in is kept. */
+  draftKey: string;
+  onStartAgain: () => void;
+}) {
   const { name = "", version = "default" } = useParams();
   const navigate = useNavigate();
   const view = useFetch(`pipeline:${name}:${version}`, (signal) => getPipeline(name, version, signal));
-  const [at, setAt] = useState(0);
-  const [values, setValues] = useState<Record<string, string>>(like?.values ?? {});
-  const [kept, setKept] = useState<Record<string, string>>(like?.kept ?? {});
-  const [sheets, setSheets] = useState<Record<string, Sheet | undefined | null>>({});
+  const [search, setSearch] = useSearchParams();
+  const [empty] = useState<Draft>(() => ({
+    values: like?.values ?? {},
+    sheets: {},
+    kept: like?.kept ?? {},
+    project: like ? (like.run.project ?? "") : lastProject(),
+    analysis: search.get("analysis") ?? (like?.run.analysis != null ? String(like.run.analysis) : ""),
+    title: like?.run.title ?? "",
+  }));
+  const [saved] = useState(() => savedDraft(draftKey));
+  const from = saved ?? empty;
+  const [values, setValues] = useState(from.values);
+  const [kept, setKept] = useState(from.kept);
+  const [sheets, setSheets] = useState(from.sheets);
   const [problems, setProblems] = useState<Record<string, string[]>>({});
   const [general, setGeneral] = useState<string[]>([]);
   const [preview, setPreview] = useState<LaunchPreview>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
   const projects = useFetch("projects", (signal) => listProjects(signal));
-  const [chosen, setChosen] = useState(() => (like ? (like.run.project ?? "") : lastProject()));
-  const [title, setTitle] = useState(like?.run.title ?? "");
+  const [chosen, setChosen] = useState(from.project);
+  const [title, setTitle] = useState(from.title);
   const analyses = useFetch("analyses", (signal) => listAnalyses(signal));
-  const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   // Without logins, the server's own switch decides; with them, the
   // person's role too. Said at the top of the form, before any work goes
   // into it. The server refuses even to check inputs for such a role.
-  const whyNot = whyNotStart(permissions.data);
-  const [search] = useSearchParams();
-  const [analysisChosen, setAnalysisChosen] = useState(search.get("analysis") ?? (like?.run.analysis != null ? String(like.run.analysis) : ""));
+  const whyNot = whyNotStart(permissions);
+  const [analysisChosen, setAnalysisChosen] = useState(from.analysis);
   const v = view.data;
   // A remembered project that is gone falls back to none.
   const project = projects.data && !projects.data.some((p) => p.key === chosen) ? "" : chosen;
   // An analysis that does not exist falls back to none.
   const analysis = analyses.data?.find((a) => String(a.number) === analysisChosen);
-  if (view.error) return <ErrorPage error={view.error} what="pipeline" name={`${name} ${version}`} on={{ label: "See all pipelines", to: "/pipelines" }} />;
-  if (!v || (!permissions.data && !permissions.error)) return <Loading />;
-  if (whyNot === "role") {
-    return (
-      <section className="grid gap-4">
-        <PageHeader
-          crumbs={[{ label: "Pipelines", to: "/pipelines" }, { label: `${v.name} ${v.version}`, to: `/pipelines/${encodeURIComponent(v.name)}/${encodeURIComponent(v.version)}` }]}
-          title={`Start ${v.name} ${v.version}`}
-        />
-        <Banner tone="run" title="Your role does not start runs">
-          <p className="border-t border-run-line px-4 py-2 text-ink-2">Ask an admin for the role launch.</p>
-        </Banner>
-      </section>
-    );
-  }
-  const label = `${v.name}@${v.version}`;
-  const graph = `/pipelines/${encodeURIComponent(v.name)}/${encodeURIComponent(v.version)}`;
-  const steps = stepsFor(v.options);
-  const step = steps[Math.min(at, steps.length - 1)] ?? steps[0];
+  const steps = stepsFor(v?.options ?? []);
   const stepOf = (option: string) => steps.findIndex((s) => s.options.some((o) => nameOf(o) === option));
 
+  // The newest check's number. One that answers after a change is not used.
+  const check = useRef(0);
+  const changed = () => {
+    check.current += 1;
+    setPreview(undefined);
+    setBusy(false);
+  };
   const edit = (option: string, value: string) => {
     setValues((vs) => ({ ...vs, [option]: value }));
-    setPreview(undefined);
+    changed();
   };
 
   /** What is wrong with an option before anything is sent, and what to send. */
@@ -351,7 +408,29 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
     return { given: value };
   };
 
+  // The step in the address, but none after one that is not complete, or
+  // Start before the check: an address can be opened with an empty form.
+  const asked = Math.max(0, steps.findIndex((s) => s.key === search.get("step")));
+  const gap = steps.findIndex((s) => s.options.some((o) => local(o).problem !== undefined));
+  const last = gap >= 0 ? gap : preview ? steps.length - 1 : steps.length - 2;
+  const at = Math.min(asked, last);
+  const step = steps[at];
+  const goTo = (i: number, replace = false) => {
+    const key = steps[i]?.key ?? "";
+    setSearch(
+      (now) => {
+        const next = new URLSearchParams(now);
+        if (i === 0) next.delete("step");
+        else next.set("step", key);
+        return next;
+      },
+      { replace },
+    );
+  };
+
   const review = async () => {
+    if (!v) return;
+    const mine = (check.current += 1);
     setBusy(true);
     setError(undefined);
     setPreview(undefined);
@@ -364,7 +443,8 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
       if (l.built) built[nameOf(o)] = l.built;
     }
     try {
-      const got = await previewLaunch(label, given, built);
+      const got = await previewLaunch(`${v.name}@${v.version}`, given, built);
+      if (mine !== check.current) return;
       if ("problems" in got) {
         const byField: Record<string, string[]> = {};
         const rest: string[] = [];
@@ -383,16 +463,50 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
         setPreview({ ...got.preview, steps });
       }
     } catch (e) {
-      setError(e instanceof Error ? e : new Error(String(e)));
+      if (mine === check.current) setError(e instanceof Error ? e : new Error(String(e)));
     } finally {
-      setBusy(false);
+      if (mine === check.current) setBusy(false);
     }
   };
 
-  const goTo = (i: number) => {
-    setAt(i);
-    if (steps[i]?.key === "review") void review();
-  };
+  const ready = v !== undefined && whyNot !== "role";
+  // However the review is opened, with Next, the browser's buttons or a
+  // reload, it checks everything again.
+  const reviewing = ready && step?.key === "review";
+  const newest = useRef(review);
+  newest.current = review;
+  useEffect(() => {
+    if (reviewing) void newest.current();
+  }, [reviewing]);
+  // The address says which step is shown.
+  const moved = ready && asked !== at;
+  const move = useRef(goTo);
+  move.current = goTo;
+  useEffect(() => {
+    if (moved) move.current(at, true);
+  }, [moved, at]);
+
+  const draft = JSON.stringify({ values, sheets, kept, project: chosen, analysis: analysisChosen, title } satisfies Draft);
+  const untouched = draft === JSON.stringify(empty);
+  useEffect(() => saveDraft(draftKey, untouched ? undefined : draft), [draftKey, draft, untouched]);
+
+  if (view.error) return <ErrorPage error={view.error} what="pipeline" name={`${name} ${version}`} on={{ label: "See all pipelines", to: "/pipelines" }} />;
+  if (!v) return <Loading />;
+  if (whyNot === "role") {
+    return (
+      <section className="grid gap-4">
+        <PageHeader
+          crumbs={[{ label: "Pipelines", to: "/pipelines" }, { label: `${v.name} ${v.version}`, to: `/pipelines/${encodeURIComponent(v.name)}/${encodeURIComponent(v.version)}` }]}
+          title={`Start ${v.name} ${v.version}`}
+        />
+        <Banner tone="run" title="Your role does not start runs">
+          <p className="border-t border-run-line px-4 py-2 text-ink-2">Ask an admin for the role launch.</p>
+        </Banner>
+      </section>
+    );
+  }
+  const label = `${v.name}@${v.version}`;
+  const graph = `/pipelines/${encodeURIComponent(v.name)}/${encodeURIComponent(v.version)}`;
 
   const onNext = () => {
     if (!step) return;
@@ -418,6 +532,7 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
     try {
       const run = await startLaunch(preview.preview, analysis ? { analysis: analysis.number, title } : { project, title });
       if (!analysis) rememberProject(project);
+      saveDraft(draftKey, undefined);
       navigate(`/runs/${run}`);
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)));
@@ -441,12 +556,12 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
       kept={nameOf(o) in kept && like ? { run: runName(like.run), rows: rowsIn(kept[nameOf(o)] ?? "") } : undefined}
       onReplace={() => {
         setKept(({ [nameOf(o)]: _, ...rest }) => rest);
-        setPreview(undefined);
+        changed();
       }}
       was={like?.local[nameOf(o)]}
       onSheet={(s) => {
         setSheets((all) => ({ ...all, [nameOf(o)]: s }));
-        setPreview(undefined);
+        changed();
       }}
     />
   );
@@ -497,6 +612,20 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
             {runName(like.run)}
           </Link>{" "}
           was given. Every step runs again.
+        </p>
+      )}
+      {saved && (
+        <p data-field="draft" className="flex flex-wrap items-center gap-2 text-ink-2">
+          As you left it in this tab.
+          <Button
+            variant="quiet"
+            onClick={() => {
+              goTo(0, true);
+              onStartAgain();
+            }}
+          >
+            {like ? `Fill it in from ${runName(like.run)} again` : "Empty the form"}
+          </Button>
         </p>
       )}
       {likeError && <Banner tone="warn" title={`The form is empty, because the run to copy could not be read: ${likeError.message}`} />}
@@ -550,7 +679,7 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
                           <Mono>{p.option}</Mono>
                           <span className="min-w-0 flex-1 wrap-anywhere text-ink-2">{p.message}</span>
                           {i >= 0 && (
-                            <Button variant="quiet" onClick={() => setAt(i)}>
+                            <Button variant="quiet" onClick={() => goTo(i)}>
                               Fix in {steps[i]?.label}
                             </Button>
                           )}
@@ -586,7 +715,7 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
                               })
                               .join("; ")}
                           </span>
-                          <Button variant="quiet" onClick={() => setAt(steps.indexOf(s))}>
+                          <Button variant="quiet" onClick={() => goTo(steps.indexOf(s))}>
                             Change
                           </Button>
                         </li>
@@ -688,7 +817,7 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
           data-field="wizard-buttons"
           className="flex items-center gap-3 rounded-b-lg border-t border-line bg-surface px-6 py-3 md:sticky md:bottom-0"
         >
-          <Button onClick={() => setAt(Math.max(0, at - 1))} disabled={at === 0}>
+          <Button onClick={() => goTo(Math.max(0, at - 1))} disabled={at === 0}>
             Back
           </Button>
           <span className="text-xs text-muted">

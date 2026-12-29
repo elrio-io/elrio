@@ -446,3 +446,89 @@ test("run_again_waits_for_a_server_that_is_away", async ({ page }) => {
   await expect(page.locator('[data-field="like"]')).toBeVisible({ timeout: 10_000 });
   await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue(`${s3}good/samples.csv`);
 });
+
+test("back_and_reload_keep_what_was_filled_in", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  await page.goto("/pipelines");
+  await page.goto("/pipelines/fanout/1.0/start");
+  await build(page, `${fixture().s3}fastq/`);
+  const rows = field(page, "samplesheet").locator("[data-row]");
+  for (const i of [0, 1]) await rows.nth(i).getByLabel("mode", { exact: true }).selectOption("upper");
+  await rows.nth(1).getByLabel("sample", { exact: true }).fill("beta-renamed");
+  await next(page).click();
+  await next(page).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Review");
+  await expect(page.locator('[data-field="preview"]')).toContainText("beta-renamed");
+  await next(page).click();
+  await page.getByLabel("Title").fill("Batch 8");
+  // The browser's Back goes one step back, and not out of the form.
+  await page.goBack();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Review");
+  await page.goBack();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Inputs");
+  await page.goBack();
+  await expect(rows.nth(1).getByLabel("sample", { exact: true })).toHaveValue("beta-renamed");
+  // Opened again, at the review: checked again, and still all there.
+  await page.goForward();
+  await page.goForward();
+  await expect(page.locator('[data-field="preview"]')).toContainText("beta-renamed");
+  await page.reload();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Review");
+  await expect(page.locator('[data-field="preview"]')).toContainText("beta-renamed");
+  await next(page).click();
+  await expect(page.getByLabel("Title")).toHaveValue("Batch 8");
+  // Another page and back.
+  await page.goto("/pipelines");
+  await page.goto("/pipelines/fanout/1.0/start");
+  await expect(rows.nth(1).getByLabel("sample", { exact: true })).toHaveValue("beta-renamed");
+  await expect(page.locator('[data-field="draft"]')).toContainText("As you left it in this tab.");
+  await page.getByRole("button", { name: "Empty the form" }).click();
+  await expect(rows).toHaveCount(0);
+  await page.reload();
+  await expect(field(page, "samplesheet")).toBeVisible();
+  await expect(rows).toHaveCount(0);
+  await expect(page.locator('[data-field="draft"]')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("a_form_that_started_a_run_is_empty_again", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
+  for (let i = 0; i < 3; i++) await next(page).click();
+  await page.getByRole("button", { name: "Start the run" }).click();
+  await expect(page).toHaveURL(/\/runs\/fanout-\d+$/, { timeout: 45_000 });
+  // Back from the run does not offer to start it once more.
+  await page.goBack();
+  await expect(page.locator('[data-field="steps"]')).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start the run" })).toHaveCount(0);
+  await page.goto("/pipelines/fanout/1.0/start");
+  await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue("");
+});
+
+test("a_check_that_answers_after_a_change_is_not_used", async ({ page }) => {
+  let hold: (() => void) | undefined;
+  let held = false;
+  await page.route("**/api/v1/launches/preview", async (route) => {
+    if (!held) {
+      held = true;
+      await new Promise<void>((resolve) => (hold = resolve));
+    }
+    await route.continue();
+  });
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
+  await next(page).click();
+  await next(page).click();
+  await expect.poll(() => hold !== undefined).toBe(true);
+  // Changed while the first check is still on its way.
+  await page.goBack();
+  await field(page, "prefix").getByRole("textbox").fill(`${fixture().s3}bad/prefix.txt`);
+  const answered = page.waitForResponse("**/api/v1/launches/preview");
+  hold?.();
+  await answered;
+  await page.waitForTimeout(300);
+  await next(page).click();
+  await expect(page.locator('[data-field="problems"]')).toContainText("is empty");
+  await expect(page.locator('[data-field="preview"]')).toHaveCount(0);
+});

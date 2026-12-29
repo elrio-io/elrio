@@ -1919,6 +1919,13 @@ pipeline's own files. It never resumes the run, because
 work is reused only when someone asks for that
 ([issue 138](https://github.com/elrio-io/elrio/issues/138)).
 
+The step is in the address (`?step=`), so the browser's Back goes one step
+back. An address that names a step after one that is not complete opens the
+incomplete one. What is filled in is kept in the tab's `sessionStorage`, by
+account and pipeline version, until the run starts, the person empties the form
+or signs out. The preview is not kept: opening the review checks again, and an
+answer that comes after a change is thrown away.
+
 **Tables built from a folder** (`engine::sheets`). A table opts in with
 `TableSpec.from_folder` (`FromFolder::Fastq`, `"fastq"`, the only kind),
 which is not part of the plan, so it changes no fingerprint. `columns(spec, table)` lists a
