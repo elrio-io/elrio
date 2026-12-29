@@ -1,12 +1,15 @@
 // Agents' requests on a server with logins, waiting ones first, each with
 // Approve and Decline for a person whose role may do what it asks
 // (ARCHITECTURE.md §19). The link an agent gives,
-// /requests?request=<id>, shows that request first.
+// /requests?request=<id>, shows that request first. The page updates by
+// itself, but a request that arrives waits behind a button: put straight in,
+// it would move another one's Approve under a click already on its way.
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
-import { allowed, answerRequest, getPermissions, listAccounts, listRequests, type Account, type Permissions, type RequestView } from "../api/client";
-import { useFetch } from "../api/useFetch";
+import { answerRequest, getPermissions, isAnothers, listAccounts, listRequests, mayAnswer, type Account, type Permissions, type RequestView } from "../api/client";
+import { useFetch, useInterval } from "../api/useFetch";
 import { Loading, Problem } from "../components/common";
+import { NotUpdating } from "../components/NotUpdating";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
@@ -43,10 +46,10 @@ function stateWords(r: RequestView, accounts: Account[]): string {
 function Answer({ r, permissions, onAnswered }: { r: RequestView; permissions: Permissions | undefined; onAnswered: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
-  if (r.by.type === "account" && r.by.account !== permissions?.account?.number) {
+  if (isAnothers(r, permissions)) {
     return <p className="text-sm text-muted">Only the person whose command line asked may approve this</p>;
   }
-  if (!r.actions.every((a) => allowed(permissions, a))) {
+  if (!mayAnswer(r, permissions)) {
     return (
       <p className="text-sm text-muted">
         {r.needs === "admin" ? "Only an admin may answer this" : `Only someone with the role ${r.needs} or admin may answer this`}
@@ -84,13 +87,20 @@ export function Requests() {
   const requests = useFetch("requests", (signal) => listRequests(signal));
   const accounts = useFetch("accounts", (signal) => listAccounts(signal));
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
+  useInterval(requests.poll, 5_000, true);
   const all = requests.data ?? [];
   const [params] = useSearchParams();
   const chosen = params.get("request");
   // The linked request first, then waiting ones, then newest first, as the
   // server sends them.
   const first = (r: RequestView) => (r.request === chosen ? 0 : r.state === "waiting" ? 1 : 2);
-  const sorted = [...all].sort((a, b) => first(a) - first(b));
+  // The order on screen, kept until the person asks for the new ones.
+  const [shown, setShown] = useState<{ chosen: string | null; ids: string[] }>();
+  const show = () => setShown({ chosen, ids: [...all].sort((a, b) => first(a) - first(b)).map((r) => r.request) });
+  if (requests.data && (!shown || shown.chosen !== chosen || (shown.ids.length === 0 && all.length > 0))) show();
+  const byId = new Map(all.map((r) => [r.request, r]));
+  const sorted = (shown?.ids ?? []).flatMap((id) => byId.get(id) ?? []);
+  const fresh = all.length - sorted.length;
   const chosenRow = useRef<HTMLLIElement>(null);
   const loaded = requests.data !== undefined;
   useEffect(() => {
@@ -104,10 +114,18 @@ export function Requests() {
       <p className="max-w-prose text-ink-2">
         What agents, and people's command lines, asked to do that needs a person's click. An agent can never answer, even with its person's key.
       </p>
+      <NotUpdating late={requests.late} />
       {requests.error && <Problem error={requests.error} />}
       {!requests.data && !requests.error && <Loading />}
       {requests.data && (
         <Card title="Requests" flush>
+          {fresh > 0 && (
+            <div className="border-b border-line p-4">
+              <Button onClick={show}>
+                Show {fresh} new {fresh === 1 ? "request" : "requests"}
+              </Button>
+            </div>
+          )}
           {sorted.length === 0 && <p className="p-4 text-muted">No requests yet.</p>}
           <ul className="divide-y divide-line">
             {sorted.map((r) => (

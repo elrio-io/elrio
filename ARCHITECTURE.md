@@ -2073,7 +2073,11 @@ a request naming an agent is refused until agents have keys). Then:
   It answers `202 LaunchWaiting { request, run_id, actions, summary,
   approve_with, approve_at }`, where `approve_at` is
   `/requests?request=<id>` on a server with logins. A summary names runs by
-  their number.
+  their number. The menu counts the waiting requests that this person may
+  answer, and asks for them every 10 seconds; an answer of 401 there leaves the
+  page alone, because it may hold a half-filled form. On the Requests page,
+  requests that arrive wait behind a "Show 1 new request" button, so that they
+  don't move another one's Approve under someone's click.
 - `Allowed`: appends `Allowed { … }` and starts the run (unreachable at the
   starting rules).
 

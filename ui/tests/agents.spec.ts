@@ -107,6 +107,65 @@ test("a_person_sees_answer_buttons_only_for_what_their_role_may_do", async ({ pa
   await expect(mine.locator('[data-field="request-state"]')).toHaveText("Declined by Priya Shah");
 });
 
+test("the_menu_counts_the_requests_that_wait_for_this_person", async ({ page, browser }) => {
+  test.setTimeout(60_000);
+  await signIn(page, "/pipelines", "priya@example.com");
+  const errors = noBrowserErrors(page);
+  const count = page.locator('nav:visible [data-field="requests-waiting"]');
+  await expect(page.locator('[data-field="signed-in-name"]:visible')).toBeVisible();
+  const n = async () => ((await count.count()) ? parseInt(await count.innerText(), 10) : 0);
+  // The menu's own first answer: other tests leave requests waiting.
+  await page.waitForResponse((r) => r.url().endsWith("/api/v1/requests") && r.ok());
+  await page.waitForTimeout(500);
+  const before = await n();
+  // It says so on whatever page is open, without a reload.
+  const request = await agentAsksToFile(await makeKey(page, "claude-code"));
+  await expect.poll(n, { timeout: 20_000 }).toBe(before + 1);
+  await expect(count).toContainText("waiting for you");
+  // Lee may not answer it, so Lee's menu has nothing.
+  const lee = await browser.newPage();
+  await signIn(lee, "/requests", "lee@example.com");
+  await expect(lee.locator(`[data-request="${request}"]`)).toBeVisible();
+  await expect(lee.locator('[data-field="requests-waiting"]')).toHaveCount(0);
+  await lee.close();
+  await page.locator("nav:visible").getByRole("link", { name: "Requests" }).click();
+  await page.locator(`[data-request="${request}"]`).getByRole("button", { name: "Decline" }).click();
+  // At once, and not at the menu's next look.
+  await expect.poll(n, { timeout: 5_000 }).toBe(before);
+  expect(errors).toEqual([]);
+});
+
+test("a_new_request_does_not_move_the_buttons_of_another", async ({ page }) => {
+  await signIn(page, "/runs", "priya@example.com");
+  const key = await makeKey(page, "claude-code");
+  const old = await agentAsksToFile(key);
+  await page.goto(`${fixture().url_logins}/requests`);
+  await expect(page.locator(`[data-request="${old}"]`)).toBeVisible();
+  const first = await page.locator("[data-request]").first().getAttribute("data-request");
+  const added = await agentAsksToFile(key);
+  const show = page.getByRole("button", { name: /^Show \d+ new requests?$/ });
+  await expect(show).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator("[data-request]").first()).toHaveAttribute("data-request", first ?? "");
+  await expect(page.locator(`[data-request="${added}"]`)).toHaveCount(0);
+  await show.click();
+  await expect(page.locator(`[data-request="${added}"]`)).toBeVisible();
+  await expect(show).toHaveCount(0);
+  for (const r of [old, added]) await page.locator(`[data-request="${r}"]`).getByRole("button", { name: "Decline" }).click();
+});
+
+test("the_menu_does_not_leave_a_page_when_the_login_ends", async ({ page }) => {
+  await signIn(page, "/pipelines", "priya@example.com");
+  let asked = 0;
+  await page.route("**/api/v1/requests", (route) => {
+    asked += 1;
+    return route.fulfill({ status: 401, json: { error: "log in first" } });
+  });
+  const address = page.url();
+  await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  expect(page.url()).toBe(address);
+});
+
 /** A stand-in for `elrio login` on the laptop: listens on 127.0.0.1 for the
  * browser's answer. */
 async function laptop(): Promise<{ port: number; answer: Promise<URL>; close: () => void }> {

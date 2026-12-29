@@ -107,9 +107,9 @@ function signInIfNeeded(res: Response) {
   window.location.assign(`/sign-in?return=${encodeURIComponent(back)}`);
 }
 
-async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+async function getJson<T>(path: string, signal?: AbortSignal, stay = false): Promise<T> {
   const res = await fetch(BASE + path, { signal });
-  signInIfNeeded(res);
+  if (!stay) signInIfNeeded(res);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -431,7 +431,6 @@ export async function cancelKey(id: string): Promise<AgentKey> {
   return (await res.json()) as AgentKey;
 }
 
-/** Agents' requests, newest first, with what each waiting one would do. */
 /** A launch that waited for its images to be built, by the run id it
  * answered with. */
 export function getLaunch(run: string, signal?: AbortSignal) {
@@ -448,9 +447,30 @@ export function getBuild(build: string, signal?: AbortSignal) {
   return getJson<BuildDetail>(`/builds/${encodeURIComponent(build)}`, signal);
 }
 
+/** Agents' requests, newest first, with what each waiting one would do. */
 export function listRequests(signal?: AbortSignal) {
   return getJson<RequestView[]>("/requests", signal);
 }
+
+/** The same, for the menu, which asks on every page. Once the login has
+ * ended it stays on the page, which may hold a half-filled form. */
+export function listRequestsQuietly(signal?: AbortSignal) {
+  return getJson<RequestView[]>("/requests", signal, true);
+}
+
+/** Whether a waiting request is another person's own command line, which
+ * only they may answer. */
+export function isAnothers(r: RequestView, p: Permissions | undefined): boolean {
+  return r.by.type === "account" && r.by.account !== p?.account?.number;
+}
+
+/** Whether the person at this page may answer a request that waits. */
+export function mayAnswer(r: RequestView, p: Permissions | undefined): boolean {
+  return r.state === "waiting" && !isAnothers(r, p) && r.actions.every((a) => allowed(p, a));
+}
+
+/** Sent to the window once a request has been answered here. */
+export const ANSWERED = "elrio:answered";
 
 /** Fetches a pipeline version from git and adds it to the catalogue; its
  * images start building. An agent's waits for a person instead. */
@@ -471,6 +491,7 @@ export async function buildImages(name: string, version: string): Promise<Images
 export async function answerRequest(request: string, approved: boolean): Promise<RequestAnswered> {
   const res = await postJson(`/requests/${encodeURIComponent(request)}/answer`, { approved });
   if (!res.ok) throw await failure(res);
+  window.dispatchEvent(new Event(ANSWERED));
   return (await res.json()) as RequestAnswered;
 }
 

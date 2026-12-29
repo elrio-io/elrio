@@ -264,7 +264,7 @@ Keychain on a Mac or the Credential Manager on Windows. Linux usually has neithe
 there it goes into a file that only you can read.
 
 An agent acts for the person who made its key. It sees only what they see, and can't do
-more than their role allows. What it asks for waits on the Requests page. Keys stop
+more than their role allows. What it asks for waits on the Requests page. The menu shows how many wait for your answer. Keys stop
 working after 30 days, so a key you forgot about doesn't work forever. You can cancel
 one at any time on the Agents page.
 
