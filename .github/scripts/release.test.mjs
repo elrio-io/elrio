@@ -19,14 +19,21 @@ test('only a person starts a release, never a merge', () => {
   assert.deepEqual(triggers.match(/^  \S.*$/gm), ['  workflow_dispatch:']);
 });
 
-/** A GitHub with these releases, and a full run of the tests that ended so. */
-const github = (releases, proof) => (path) => {
+/**
+ * A GitHub with these releases, a full run of the tests that ended so, and
+ * the commit where it is compared with the highest release's.
+ */
+const github = (releases, proof, compared = 'ahead') => (path) => {
+  if (path.includes('/compare/')) {
+    assert.match(path, /\/compare\/v[\d.]+\.\.\.abc$/);
+    return { status: compared };
+  }
   if (path.includes('/releases?')) return releases;
   if (path.includes('/jobs?')) return { jobs: [{ name: 'proof', conclusion: proof }] };
   return { workflow_runs: [{ id: 1, event: 'workflow_dispatch' }] };
 };
 const main = { commit: 'abc', ref: 'refs/heads/main', step: 'patch' };
-const releases = (...tags) => tags.map((tag) => ({ tag_name: tag, target_commitish: `commit of ${tag}` }));
+const releases = (...tags) => tags.map((tag) => ({ tag_name: tag }));
 
 test('a release takes the next number, and says whether everything was tested', () => {
   const before = releases('v0.2.4', 'v0.2.1');
@@ -51,12 +58,16 @@ test('a bigger step starts the smaller parts again', () => {
   assert.match(job('start'), /^          STEP: \$\{\{ inputs\.step \}\}$/m);
 });
 
-test('a commit that is already released is refused', () => {
-  const released = [{ tag_name: 'v0.2.4', target_commitish: 'abc' }];
-  assert.throws(() => start('o/r', main, github(released, 'success')), /already released as 0\.2\.4/);
+// "Re-run all jobs" on an old run keeps its old commit. Released under a new
+// number, it would become the version that people install.
+test('only a commit that comes after the highest release is released', () => {
+  const at = (compared, ref = main.ref) => () => start('o/r', { ...main, ref }, github(releases('v0.2.9', 'v0.2.10'), 'success', compared));
+  assert.equal(at('ahead')().version, '0.2.11');
+  assert.throws(at('identical'), /nothing has been merged since 0\.2\.10/);
+  assert.throws(at('behind'), /older than 0\.2\.10/);
+  assert.throws(at('diverged'), /does not come after 0\.2\.10/);
   // A branch is built to try the workflow, and never published.
-  const branch = { ...main, ref: 'refs/heads/work/x' };
-  assert.equal(start('o/r', branch, github(released, 'success')).version, '0.2.5');
+  assert.equal(at('diverged', 'refs/heads/work/x')().version, '0.2.11');
 });
 
 test('a release that has not been tested runs every check', () => {

@@ -46,7 +46,7 @@ concurrency:
 jobs:
   start:
     # The release's number, and whether its commit still needs testing. Stops
-    # here if that commit is already released.
+    # here unless that commit comes after the last release's.
     runs-on: ubuntu-latest
     permissions:
       contents: read
