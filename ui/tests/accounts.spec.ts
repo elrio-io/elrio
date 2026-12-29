@@ -45,6 +45,25 @@ test("an_admin_adds_an_account_changes_its_role_and_removes_it", async ({ page }
   expect(errors).toEqual([]);
 });
 
+test("a_removal_that_fails_says_so_whatever_was_pressed_meanwhile", async ({ page }) => {
+  await signIn(page, "/accounts", "priya@example.com");
+  let fail = () => {};
+  const held = new Promise<void>((resolve) => (fail = resolve));
+  await page.route("**/api/v1/accounts/*/remove", async (route) => {
+    await held;
+    await route.fulfill({ status: 500, json: { error: "the database is away" } });
+  });
+  await page.getByRole("button", { name: "Remove Lee Park" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove the account" }).click();
+  // The browser lets a page refuse only the first of these.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  fail();
+  await expect(page.getByRole("dialog")).toContainText("the database is away");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
 test("an_admin_sends_an_invite_again_where_the_server_sends_invites", async ({ page }) => {
   await signIn(page, "/runs", "priya@example.com");
   const errors = noBrowserErrors(page);

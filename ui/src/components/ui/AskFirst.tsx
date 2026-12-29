@@ -56,6 +56,14 @@ export function AskFirst({ title, children, yes, no = "Keep it as it is", act, o
         e.preventDefault();
         if (!busy) onClose();
       }}
+      onClose={() => {
+        // A second Escape closes it whatever `onCancel` says. While it is
+        // being done it opens again, to say so if that fails.
+        const dialog = box.current;
+        if (!modal || !dialog || dialog.open) return;
+        if (busy) dialog.showModal();
+        else onClose();
+      }}
       className={cx("w-full max-w-md rounded-lg border border-line-strong bg-surface p-5 text-sm text-ink backdrop:bg-canvas/80", modal ? "m-auto" : "static")}
     >
       <div className="grid gap-3">
