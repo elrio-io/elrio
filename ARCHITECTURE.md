@@ -1913,7 +1913,9 @@ records as `Actor::WebPage` (`--started-from-web`).
 samplesheets and files, and its analysis, project and title. A samplesheet built
 in the form (`<store>/samplesheets/<digest>.csv`) is read back and sent again
 as text, so it gets the same fingerprint. The pipeline's own files stay empty, and
-a file on a computer is named but not filled in. It never resumes the run, because
+a file on a computer is named but not filled in. While the server can't be
+reached there is no form, because an empty one would start a run on the
+pipeline's own files. It never resumes the run, because
 work is reused only when someone asks for that
 ([issue 138](https://github.com/elrio-io/elrio/issues/138)).
 

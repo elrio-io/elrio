@@ -25,7 +25,7 @@ import {
   type RunView,
 } from "../api/client";
 import type { LaunchOption } from "../api/types";
-import { useFetch } from "../api/useFetch";
+import { isAway, useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
 import { browseFrom, S3Browser } from "../components/S3Browser";
@@ -259,7 +259,24 @@ export function Launch() {
   const run = search.get("like");
   const like = useFetch(`like:${name}:${version}:${run ?? ""}`, (signal) => (run ? likeRun(run, name, version, signal) : Promise.resolve(null)));
   if (like.data === undefined && !like.error) return <Loading />;
-  return <LaunchForm key={`${name}:${version}:${run ?? ""}`} like={like.data ?? undefined} likeError={like.error} />;
+  // It is asked for again until there is an answer. An empty form meanwhile
+  // would start a run on the pipeline's own files.
+  if (like.data === undefined && like.error && isAway(like.error)) {
+    return (
+      <section className="grid gap-4">
+        <PageHeader title={`Start ${name} ${version}`} />
+        <Banner tone="warn" title="The run to copy can't be read just now. This page keeps trying.">
+          <p className="border-t border-warn-line px-4 py-2 text-ink-2">
+            {like.error.message}.{" "}
+            <Link to={`/pipelines/${encodeURIComponent(name)}/${encodeURIComponent(version)}/start`} className="text-link">
+              Start with an empty form
+            </Link>
+          </p>
+        </Banner>
+      </section>
+    );
+  }
+  return <LaunchForm key={`${name}:${version}:${run ?? ""}:${like.data ? "filled" : "empty"}`} like={like.data ?? undefined} likeError={like.error} />;
 }
 
 function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {

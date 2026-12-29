@@ -41,7 +41,7 @@ const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
 const isFinal = (e: Error) => e instanceof ApiError && e.status < 500;
 
 /** The server, or its database, is away: it may be back in a moment. */
-const isAway = (e: Error) => !(e instanceof ApiError) || [502, 503, 504].includes(e.status);
+export const isAway = (e: Error) => !(e instanceof ApiError) || [502, 503, 504].includes(e.status);
 
 export function useFetch<T>(key: string, load: (signal: AbortSignal) => Promise<T>): Fetched<T> {
   // Each answer is kept with the key it was fetched for, so a page never

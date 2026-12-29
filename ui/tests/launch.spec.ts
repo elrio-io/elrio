@@ -362,9 +362,12 @@ test("run_again_fills_in_the_form_with_what_the_run_was_given", async ({ page })
   await next(page).click();
   await next(page).click();
   await page.getByLabel("Title").fill("Batch 7");
+  await page.getByLabel("Project").selectOption("ATLAS");
   await page.getByRole("button", { name: "Start the run" }).click();
   await expect(page.locator('[data-field="run-title"]')).toHaveText("Batch 7", { timeout: 60_000 });
   const first = page.url();
+  // Another project was chosen last in this browser: the run's own counts.
+  await page.evaluate(() => localStorage.setItem("elrio:last-project", ""));
   // Only once it has ended.
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded", { timeout: 60_000 });
   await page.getByRole("link", { name: "Run again" }).click();
@@ -377,6 +380,7 @@ test("run_again_fills_in_the_form_with_what_the_run_was_given", async ({ page })
   await expect(page.locator('[data-field="preview"]')).toContainText("samplesheet: 2 rows: alpha, beta");
   await next(page).click();
   await expect(page.getByLabel("Title")).toHaveValue("Batch 7");
+  await expect(page.getByLabel("Project")).toHaveValue("ATLAS");
   await page.getByRole("button", { name: "Start the run" }).click();
   await expect(page.locator('[data-field="run-title"]')).toHaveText("Batch 7", { timeout: 60_000 });
   expect(page.url()).not.toBe(first);
@@ -406,4 +410,39 @@ test("a_run_that_cannot_be_read_leaves_the_form_usable", async ({ page }) => {
   await page.goto("/pipelines/fanout/1.0/start?like=FANOUT-99999");
   await expect(page.getByText("The form is empty, because the run to copy could not be read")).toBeVisible();
   await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue("");
+});
+
+test("run_again_keeps_the_runs_analysis", async ({ page }) => {
+  const s3 = fixture().s3;
+  await page.route(`**/api/v1/runs/${fixture().runs.fanout}`, async (route) => {
+    const response = await route.fetch();
+    const view = (await response.json()) as object;
+    await route.fulfill({ response, json: { ...view, analysis: 1, samplesheets: { samples: `${s3}good/samples.csv` }, sources: [] } });
+  });
+  await page.goto(`/pipelines/fanout/1.0/start?like=${fixture().runs.fanout}`);
+  await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue(`${s3}good/samples.csv`);
+  for (let i = 0; i < 2; i++) await next(page).click();
+  await expect(page.locator('[data-field="preview"]')).toContainText("3 rows");
+  await next(page).click();
+  await expect(page.getByLabel("Analysis")).toHaveValue("1");
+});
+
+test("run_again_waits_for_a_server_that_is_away", async ({ page }) => {
+  const s3 = fixture().s3;
+  const run = fixture().runs.fanout;
+  let away = true;
+  await page.route(`**/api/v1/runs/${run}`, async (route) => {
+    if (away) return route.fulfill({ status: 503, json: { error: "the database is away" } });
+    const response = await route.fetch();
+    const view = (await response.json()) as object;
+    return route.fulfill({ response, json: { ...view, samplesheets: { samples: `${s3}good/samples.csv` }, sources: [] } });
+  });
+  await page.goto(`/pipelines/fanout/1.0/start?like=${run}`);
+  await expect(page.getByText("The run to copy can't be read just now.")).toBeVisible();
+  // No empty form, which would start a run on the pipeline's own files.
+  await expect(field(page, "samplesheet")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Start with an empty form" })).toHaveAttribute("href", /\/start$/);
+  away = false;
+  await expect(page.locator('[data-field="like"]')).toBeVisible({ timeout: 10_000 });
+  await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue(`${s3}good/samples.csv`);
 });
