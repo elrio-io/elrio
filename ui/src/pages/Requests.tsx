@@ -2,8 +2,9 @@
 // Approve and Decline for a person whose role may do what it asks
 // (ARCHITECTURE.md §19). The link an agent gives,
 // /requests?request=<id>, shows that request first. The page updates by
-// itself, but a request that arrives waits behind a button: put straight in,
-// it would move another one's Approve under a click already on its way.
+// itself, but no row moves while it is read, or a click on its way to one
+// Approve would land on another: a request that arrives waits behind a
+// button, and one that is answered keeps the space it had.
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { answerRequest, getPermissions, isAnothers, listAccounts, listRequests, mayAnswer, type Account, type Permissions, type RequestView } from "../api/client";
@@ -41,6 +42,16 @@ function stateWords(r: RequestView, accounts: Account[]): string {
     case "lapsed":
       return "Lapsed: nobody answered within 7 days";
   }
+}
+
+function State({ r, names }: { r: RequestView; names: Account[] }) {
+  return (
+    <span data-field="request-state">
+      <Badge tone={r.state === "waiting" ? "run" : r.state === "approved" || r.state === "allowed" ? "ok" : r.state === "lapsed" ? "wait" : "bad"}>
+        {stateWords(r, names)}
+      </Badge>
+    </span>
+  );
 }
 
 function Answer({ r, permissions, onAnswered }: { r: RequestView; permissions: Permissions | undefined; onAnswered: () => void }) {
@@ -94,18 +105,21 @@ export function Requests() {
   // The linked request first, then waiting ones, then newest first, as the
   // server sends them.
   const first = (r: RequestView) => (r.request === chosen ? 0 : r.state === "waiting" ? 1 : 2);
-  // The order on screen, kept until the person asks for the new ones.
-  const [shown, setShown] = useState<{ chosen: string | null; ids: string[] }>();
-  const show = () => setShown({ chosen, ids: [...all].sort((a, b) => first(a) - first(b)).map((r) => r.request) });
-  if (requests.data && (!shown || shown.chosen !== chosen || (shown.ids.length === 0 && all.length > 0))) show();
+  // The requests on screen as they were then, in that order, kept until the
+  // person asks for the new ones.
+  const [shown, setShown] = useState<{ chosen: string | null; rows: RequestView[] }>();
+  const show = () => setShown({ chosen, rows: [...all].sort((a, b) => first(a) - first(b)) });
+  if (requests.data && (!shown || shown.chosen !== chosen || (shown.rows.length === 0 && all.length > 0))) show();
   const byId = new Map(all.map((r) => [r.request, r]));
-  const sorted = (shown?.ids ?? []).flatMap((id) => byId.get(id) ?? []);
-  const fresh = all.length - sorted.length;
+  const rows = (shown?.rows ?? []).map((then) => ({ then, r: byId.get(then.request) ?? then }));
+  const fresh = all.filter((r) => !shown?.rows.some((s) => s.request === r.request)).length;
   const chosenRow = useRef<HTMLLIElement>(null);
   const loaded = requests.data !== undefined;
+  // Names and roles that came later would move the rows too.
+  const ready = loaded && (accounts.data ?? accounts.error) !== undefined && (permissions.data ?? permissions.error) !== undefined;
   useEffect(() => {
-    if (loaded) chosenRow.current?.scrollIntoView({ block: "nearest" });
-  }, [loaded, chosen]);
+    if (ready) chosenRow.current?.scrollIntoView({ block: "nearest" });
+  }, [ready, chosen]);
   const waiting = all.filter((r) => r.state === "waiting").length;
   const names = accounts.data ?? [];
   return (
@@ -114,21 +128,23 @@ export function Requests() {
       <p className="max-w-prose text-ink-2">
         What agents, and people's command lines, asked to do that needs a person's click. An agent can never answer, even with its person's key.
       </p>
-      <NotUpdating late={requests.late} />
+      {!ready && <NotUpdating late={requests.late} />}
       {requests.error && <Problem error={requests.error} />}
-      {!requests.data && !requests.error && <Loading />}
-      {requests.data && (
-        <Card title="Requests" flush>
-          {fresh > 0 && (
-            <div className="border-b border-line p-4">
-              <Button onClick={show}>
-                Show {fresh} new {fresh === 1 ? "request" : "requests"}
-              </Button>
-            </div>
-          )}
-          {sorted.length === 0 && <p className="p-4 text-muted">No requests yet.</p>}
+      {!ready && !requests.error && <Loading />}
+      {ready && (
+        <Card
+          title="Requests"
+          flush
+          actions={
+            // Its space is there without it, so that it moves nothing.
+            <Button onClick={show} className={fresh === 0 ? "invisible" : undefined}>
+              Show {fresh} new {fresh === 1 ? "request" : "requests"}
+            </Button>
+          }
+        >
+          {rows.length === 0 && <p className="p-4 text-muted">No requests yet.</p>}
           <ul className="divide-y divide-line">
-            {sorted.map((r) => (
+            {rows.map(({ then, r }) => (
               <li
                 key={r.request}
                 data-request={r.request}
@@ -138,20 +154,32 @@ export function Requests() {
               >
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="font-semibold text-ink">{who(r.by, names)}</span>
-                  <span data-field="request-state">
-                    <Badge tone={r.state === "waiting" ? "run" : r.state === "approved" || r.state === "allowed" ? "ok" : r.state === "lapsed" ? "wait" : "bad"}>
-                      {stateWords(r, names)}
-                    </Badge>
-                  </span>
+                  {r.state === then.state ? (
+                    <State r={r} names={names} />
+                  ) : (
+                    <span aria-hidden="true" className="invisible">
+                      <Badge tone="run">{stateWords(then, names)}</Badge>
+                    </span>
+                  )}
                   <span className="text-xs text-muted">{day(r.asked_ms)}</span>
                 </div>
-                <p className="text-ink-2">{asks(r)}</p>
-                {r.state === "waiting" && <Answer r={r} permissions={permissions.data} onAnswered={requests.reload} />}
+                <p className="text-ink-2">{asks(then)}</p>
+                {then.state === "waiting" && (
+                  <div data-field="answer" className="flex min-h-10 items-center">
+                    {r.state === "waiting" ? (
+                      <Answer r={r} permissions={permissions.data} onAnswered={requests.reload} />
+                    ) : (
+                      <State r={r} names={names} />
+                    )}
+                  </div>
+                )}
               </li>
             ))}
           </ul>
         </Card>
       )}
+      {/* Below the list: above, it would move the rows as it came and went. */}
+      {ready && <NotUpdating late={requests.late} />}
     </section>
   );
 }

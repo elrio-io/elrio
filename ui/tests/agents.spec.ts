@@ -126,6 +126,10 @@ test("the_menu_counts_the_requests_that_wait_for_this_person", async ({ page, br
   const lee = await browser.newPage();
   await signIn(lee, "/requests", "lee@example.com");
   await expect(lee.locator(`[data-request="${request}"]`)).toBeVisible();
+  // Asked again by the menu too, which has none until it has asked.
+  await lee.goto(`${fixture().url_logins}/pipelines`);
+  await lee.waitForResponse((r) => r.url().endsWith("/api/v1/requests") && r.ok());
+  await lee.waitForTimeout(500);
   await expect(lee.locator('[data-field="requests-waiting"]')).toHaveCount(0);
   await lee.close();
   await page.locator("nav:visible").getByRole("link", { name: "Requests" }).click();
@@ -139,17 +143,29 @@ test("a_new_request_does_not_move_the_buttons_of_another", async ({ page }) => {
   await signIn(page, "/runs", "priya@example.com");
   const key = await makeKey(page, "claude-code");
   const old = await agentAsksToFile(key);
+  const above = [await agentAsksToFile(key), await agentAsksToFile(key)];
   await page.goto(`${fixture().url_logins}/requests`);
-  await expect(page.locator(`[data-request="${old}"]`)).toBeVisible();
+  const approve = page.locator(`[data-request="${old}"]`).getByRole("button", { name: "Approve" });
+  await expect(approve).toBeVisible();
+  // Nor do the pages' fonts.
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const place = await approve.boundingBox();
   const first = await page.locator("[data-request]").first().getAttribute("data-request");
   const added = await agentAsksToFile(key);
   const show = page.getByRole("button", { name: /^Show \d+ new requests?$/ });
   await expect(show).toBeVisible({ timeout: 10_000 });
   await expect(page.locator("[data-request]").first()).toHaveAttribute("data-request", first ?? "");
   await expect(page.locator(`[data-request="${added}"]`)).toHaveCount(0);
+  expect(await approve.boundingBox()).toEqual(place);
+  // The two above it are answered somewhere else.
+  for (const r of above) {
+    await page.request.post(`${fixture().url_logins}/api/v1/requests/${r}/answer`, { data: { approved: false } });
+    await expect(page.locator(`[data-request="${r}"] [data-field="request-state"]`)).toHaveText("Declined by Priya Shah", { timeout: 10_000 });
+  }
+  expect(await approve.boundingBox()).toEqual(place);
   await show.click();
   await expect(page.locator(`[data-request="${added}"]`)).toBeVisible();
-  await expect(show).toHaveCount(0);
+  await expect(show).toBeHidden();
   for (const r of [old, added]) await page.locator(`[data-request="${r}"]`).getByRole("button", { name: "Decline" }).click();
 });
 

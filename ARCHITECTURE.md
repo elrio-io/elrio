@@ -2082,8 +2082,9 @@ a request naming an agent is refused until agents have keys). Then:
   their number. The menu counts the waiting requests that this person may
   answer, and asks for them every 10 seconds; an answer of 401 there leaves the
   page alone, because it may hold a half-filled form. On the Requests page,
-  requests that arrive wait behind a "Show 1 new request" button, so that they
-  don't move another one's Approve under someone's click.
+  no row moves while someone reads it, or a click meant for one Approve would
+  land on another: requests that arrive wait behind a "Show 1 new request"
+  button, and one that is answered elsewhere keeps its height.
 - `Allowed`: appends `Allowed { … }` and starts the run (unreachable at the
   starting rules).
 
