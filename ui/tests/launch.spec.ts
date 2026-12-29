@@ -283,6 +283,18 @@ test("a_person_whose_role_starts_no_runs_is_told_at_once", async ({ page }) => {
   }
 });
 
+test("a_role_that_starts_no_runs_is_named_though_starting_is_off_too", async ({ page }) => {
+  // As a server with logins and no --allow-launch answers a member.
+  await page.route("**/api/v1/permissions", async (route) => {
+    const response = await route.fetch();
+    const account = { number: 3, name: "Lee Park", email: "lee@example.com", role: "member", removed: false };
+    await route.fulfill({ response, json: { ...((await response.json()) as object), can_change: false, can: [], account } });
+  });
+  await page.goto("/pipelines/fanout/1.0/start");
+  await expect(page.getByText("Your role does not start runs")).toBeVisible();
+  await expect(page.locator('[data-field="wizard-buttons"]')).toHaveCount(0);
+});
+
 test("browse_says_what_it_needs_and_opens_a_bucket_without_its_slash", async ({ page }) => {
   const asked: string[] = [];
   await page.route("**/api/v1/folders?*", (route) => {

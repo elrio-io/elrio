@@ -293,10 +293,14 @@ export function allowed(p: Permissions | undefined, action: Action): boolean {
   return p?.can?.includes(action) ?? false;
 }
 
-/** Why the person at this page can start no run: the server has starting
- * switched off, or their role does not start runs. Nothing when they can. */
+/** Why the person at this page can start no run: their role does not start
+ * runs, or the server has starting switched off. The role comes first,
+ * because the server refuses such a person even a check of their files.
+ * Nothing when they can start one. */
 export function whyNotStart(p: Permissions | undefined): "off" | "role" | undefined {
   if (!p) return undefined;
+  // `can` is empty for everyone while starting is off, so it can't say.
+  if (p.account?.role === "member") return "role";
   if (!p.can_change) return "off";
   return p.account && !allowed(p, "start-run") ? "role" : undefined;
 }
