@@ -4187,7 +4187,7 @@
           "type": "boolean"
         },
         "tasks": {
-          "description": "How many tasks it has. Absent when only the samplesheet says, as for\na step that runs for some of its rows: elrio never reads that file\nagain, because it may have changed since.",
+          "description": "How many tasks it has. Absent when only the samplesheet says, as for\na step that runs for some of its rows, or a table whose rows may name\nno file: elrio never reads that file again, because it may have\nchanged since.",
           "type": [
             "integer",
             "null"

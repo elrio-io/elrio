@@ -652,7 +652,8 @@ async fn a_run_whose_number_of_tasks_is_not_known_says_at_least() {
         .unwrap()
         .summary()
         .steps;
-    assert_eq!((c.total, c.at_least), (3, true));
+    // The two steps that run once, and none of the other: it may have none.
+    assert_eq!((c.total, c.at_least), (2, true));
 }
 
 #[tokio::test]
@@ -667,4 +668,89 @@ async fn a_run_whose_pipeline_is_gone_still_has_a_page() {
     let view = load_run(&engine, run).await.unwrap().unwrap();
     assert!(view.planned.is_empty());
     assert_eq!(list(&RunLists::default(), &engine).await[0].steps.total, 0);
+}
+
+/// Where the snapshot of the only pipeline in the store is kept.
+fn snapshot_of(view: &engine::view::RunView, dir: &Path) -> std::path::PathBuf {
+    let hex = view.pipeline_version.as_ref().unwrap().tree.to_hex();
+    let mut look = vec![dir.join("store/cas")];
+    while let Some(d) = look.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                look.push(p);
+            } else if p.to_string_lossy().replace('/', "").ends_with(&hex) {
+                return p;
+            }
+        }
+    }
+    panic!("no snapshot in the store")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_does_not_answer_holds_up_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let other = engine(dir.path(), &db).await;
+    let run = start_run_of(&other, dir.path(), three_steps(json!("samples"))).await;
+    let snapshot = snapshot_of(&load_run(&other, run).await.unwrap().unwrap(), dir.path());
+    let bytes = std::fs::read(&snapshot).unwrap();
+    // Whoever opens a named pipe waits until something is written to it.
+    std::fs::remove_file(&snapshot).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&snapshot)
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    let engine = engine(dir.path(), &db).await;
+    let lists = RunLists::settling_after(Duration::ZERO);
+    let first = async {
+        let runs = list(&lists, &engine).await;
+        (std::time::Instant::now(), runs)
+    };
+    let second = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let failed = RunFilter {
+            state: Some(engine::view::RunState::Failed),
+            ..RunFilter::default()
+        };
+        lists.list(&engine, None, 50, &failed).await.unwrap();
+        std::time::Instant::now()
+    };
+    let both = async { tokio::join!(first, second) };
+    let answered = tokio::time::timeout(Duration::from_secs(20), both).await;
+    // It is let go however this ends: a test cannot end with a file half open.
+    let write = std::thread::spawn(move || std::fs::write(&snapshot, bytes));
+    let ((first_at, runs), second_at) = answered.expect("the list waits for the store");
+    assert_eq!(runs[0].steps.total, 0, "it is not known yet");
+    assert!(second_at < first_at, "one reader held up another");
+    write.join().unwrap().unwrap();
+    // The answer that came late is used.
+    for _ in 0..100 {
+        if list(&lists, &engine).await[0].steps.total == 5 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the list never counted the steps to come");
+}
+
+#[tokio::test]
+async fn a_store_that_was_away_once_is_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let other = engine(dir.path(), &db).await;
+    let run = start_run_of(&other, dir.path(), three_steps(json!("samples"))).await;
+    let snapshot = snapshot_of(&load_run(&other, run).await.unwrap().unwrap(), dir.path());
+    // A folder where the file was: it opens, and reading it fails.
+    let aside = dir.path().join("aside");
+    std::fs::rename(&snapshot, &aside).unwrap();
+    std::fs::create_dir(&snapshot).unwrap();
+    let engine = engine(dir.path(), &db).await;
+    let lists = RunLists::settling_after(Duration::ZERO);
+    assert_eq!(list(&lists, &engine).await[0].steps.total, 0);
+    std::fs::remove_dir(&snapshot).unwrap();
+    std::fs::rename(&aside, &snapshot).unwrap();
+    assert_eq!(list(&lists, &engine).await[0].steps.total, 5);
 }

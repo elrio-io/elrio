@@ -2358,8 +2358,9 @@ export interface PlannedStep {
   per_row: boolean;
   /**
    * How many tasks it has. Absent when only the samplesheet says, as for
-   * a step that runs for some of its rows: elrio never reads that file
-   * again, because it may have changed since.
+   * a step that runs for some of its rows, or a table whose rows may name
+   * no file: elrio never reads that file again, because it may have
+   * changed since.
    */
   tasks?: number | null;
 }

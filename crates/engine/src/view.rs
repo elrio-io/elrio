@@ -414,7 +414,7 @@ impl StepCounts {
         }
         for p in planned {
             let named = started.get(&p.name).copied().unwrap_or(0);
-            let more = p.tasks.unwrap_or(1).saturating_sub(named);
+            let more = p.tasks.unwrap_or(0).saturating_sub(named);
             self.total += more;
             self.pending += more;
             self.at_least |= p.tasks.is_none();
@@ -1578,7 +1578,8 @@ pub async fn load_run(
         view.inputs.waiting_for_worker = engine.log().copies_waiting_for_worker(run).await?;
     }
     place(engine.log(), &mut view).await?;
-    view.planned = engine.planned_steps(&view).await.unwrap_or_default();
+    engine.read_pipelines(engine.unread_pipeline(&view)).await;
+    view.planned = engine.planned_steps(&view).unwrap_or_default();
     Ok(Some(view))
 }
 

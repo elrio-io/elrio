@@ -220,6 +220,8 @@ function took(r: RunSummary, now: number): string {
 
 function progress(r: RunSummary): string {
   const s = r.steps;
+  // Such as a run whose only step runs for some of its rows.
+  if (s.total === 0 && s.at_least) return "Number of tasks not known yet";
   const parts = [`${s.done + s.reused} of ${s.at_least ? "at least " : ""}${s.total} ${s.total === 1 ? "task" : "tasks"}`];
   if (s.reused) parts.push(`${s.reused} reused`);
   if (s.running) parts.push(`${s.running} running`);

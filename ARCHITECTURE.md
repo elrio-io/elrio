@@ -2005,11 +2005,15 @@ is ready to start. `RunView.planned` lists every step of the run's pipeline, in
 an order they can run in, from the snapshot in `PipelineRef.tree`, and counts
 each step's tasks from the names of the run's inputs, which contain the row
 (`samples/WT_REP1/fastq_1/0`). It is worked out when read and written nowhere,
-so runs from before it have it too. A step with `where` or `per`, or over a
-table without files, has no count, because only the samplesheet has that, and
-the file may have changed since. Then `StepCounts.at_least` is true. The list
-is empty for a spec file run directly, and when the snapshot is gone. The
-engine keeps the specs it has read.
+so runs from before it have it too. A step with `where` or `per` has no count, and nor has one over
+a table whose rows may name no file (no step that runs for every row needs
+one), because only the samplesheet says, and the file may have changed since.
+Such a step adds nothing to the total, as it may have no task, and
+`StepCounts.at_least` is true. The list is empty for a spec file run directly,
+and when the snapshot is gone. The engine keeps the specs it has read. A page
+or the list of runs waits at most 1 second for one that is still in the store,
+without holding the list's lock, and shows what the history says meanwhile;
+the read goes on, and a later answer has the steps.
 
 **Waiting for a machine.** `TaskStarted` is appended when a step is given to
 the queue, so the history cannot tell a step that waits from one that runs. A

@@ -5,11 +5,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use core_types::Digest;
 use core_types::spec::Spec;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::pipelines::PIPELINE_FILE;
 use crate::view::RunView;
@@ -21,8 +23,9 @@ pub struct PlannedStep {
     /// Whether it runs once per row of a table.
     pub per_row: bool,
     /// How many tasks it has. Absent when only the samplesheet says, as for
-    /// a step that runs for some of its rows: elrio never reads that file
-    /// again, because it may have changed since.
+    /// a step that runs for some of its rows, or a table whose rows may name
+    /// no file: elrio never reads that file again, because it may have
+    /// changed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<usize>,
 }
@@ -38,6 +41,9 @@ pub fn planned<'a>(spec: &Spec, sources: impl Iterator<Item = &'a str>) -> Vec<P
             rows.entry(table).or_default().insert(row);
         }
     }
+    // Rows without a file have no name here: where there may be some, how
+    // many rows there are is not known.
+    rows.retain(|table, _| every_row_has_a_file(spec, table));
     let mut after: BTreeMap<&str, BTreeSet<&str>> = spec
         .steps
         .keys()
@@ -88,71 +94,149 @@ pub fn planned<'a>(spec: &Spec, sources: impl Iterator<Item = &'a str>) -> Vec<P
     out
 }
 
+/// Whether a run could only start with a file in each row of `table`: some
+/// step that runs once for every row needs one.
+fn every_row_has_a_file(spec: &Spec, table: &str) -> bool {
+    use core_types::spec::InputRef;
+    let Some((table, _)) = spec.tables.iter().find(|(n, _)| n.as_str() == table) else {
+        return false;
+    };
+    spec.steps.values().any(|step| {
+        let every_row = step.for_each.as_ref().is_some_and(|f| {
+            f.levels()
+                .iter()
+                .any(|l| l.table == *table && l.per.is_empty() && l.only.is_empty())
+        });
+        every_row
+            && step.inputs.values().any(|i| match &i.from {
+                InputRef::Row(c) => !i.optional && crate::sheets::reads_from(spec, step, table, c),
+                _ => false,
+            })
+    })
+}
+
 /// How many snapshots' specs are kept.
 const KEPT: usize = 200;
+
+/// How long a page waits for snapshots that it has not read yet. Without
+/// them it is still worth showing, and the next answer may have them.
+const WAIT: Duration = Duration::from_secs(1);
+
+/// After this long, a snapshot that the store has not sent is asked for
+/// again.
+const GIVE_UP: Duration = Duration::from_secs(60);
 
 /// The specs of the snapshots that runs name. A snapshot never changes, so
 /// each is read once.
 #[derive(Debug, Default)]
-pub(crate) struct Specs(Mutex<BTreeMap<Digest, Option<Arc<Spec>>>>);
+pub(crate) struct Specs(Mutex<BTreeMap<Digest, Held>>);
+
+#[derive(Debug, Clone)]
+enum Held {
+    /// `None` if it is not in the store, or this elrio cannot read it.
+    Read(Option<Arc<Spec>>),
+    /// On its way since then. The channel closes when it is here, or could
+    /// not be read.
+    Asked(Instant, watch::Receiver<()>),
+}
+
+impl Specs {
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<Digest, Held>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 impl crate::run::Engine {
+    /// The snapshot of `view`'s run, if its spec has yet to be read.
+    pub(crate) fn unread_pipeline(&self, view: &RunView) -> Option<Digest> {
+        let tree = view.pipeline_version.as_ref()?.tree;
+        (!matches!(self.inner().specs.held().get(&tree), Some(Held::Read(_)))).then_some(tree)
+    }
+
+    /// Reads the specs of these snapshots, and waits for them, but at most
+    /// [`WAIT`]: a slow store goes on in the background, and holds up one
+    /// answer and no more.
+    pub(crate) async fn read_pipelines(&self, trees: impl IntoIterator<Item = Digest>) {
+        let mut waits = Vec::new();
+        for tree in trees {
+            let mut held = self.inner().specs.held();
+            match held.get(&tree) {
+                Some(Held::Read(_)) => continue,
+                Some(Held::Asked(since, done)) if since.elapsed() < GIVE_UP => {
+                    waits.push((*since, done.clone()));
+                    continue;
+                }
+                _ => {}
+            }
+            if held.len() >= KEPT {
+                held.clear();
+            }
+            let (here, done) = watch::channel(());
+            let now = Instant::now();
+            held.insert(tree, Held::Asked(now, done.clone()));
+            drop(held);
+            waits.push((now, done));
+            let (blobs, specs) = (self.inner().blobs.clone(), self.inner().specs.clone());
+            tokio::spawn(async move {
+                let read = tokio::time::timeout(GIVE_UP, read_spec(&*blobs, tree)).await;
+                let mut held = specs.held();
+                match read {
+                    Ok(Ok(spec)) => {
+                        held.insert(tree, Held::Read(spec));
+                    }
+                    failed => {
+                        tracing::debug!(?failed, %tree, "could not read a run's pipeline");
+                        held.remove(&tree);
+                    }
+                }
+                drop(held);
+                drop(here);
+            });
+        }
+        for (since, mut done) in waits {
+            let left = WAIT.saturating_sub(since.elapsed());
+            // An error says that it closed, which is what this waits for.
+            let _ = tokio::time::timeout(left, done.changed()).await;
+        }
+    }
+
     /// The steps that `view`'s run will have. Empty when the history does
     /// not say which pipeline it ran, as for a spec file run directly, or its
-    /// snapshot is gone. `None` when the store did not answer: a page is
-    /// still worth showing without them, and may ask again.
-    pub(crate) async fn planned_steps(&self, view: &RunView) -> Option<Vec<PlannedStep>> {
+    /// snapshot is gone. `None` when the snapshot has yet to be read.
+    pub(crate) fn planned_steps(&self, view: &RunView) -> Option<Vec<PlannedStep>> {
         let Some(tree) = view.pipeline_version.as_ref().map(|p| p.tree) else {
             return Some(Vec::new());
         };
-        let specs = &self.inner().specs.0;
-        let known = specs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&tree)
-            .cloned();
-        let spec = match known {
-            Some(spec) => spec,
-            None => match self.read_spec(tree).await {
-                Ok(spec) => {
-                    let mut specs = specs.lock().unwrap_or_else(PoisonError::into_inner);
-                    if specs.len() >= KEPT {
-                        specs.clear();
-                    }
-                    specs.insert(tree, spec.clone());
-                    spec
-                }
-                Err(e) => {
-                    tracing::debug!(error = %e, %tree, "could not read a run's pipeline");
-                    return None;
-                }
-            },
+        let Some(Held::Read(spec)) = self.inner().specs.held().get(&tree).cloned() else {
+            return None;
         };
         let names = view.sources.iter().map(|s| s.name.as_str());
         Some(spec.map_or_else(Vec::new, |spec| planned(&spec, names)))
     }
+}
 
-    /// A snapshot's spec; `None` if it is not in the store, or this elrio
-    /// cannot read it.
-    async fn read_spec(&self, tree: Digest) -> Result<Option<Arc<Spec>>, crate::run::EngineError> {
-        let blobs = self.blobs();
-        let missing = |e: &cas::CasError| matches!(e, cas::CasError::NotFound(_));
-        let folder = match blobs.read_verified(&tree).await {
-            Err(e) if missing(&e) => return Ok(None),
-            read => read?,
-        };
-        let Ok(folder) = serde_json::from_slice::<core_types::manifest::Tree>(&folder) else {
-            return Ok(None);
-        };
-        let Some(file) = folder.entries.iter().find(|e| e.name == PIPELINE_FILE) else {
-            return Ok(None);
-        };
-        let bytes = match blobs.read_verified(&file.digest).await {
-            Err(e) if missing(&e) => return Ok(None),
-            read => read?,
-        };
-        Ok(serde_json::from_slice(&bytes).ok().map(Arc::new))
-    }
+/// A snapshot's spec; `None` if it is not in the store, or this elrio cannot
+/// read it.
+async fn read_spec(
+    blobs: &dyn cas::BlobStore,
+    tree: Digest,
+) -> Result<Option<Arc<Spec>>, cas::CasError> {
+    let missing = |e: &cas::CasError| matches!(e, cas::CasError::NotFound(_));
+    let folder = match blobs.read_verified(&tree).await {
+        Err(e) if missing(&e) => return Ok(None),
+        read => read?,
+    };
+    let Ok(folder) = serde_json::from_slice::<core_types::manifest::Tree>(&folder) else {
+        return Ok(None);
+    };
+    let Some(file) = folder.entries.iter().find(|e| e.name == PIPELINE_FILE) else {
+        return Ok(None);
+    };
+    let bytes = match blobs.read_verified(&file.digest).await {
+        Err(e) if missing(&e) => return Ok(None),
+        read => read?,
+    };
+    Ok(serde_json::from_slice(&bytes).ok().map(Arc::new))
 }
 
 #[cfg(test)]
@@ -218,5 +302,24 @@ mod tests {
                 s("all", false, Some(1)),
             ]
         );
+    }
+    #[test]
+    fn rows_that_may_have_no_file_are_not_counted() {
+        let tasks = |optional: bool| {
+            let spec: Spec = serde_json::from_value(json!({
+                "scheme": 1,
+                "tables": { "samples": { "key": "sample", "files": ["reads"] } },
+                "steps": { "trim": step(json!("samples"), json!({ "r": { "from": "row.reads", "optional": optional } })) }
+            }))
+            .unwrap();
+            planned(
+                &spec,
+                ["samples/a/reads/0", "samples/b/reads/0"].into_iter(),
+            )[0]
+            .tasks
+        };
+        assert_eq!(tasks(false), Some(2));
+        // There may be a third, such as a sample that is still to come.
+        assert_eq!(tasks(true), None);
     }
 }

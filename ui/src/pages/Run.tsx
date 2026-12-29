@@ -89,13 +89,15 @@ function failureTitle(failed: StepView[], skipped: string[]): string {
 }
 
 /** "93 done · 3 failed", "96 of 96 done", "not run: quant failed". `total` is
- * how many tasks the step has in all, when that is known, and `going` is
- * whether more of them may still start. */
-function countWords(list: StepView[], total: number | undefined, going: boolean, why?: string): string {
+ * how many tasks the step has in all, when that is known, and more of them may
+ * start while the run's `state` is running. */
+function countWords(list: StepView[], total: number | undefined, state: RunView["state"], why?: string): string {
+  const going = state === "running";
   const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
   const [ok, bad, run, cut] = [n("ok"), n("bad"), n("run"), n("warn")];
   const queued = list.filter((s) => s.state === "queued").length;
-  if (list.length === 0) return going ? "not started yet" : "did not start";
+  // In a run that succeeded, only a step whose `where` kept no row has no task.
+  if (list.length === 0) return going ? "not started yet" : state === "succeeded" ? "no rows to run for" : "did not start";
   if (allSkipped(list)) return why ? `not run: ${why}` : "not run";
   if (total === 1) return stateWord(list[0]?.state ?? "pending");
   const toCome = (total ?? list.length) - list.length;
@@ -186,7 +188,7 @@ function Header({
     );
   }
   facts.push(
-    `${steps} ${steps === 1 ? "step" : "steps"} · ${more ? "at least " : ""}${tasks} ${tasks === 1 ? "task" : "tasks"}`,
+    `${steps} ${steps === 1 ? "step" : "steps"}${more && tasks === 0 ? "" : ` · ${more ? "at least " : ""}${tasks} ${tasks === 1 ? "task" : "tasks"}`}`,
     `Started ${when(v.started_ms)}${who(v.started_by, accounts) ? ` by ${who(v.started_by, accounts)}` : ""}${
       v.approved_by ? `, ${v.approved_by.type === "account" ? "approved by" : "agreed in"} ${who(v.approved_by, accounts)}` : ""
     }`,
@@ -649,7 +651,7 @@ export function Run() {
       done: n("ok"),
       running: n("run"),
       failed: n("bad"),
-      count: countWords(list, total, going, failedGroups.length ? `${failedGroups.join(", ")} failed` : undefined),
+      count: countWords(list, total, v.state, failedGroups.length ? `${failedGroups.join(", ")} failed` : undefined),
       time: many ? groupTime(list, now, readings) : single ? stepTime(single, now, readings[single.name]) || "–" : "–",
       open: open === group,
       canOpen: list.length > 0 && !allSkipped(list),

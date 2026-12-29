@@ -402,3 +402,13 @@ test("a_failed_run_says_how_to_carry_on", async ({ page }) => {
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded");
   await expect(page.locator('[data-field="what-next"]')).toHaveCount(0);
 });
+
+test("a_step_with_no_rows_to_run_for_says_so", async ({ page }) => {
+  await page.route(/\/api\/v1\/runs\/[^/?]+$/, async (route) => {
+    const response = await route.fetch();
+    const view = (await response.json()) as { planned?: object[] };
+    await route.fulfill({ response, json: { ...view, planned: [...(view.planned ?? []), { name: "tumours", per_row: true }] } });
+  });
+  await page.goto(`/runs/${runAt("wide_ok")}`);
+  await expect(page.locator(row("tumours"))).toContainText("no rows to run for");
+});
