@@ -8,6 +8,7 @@ test("a_result_is_traced_back_to_its_source", async ({ page }) => {
   await page.locator('[data-step="count"] > button[aria-expanded]').click();
   await page.locator('[data-step="count"] a', { hasText: "out" }).click();
   await expect(page).toHaveURL(/\/files\/[0-9a-f]{64}$/);
+  await expect(page.locator(`[data-made-by="${fixture().runs.ok}"]`)).toHaveText(fixture().numbers.ok ?? "");
   const chain: string[] = [];
   for (;;) {
     const producer = page.locator('[data-field="producer-step"]');
@@ -38,4 +39,29 @@ test("a_downloaded_result_matches_the_stored_file", async ({ page }) => {
   const saved = readFileSync(await download.path());
   const stored = Buffer.from(await (await fetch(`${fixture().url}/api/v1/files/${digest}`)).arrayBuffer());
   expect(saved.equals(stored)).toBe(true);
+});
+
+test("a_file_that_only_unwanted_runs_made_says_so_at_the_top", async ({ page }) => {
+  await page.goto(`/runs/${fixture().runs.ok}`);
+  await page.locator('[data-step="count"] > button[aria-expanded]').click();
+  const file = (await page.locator('[data-step="count"] a', { hasText: "out" }).getAttribute("href")) ?? "";
+  // Several runs of the fixture made these same bytes, so their verdicts are
+  // made up here: rejected all, or all but the last.
+  let spared = 0;
+  await page.route("**/provenance*", async (route) => {
+    const response = await route.fetch();
+    const got = (await response.json()) as { producers: object[] };
+    const verdict = { type: "rejected", reason: "wrong annotation" };
+    const [first] = got.producers;
+    const producers = [first, { ...first, run_id: "01K00000000000000000000000", run_number: "TOY-99" }];
+    await route.fulfill({ response, json: { ...got, producers: producers.map((p, i) => ({ ...p, run_verdict: i < producers.length - spared ? verdict : null })) } });
+  });
+  const said = page.getByText(/^The run that made this file, .+, was rejected: wrong annotation$/);
+  await page.goto(file);
+  await expect(said).toBeVisible();
+  // An accepted or unjudged run made it too: the file is fine.
+  spared = 1;
+  await page.reload();
+  await expect(page.locator('[data-field="producer"]')).toHaveCount(2);
+  await expect(said).toHaveCount(0);
 });

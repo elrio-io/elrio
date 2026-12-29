@@ -481,6 +481,7 @@ async fn visible_file(
 fn handler(id: &str) -> Option<MethodRouter<Shared>> {
     Some(match id {
         "runs" => get(runs),
+        "run_counts" => get(run_counts),
         "run" => get(run),
         "events" => get(events),
         "log" => get(log_once),
@@ -797,6 +798,52 @@ struct RunsQuery {
     project: Option<String>,
     /// Only the runs now in this analysis, by its number.
     analysis: Option<String>,
+    /// Only the runs that stand here now, such as `failed`.
+    state: Option<String>,
+}
+
+/// Which runs a query names, of those the caller sees.
+async fn run_filter(
+    app: &App,
+    caller: &Caller,
+    q: &RunsQuery,
+) -> Result<engine::view::RunFilter, Fail> {
+    let project = q
+        .project
+        .as_deref()
+        .map(|p| {
+            p.parse()
+                .map_err(|_| Fail::Bad(format!("{p} is not a project key")))
+        })
+        .transpose()?;
+    let analysis = q.analysis.as_deref().map(parse_analysis).transpose()?;
+    let state = q
+        .state
+        .as_deref()
+        .map(|s| {
+            serde_json::from_value(serde_json::json!(s)).map_err(|_| {
+                Fail::Bad(format!(
+                    "{s} is not a run's state: running, succeeded, failed, cancelled or lost"
+                ))
+            })
+        })
+        .transpose()?;
+    Ok(engine::view::RunFilter {
+        project,
+        analysis,
+        seen: seeing(app, caller).await?.keys(),
+        state,
+    })
+}
+
+/// How many runs there are, and at each state: a page of the list cannot say.
+async fn run_counts(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Query(q): Query<RunsQuery>,
+) -> Result<Response, Fail> {
+    let filter = run_filter(&app, &caller, &q).await?;
+    Ok(Json(engine::view::count_runs(&app.engine, &filter).await?).into_response())
 }
 
 async fn runs(
@@ -808,22 +855,8 @@ async fn runs(
         Some(b) => Some(visible_run(&app, &caller, b).await?),
         None => None,
     };
-    let project = q
-        .project
-        .as_deref()
-        .map(|p| {
-            p.parse()
-                .map_err(|_| Fail::Bad(format!("{p} is not a project key")))
-        })
-        .transpose()?;
-    let analysis = q.analysis.as_deref().map(parse_analysis).transpose()?;
     let limit = q.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
-    let seen = seeing(&app, &caller).await?.keys();
-    let filter = engine::view::RunFilter {
-        project,
-        analysis,
-        seen,
-    };
+    let filter = run_filter(&app, &caller, &q).await?;
     let runs = app.lists.list(&app.engine, before, limit, &filter).await?;
     Ok(Json(runs).into_response())
 }
@@ -861,6 +894,7 @@ async fn analysis_seen(
         project: None,
         analysis: Some(n),
         seen: None,
+        state: None,
     };
     let runs = app.lists.list(&app.engine, None, MAX_PAGE, &filter).await?;
     Ok(AnalysisView {
@@ -1075,11 +1109,29 @@ async fn run(
         return Err(Fail::NotFound(format!("run {run} not found")));
     };
     load_outputs(&app.engine, &mut v).await?;
+    v.numbers = numbers_seen(&app, &caller, &v.other_runs()).await?;
     if v.state == engine::view::RunState::Running && app.launching.is_some_and(|l| l.workers) {
         v.no_workers =
             crate::machine::no_workers(app.engine.log().run_version(run).await?.as_deref());
     }
     Ok(Json(v).into_response())
+}
+
+/// The numbers of `runs`, without those of runs the caller does not see.
+async fn numbers_seen(
+    app: &App,
+    caller: &Caller,
+    runs: &[RunId],
+) -> Result<std::collections::BTreeMap<RunId, core_types::project::RunNumber>, Fail> {
+    if runs.is_empty() {
+        return Ok(Default::default());
+    }
+    let log = app.engine.log();
+    let seen = seeing(app, caller).await?;
+    let places = log.run_places(runs).await?;
+    let mut numbers = log.run_numbers(runs).await?;
+    numbers.retain(|r, _| seen.project(places.get(r).and_then(|p| p.project.as_ref())));
+    Ok(numbers)
 }
 
 /// A stored file that exists, with the area of the store that holds it, or

@@ -2,9 +2,10 @@
 // the chosen step's container, resources and inputs.
 import { useState } from "react";
 import { Link, useParams } from "react-router";
-import { allowed, buildImages, getPermissions, getPipeline, type GraphNode, type ImagesBuilding, type PipelineVersionView } from "../api/client";
+import { allowed, buildImages, getPermissions, getPipeline, whyNotStart, type GraphNode, type ImagesBuilding, type PipelineVersionView } from "../api/client";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
+import { ErrorPage } from "../components/ErrorPage";
 import { PipelineGraph } from "../components/PipelineGraph";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
@@ -122,7 +123,7 @@ export function Pipeline() {
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const [chosen, setChosen] = useState<string>();
   const v = view.data;
-  if (view.error) return <Problem error={view.error} />;
+  if (view.error) return <ErrorPage error={view.error} what="pipeline" name={`${name} ${version}`} on={{ label: "See all pipelines", to: "/pipelines" }} />;
   if (!v) return <Loading />;
   const ordered = inOrder(v.graph);
   const step = ordered.find((s) => s.name === chosen);
@@ -134,7 +135,7 @@ export function Pipeline() {
         title={`${v.name} ${v.version}`}
         badge={v.retired ? <Badge tone="wait">retired</Badge> : v.default ? <Badge tone="ok">default</Badge> : undefined}
         actions={
-          !v.retired && !v.error ? (
+          !v.retired && !v.error && permissions.data && whyNotStart(permissions.data) !== "role" ? (
             <Button variant="primary" to={`${at}/start`}>
               Start a run
             </Button>

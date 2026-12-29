@@ -174,6 +174,12 @@ pub const ENDPOINTS: &[Endpoint] = &[
                 about: "Only runs now in this analysis, by its number, such as 12",
             },
             Param {
+                name: "state",
+                place: In::Query,
+                kind: "string",
+                about: "Only runs that stand here now: running, succeeded, failed, cancelled or lost",
+            },
+            Param {
                 name: "limit",
                 place: In::Query,
                 kind: "integer",
@@ -181,6 +187,28 @@ pub const ENDPOINTS: &[Endpoint] = &[
             },
         ],
         answer: Answer::JsonArray("RunSummary"),
+    },
+    Endpoint {
+        id: "run_counts",
+        method: Method::Get,
+        body: None,
+        path: "/api/v1/runs/counts",
+        summary: "How many runs there are, and at each state",
+        params: &[
+            Param {
+                name: "project",
+                place: In::Query,
+                kind: "string",
+                about: "Only runs now in this project, by its key, such as ATLAS",
+            },
+            Param {
+                name: "analysis",
+                place: In::Query,
+                kind: "integer",
+                about: "Only runs now in this analysis, by its number, such as 12",
+            },
+        ],
+        answer: Answer::Json("RunCounts"),
     },
     Endpoint {
         id: "run",

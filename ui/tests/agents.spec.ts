@@ -55,6 +55,9 @@ test("a_person_makes_a_key_for_an_agent_sees_it_once_and_cancels_it", async ({ p
   await expect(agent).toBeVisible();
   await expect(page.getByText("elrio_key_")).toHaveCount(0);
   await agent.getByRole("button", { name: "Cancel claude-code's key" }).click();
+  await expect(page.getByRole("dialog")).toContainText("stops working at once");
+  await expect(agent).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel the key" }).click();
   await expect(agent).toHaveCount(0);
   expect(errors).toEqual([]);
 });

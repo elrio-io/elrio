@@ -161,6 +161,15 @@ test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async
   await page.getByLabel("Reason").fill("wrong annotation");
   await page.getByRole("button", { name: "Save the verdict" }).click();
   await expect(page.locator('[data-field="run-verdict"]')).toHaveText("Rejected by someone on the web page: wrong annotation");
+  // Wherever the run or its files are shown, it no longer looks fine.
+  await page.locator('[data-step="count"] > button[aria-expanded]').click();
+  const file = await page.locator('[data-step="count"] a', { hasText: "out" }).getAttribute("href");
+  await page.goto("/");
+  await expect(page.locator(`[data-run="${run}"] [data-field="verdict"]`)).toHaveText("Rejected");
+  await page.goto(file ?? "");
+  const maker = page.locator('[data-field="producer"]').filter({ has: page.locator(`[data-made-by="${run}"]`) });
+  await expect(maker.locator('[data-field="producer-verdict"]')).toHaveText("Rejected: wrong annotation");
+  await page.goto(`/runs/${run}`);
   // A run with a verdict stays in its analysis until the verdict is cleared.
   await page.getByRole("button", { name: "Change the analysis" }).click();
   await page.getByLabel("Analysis").selectOption("");
@@ -180,4 +189,25 @@ test("nobody_signs_off_without_allow_launch", async ({ page }) => {
   await page.goto(`${fixture().url_no_launch}/runs/${fixture().runs.fanout}`);
   await expect(page.locator('[data-field="run-analysis"]')).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign off" })).toHaveCount(0);
+});
+
+test("a_long_reason_for_a_rejection_is_read_whole_beside_its_date", async ({ page }) => {
+  const reason = "The samples of plates 3 and 4 were swapped";
+  await page.route("**/api/v1/analyses/1", async (route) => {
+    const response = await route.fetch();
+    const view = await response.json();
+    for (const r of view.runs) r.verdict = { verdict: { type: "rejected", reason }, by: { type: "operator" }, ts_ms: 1 };
+    await route.fulfill({ response, json: view });
+  });
+  for (const width of [1280, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/analyses/1");
+    const run = page.locator(`[data-run="${fixture().runs.fanout}"]`);
+    const verdict = run.locator('[data-field="verdict"]');
+    await expect(verdict).toHaveText(`Rejected: ${reason}`);
+    const [words, date] = [await verdict.boundingBox(), await run.locator('[data-field="started"]').boundingBox()];
+    const wide = await verdict.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(wide, `at ${width}`).toBeLessThanOrEqual(1);
+    expect((words?.x ?? 0) + (words?.width ?? 0), `at ${width}`).toBeLessThanOrEqual(date?.x ?? 0);
+  }
 });

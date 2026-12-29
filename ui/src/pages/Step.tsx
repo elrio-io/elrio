@@ -3,9 +3,10 @@
 // CPU over time. Its address is readable: /runs/<run>/steps/salmon/WT_REP1.
 import { useEffect, useRef } from "react";
 import { Link, useParams } from "react-router";
-import { getReadings, getRun, stepName, stepPath } from "../api/client";
+import { getReadings, getRun, runAddress, runName, stepName, stepPath } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
-import { Loading, Mono, Problem } from "../components/common";
+import { Loading, Mono } from "../components/common";
+import { ErrorPage } from "../components/ErrorPage";
 import { Badge } from "../components/ui/Badge";
 import { Card } from "../components/ui/Card";
 import { PageHeader } from "../components/ui/PageHeader";
@@ -47,7 +48,7 @@ export function Step() {
   else if (ran !== undefined) facts.push(`Started ${when(now - ran)}`);
   if (ran !== undefined && since === undefined) facts.push(`${attempt?.ended_ms != null ? "Ran for" : "Running for"} ${duration(ran)}`);
 
-  if (view.error) return <Problem error={view.error} />;
+  if (view.error) return <ErrorPage error={view.error} what="run" name={run} on={{ label: "See all runs", to: "/" }} />;
   if (!view.data)
     return (
       <>
@@ -55,16 +56,19 @@ export function Step() {
         <Loading />
       </>
     );
-  if (!s) return <Problem error={new Error(`no step ${name} in run ${run}`)} />;
+  const v = view.data;
+  if (!s) return <ErrorPage what="step" name={name} on={{ label: "See the run", to: runAddress(v) }} />;
+  const from = s.reused_from && { run_id: s.reused_from, number: v.numbers?.[s.reused_from] };
   return (
     <section className="grid gap-4">
       <PageHeader
         crumbs={[
           { label: "Runs", to: "/" },
-          { label: <Mono>{run.slice(0, 12)}</Mono>, to: `/runs/${run}` },
+          { label: <Mono>{runName(v)}</Mono>, to: runAddress(v) },
           { label: s.group },
         ]}
         title={<span className="font-mono">{name}</span>}
+        tab={`${name} · ${runName(v)}`}
         badge={
           <span data-field="step-state">
             <Badge tone={toneOf(s.state)}>{stateWord(s.state)}</Badge>
@@ -75,7 +79,7 @@ export function Step() {
       <NotUpdating late={view.late} />
       <Card title="What happened">
         <div data-field="task">
-          <StepDetail run={run} s={s} now={now} named={false} logLink={false} />
+          <StepDetail run={run} numbers={v.numbers} s={s} now={now} named={false} logLink={false} />
         </div>
       </Card>
       {s.state === "queued" ? (
@@ -94,11 +98,11 @@ export function Step() {
       ) : (
         <Card>
           <p className="text-muted">
-            {s.state === "reused" && s.reused_from ? (
+            {s.state === "reused" && from ? (
               <>
-                This step was reused from run{" "}
-                <Link to={`/runs/${s.reused_from}/steps/${stepPath(name)}`} className="font-mono text-link">
-                  {s.reused_from}
+                This step was reused from{" "}
+                <Link to={`${runAddress(from)}/steps/${stepPath(name)}`} className="font-mono text-link">
+                  {runName(from)}
                 </Link>
                 , so its log is in that run.
               </>

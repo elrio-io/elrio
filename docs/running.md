@@ -47,15 +47,18 @@ elrio serve --allow-launch
 Open http://127.0.0.1:8080. If another program uses that port, choose one with
 `--listen 127.0.0.1:8090`, or set `ELRIO_PORT=8090` where your agent's app starts elrio.
 You can see every run, open any step, read its log, and
-download its files. Each file has a page that shows which script, settings and inputs
-made it. Pages update by themselves, within about two seconds.
+download its files. The list starts with the newest 50 runs. A button below them shows
+older ones, and the filters, such as Failed, look through every run. Each file has a page that shows which script, settings and inputs
+made it, and says so if that run was rejected. Pages update by themselves, within about two seconds.
 
 Without `--allow-launch` the pages only show things. That is the default so that you
 can leave the pages open, or show them to others, without worrying that somebody
 starts a run.
 
 To start a run, open a pipeline and press Start a run. Inputs you choose there have
-to be in S3. If the pipeline [allows it](writing-pipelines.md#name-the-inputs), you can
+to be in S3. Browse looks through a bucket once you have typed its address, such as
+`s3://lab-data/`, because elrio doesn't ask S3 which buckets you have. The next time, it
+opens the folder you looked in last. If the pipeline [allows it](writing-pipelines.md#name-the-inputs), you can
 pick a folder of FASTQ files and elrio
 pairs the files into a samplesheet by their names. It shows the files it couldn't
 pair, so that a sample doesn't go missing without anyone noticing. Before anything

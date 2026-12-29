@@ -154,6 +154,9 @@ test("an_admin_adds_members_on_a_projects_page_and_only_members_see_it", async (
   await signIn(lee, "/projects", "lee@example.com");
   await expect(lee.locator(`[data-project="${key}"]`)).toBeVisible();
   await members.getByRole("button", { name: "Remove Lee Park" }).click();
+  await expect(page.getByRole("dialog")).toContainText("no longer sees");
+  await expect(members.locator("li").filter({ hasText: "Lee Park" })).toHaveCount(1);
+  await page.getByRole("dialog").getByRole("button", { name: "Remove from the project" }).click();
   await expect(members.locator("li").filter({ hasText: "Lee Park" })).toHaveCount(0);
   await lee.reload();
   await expect(lee.getByRole("heading", { level: 1 })).toHaveText("Projects");
@@ -190,6 +193,9 @@ test("an_admin_lists_a_projects_s3_folders_and_a_member_sees_them", async ({ pag
   await expect(sam.getByLabel("Add an S3 folder")).toHaveCount(0);
   await sam.close();
   await folders.getByRole("button", { name: `Remove ${folder}` }).click();
+  await expect(page.getByRole("dialog")).toContainText("anyone who may start runs");
+  await expect(folders).toContainText(folder);
+  await page.getByRole("dialog").getByRole("button", { name: "Remove the folder" }).click();
   await expect(folders).toContainText("No folders yet");
   expect(errors).toEqual([]);
 });

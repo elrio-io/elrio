@@ -97,7 +97,7 @@ test("choosing_a_step_shows_its_container_resources_and_inputs", async ({ page }
 
 test("an_unknown_pipeline_says_so", async ({ page }) => {
   await page.goto("/pipelines/nope/1.0");
-  await expect(page.getByRole("alert")).toContainText("nope");
+  await expect(page.locator('[data-field="not-found"]')).toContainText("nope 1.0");
 });
 
 async function signIn(page: Page, path: string, email: string) {

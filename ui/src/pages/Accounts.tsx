@@ -18,6 +18,7 @@ import {
 } from "../api/client";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
+import { AskFirst, type Question } from "../components/ui/AskFirst";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
@@ -30,6 +31,8 @@ const ROLES: { role: Role; label: string }[] = [
   { role: "launch", label: "Launch: also starts runs and organises analyses" },
   { role: "admin", label: "Admin: everything" },
 ];
+
+const ROLE_WORDS: Record<Role, string> = { member: "a member", launch: "someone who starts runs", admin: "an admin" };
 
 function AddAccount({ onAdded }: { onAdded: () => void }) {
   const [email, setEmail] = useState("");
@@ -157,6 +160,7 @@ function Manage({ p, invites, onChanged }: { p: Account; invites: boolean; onCha
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
   const [sent, setSent] = useState(false);
+  const [asking, setAsking] = useState<Question>();
   const act = async (what: () => Promise<unknown>) => {
     setBusy(true);
     setError(undefined);
@@ -181,7 +185,16 @@ function Manage({ p, invites, onChanged }: { p: Account; invites: boolean; onCha
           className={inputClass}
           value={p.role}
           disabled={busy}
-          onChange={(e) => void act(() => setAccountRole(p.number, e.target.value as Role))}
+          onChange={(e) => {
+            const role = e.target.value as Role;
+            const does = ROLES.find((r) => r.role === role)?.label.split(": ")[1];
+            setAsking({
+              title: `Make ${p.name} ${ROLE_WORDS[role]}?`,
+              children: <p>{`Their role is ${p.role} now. As ${role}, what they may do: ${does}.`}</p>,
+              yes: "Change the role",
+              act: () => setAccountRole(p.number, role).then(onChanged),
+            });
+          }}
         >
           {ROLES.map((r) => (
             <option key={r.role} value={r.role}>
@@ -189,7 +202,18 @@ function Manage({ p, invites, onChanged }: { p: Account; invites: boolean; onCha
             </option>
           ))}
         </select>
-        <Button variant="quiet" disabled={busy} onClick={() => void act(() => removeAccount(p.number))}>
+        <Button
+          variant="quiet"
+          disabled={busy}
+          onClick={() =>
+            setAsking({
+              title: `Remove ${p.name}?`,
+              children: <p>{`${p.name} (${p.email}) can no longer log in, and their agents' keys stop working. What they did stays in the history.`}</p>,
+              yes: "Remove the account",
+              act: () => removeAccount(p.number).then(onChanged),
+            })
+          }
+        >
           Remove {p.name}
         </Button>
         {invites && (
@@ -198,6 +222,7 @@ function Manage({ p, invites, onChanged }: { p: Account; invites: boolean; onCha
           </Button>
         )}
       </div>
+      {asking && <AskFirst {...asking} onClose={() => setAsking(undefined)} />}
       {sent && (
         <p data-field="invite-sent" className="text-sm text-ink-2">
           Sent, with a new first password that lasts 7 days.

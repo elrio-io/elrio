@@ -7,7 +7,8 @@ import { Link } from "react-router";
 import { allowed, getLaunch, getPermissions, listAccounts, listBuilds, type BuildView } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
 import { who } from "../lib/format";
-import { Loading, Problem } from "./common";
+import { Loading } from "./common";
+import { ErrorPage } from "./ErrorPage";
 import { NotUpdating } from "./NotUpdating";
 import { StopRun } from "./StopRun";
 import { Badge } from "./ui/Badge";
@@ -29,7 +30,7 @@ export function WaitingLaunch({ run, notFound, onStarted }: { run: string; notFo
     if (started) onStarted();
   }, [started, onStarted]);
   // No launch waited as this run: the run itself is not there.
-  if (launch.error) return <Problem error={notFound} />;
+  if (launch.error) return <ErrorPage error={notFound} what="run" name={run} on={{ label: "See all runs", to: "/" }} />;
   if (!l)
     return (
       <>

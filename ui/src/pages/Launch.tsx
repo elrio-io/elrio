@@ -9,19 +9,20 @@ import { useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import {
   getPipeline,
-  allowed,
+  whyNotStart,
   getPermissions,
   listAnalyses,
-  listFolder,
   listProjects,
   previewLaunch,
   startLaunch,
   type LaunchPreview,
   type LaunchProblem,
 } from "../api/client";
-import type { LaunchOption, S3Folder } from "../api/types";
+import type { LaunchOption } from "../api/types";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
+import { ErrorPage } from "../components/ErrorPage";
+import { browseFrom, S3Browser } from "../components/S3Browser";
 import { missing, missingWords, SheetBuilder, toCsv, type Sheet } from "../components/SheetBuilder";
 import { Banner } from "../components/ui/Banner";
 import { Button } from "../components/ui/Button";
@@ -29,6 +30,7 @@ import { Field, inputClass } from "../components/ui/Field";
 import { PageHeader } from "../components/ui/PageHeader";
 import { bytes } from "../lib/format";
 import { cx } from "../lib/cx";
+import { inOrder } from "../lib/pipeline";
 
 const S3_EXAMPLE = "s3://lab-data/2026-11-10/samples.csv";
 
@@ -60,53 +62,6 @@ function optionOf(options: LaunchOption[], p: LaunchProblem): string | undefined
   return o?.option.replace(/^--/, "");
 }
 
-/** The folder part of a location: up to its last `/`. */
-function folderOf(location: string): string {
-  return location.slice(0, location.lastIndexOf("/") + 1);
-}
-
-function Browser({ start, onChoose }: { start: string; onChoose: (location: string) => void }) {
-  const [at, setAt] = useState(start);
-  const folder = useFetch(`folder:${at}`, (signal) => listFolder(at, signal));
-  const f: S3Folder | undefined = folder.data;
-  return (
-    <div className="rounded-md border border-line bg-surface p-2">
-      <p className="mb-1 text-xs wrap-anywhere text-muted">{at}</p>
-      {folder.error && <Problem error={folder.error} />}
-      {!f && !folder.error && <Loading />}
-      {f && (
-        <ul aria-label="Files" className="grid max-h-box gap-0.5 overflow-y-auto">
-          {at.replace(/^s3:\/\/[^/]+\//, "") !== "" && (
-            <li>
-              <button type="button" className="text-link" onClick={() => setAt(folderOf(at.slice(0, -1)))}>
-                ↑ up
-              </button>
-            </li>
-          )}
-          {f.folders.map((sub) => (
-            <li key={sub}>
-              <button type="button" className="text-link" onClick={() => setAt(sub)}>
-                {sub.slice(at.length)}
-              </button>
-            </li>
-          ))}
-          {f.files.map((file) => (
-            <li key={file.location}>
-              <button type="button" className="text-left hover:text-link" onClick={() => onChoose(file.location)}>
-                {file.name} <span className="text-muted">({bytes(file.size)})</span>
-              </button>
-            </li>
-          ))}
-          {f.folders.length + f.files.length === 0 && <li className="text-muted">This folder is empty.</li>}
-        </ul>
-      )}
-      {!!f?.not_listed && (
-        <p className="mt-1 text-muted">{f.not_listed.toLocaleString("en-GB")} more not shown. Type the address instead.</p>
-      )}
-    </div>
-  );
-}
-
 function OptionField({
   option,
   value,
@@ -128,16 +83,13 @@ function OptionField({
   const name = option.option.replace(/^--/, "");
   const building = option.samplesheet != null && option.from_folder != null && sheet !== null;
   const id = `option-${name}`;
-  const [browsing, setBrowsing] = useState<string>();
-  const browse = () => {
-    const from = value.startsWith("s3://") ? folderOf(value) : "";
-    setBrowsing(from.length > "s3://".length ? from : undefined);
-  };
+  const [browsing, setBrowsing] = useState<{ start: string } | { problem: string }>();
+  const cannot = browsing && "problem" in browsing ? [browsing.problem] : [];
   const hint = `${option.samplesheet ? "A table, one row per task, as a CSV file. " : ""}${
     option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required."
   }`;
   return (
-    <Field id={id} option={name} label={name} hint={hint} problems={problems}>
+    <Field id={id} option={name} label={name} hint={hint} problems={building ? problems : [...problems, ...cannot]}>
       {option.samplesheet != null && option.from_folder != null && (
         <div role="radiogroup" aria-label={`How to give ${name}`} className="flex flex-wrap gap-x-4 gap-y-1">
           <label className="flex items-center gap-1.5">
@@ -156,19 +108,22 @@ function OptionField({
           id={id}
           type="text"
           value={value}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            onChange(e.target.value);
+            if (cannot.length > 0) setBrowsing(undefined);
+          }}
           placeholder={option.samplesheet ? S3_EXAMPLE : "s3://…"}
           aria-invalid={problems.length > 0}
           aria-describedby={`${id}-hint`}
           className={cx(inputClass, "flex-1")}
         />
-        <Button onClick={browse}>Browse</Button>
+        <Button onClick={() => setBrowsing(browseFrom(value))}>Browse</Button>
       </div>
-      {!building && browsing !== undefined && (
-        <Browser
-          key={browsing}
-          start={browsing}
-          onChoose={(l) => {
+      {!building && browsing && "start" in browsing && (
+        <S3Browser
+          key={browsing.start}
+          start={browsing.start}
+          onFile={(l) => {
             onChange(l);
             setBrowsing(undefined);
           }}
@@ -253,9 +208,10 @@ export function Launch() {
   const [title, setTitle] = useState("");
   const analyses = useFetch("analyses", (signal) => listAnalyses(signal));
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
-  // Without logins, the server's own switch decides (`can_start`); with
-  // them, the person's role too.
-  const mayStart = !permissions.data?.account || allowed(permissions.data, "start-run");
+  // Without logins, the server's own switch decides; with them, the
+  // person's role too. Said at the top of the form, before any work goes
+  // into it. The server refuses even to check inputs for such a role.
+  const whyNot = whyNotStart(permissions.data);
   const [search] = useSearchParams();
   const [analysisChosen, setAnalysisChosen] = useState(search.get("analysis") ?? "");
   const v = view.data;
@@ -263,8 +219,21 @@ export function Launch() {
   const project = projects.data && !projects.data.some((p) => p.key === chosen) ? "" : chosen;
   // An analysis that does not exist falls back to none.
   const analysis = analyses.data?.find((a) => String(a.number) === analysisChosen);
-  if (view.error) return <Problem error={view.error} />;
-  if (!v) return <Loading />;
+  if (view.error) return <ErrorPage error={view.error} what="pipeline" name={`${name} ${version}`} on={{ label: "See all pipelines", to: "/pipelines" }} />;
+  if (!v || (!permissions.data && !permissions.error)) return <Loading />;
+  if (whyNot === "role") {
+    return (
+      <section className="grid gap-4">
+        <PageHeader
+          crumbs={[{ label: "Pipelines", to: "/pipelines" }, { label: `${v.name} ${v.version}`, to: `/pipelines/${encodeURIComponent(v.name)}/${encodeURIComponent(v.version)}` }]}
+          title={`Start ${v.name} ${v.version}`}
+        />
+        <Banner tone="run" title="Your role does not start runs">
+          <p className="border-t border-run-line px-4 py-2 text-ink-2">Ask an admin for the role launch.</p>
+        </Banner>
+      </section>
+    );
+  }
   const label = `${v.name}@${v.version}`;
   const graph = `/pipelines/${encodeURIComponent(v.name)}/${encodeURIComponent(v.version)}`;
   const steps = stepsFor(v.options);
@@ -317,7 +286,10 @@ export function Launch() {
         setGeneral(rest);
       } else {
         setProblems({});
-        setPreview(got.preview);
+        // As the graph has them, and not by name, which put a merge first.
+        const order = inOrder(v.graph).map((n) => n.name);
+        const steps = [...got.preview.steps].sort((a, b) => order.indexOf(a.step) - order.indexOf(b.step));
+        setPreview({ ...got.preview, steps });
       }
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)));
@@ -422,6 +394,13 @@ export function Launch() {
         }
       />
       {v.error && <Banner tone="bad" title={`This version cannot be launched: ${v.error}`} />}
+      {(whyNot === "off" || preview?.can_start === false) && (
+        <Banner tone="run" title="Starting runs is switched off on this server">
+          <p className="border-t border-run-line px-4 py-2 text-ink-2">
+            This <Mono>elrio serve</Mono> was started without <Mono>--allow-launch</Mono>. The form still checks your files.
+          </p>
+        </Banner>
+      )}
 
       <div className="rounded-lg border border-line bg-surface">
         <div className="grid gap-5 p-6">
@@ -590,20 +569,8 @@ export function Launch() {
                   </Banner>
                 </div>
               )}
-              {!preview.can_start && (
-                <Banner tone="run" title="Starting runs is switched off on this server">
-                  <p className="border-t border-run-line px-4 py-2 text-ink-2">
-                    This <Mono>elrio serve</Mono> was started without <Mono>--allow-launch</Mono>.
-                  </p>
-                </Banner>
-              )}
               {error && <Problem error={error} />}
-              {!mayStart && (
-                <Banner tone="run" title="Your role does not start runs">
-                  <p className="border-t border-run-line px-4 py-2 text-ink-2">Ask an admin for the role launch.</p>
-                </Banner>
-              )}
-              <Button variant="primary" onClick={() => void start()} disabled={busy || !preview.can_start || !mayStart}>
+              <Button variant="primary" onClick={() => void start()} disabled={busy || !preview.can_start || whyNot !== undefined}>
                 Start the run
               </Button>
             </div>

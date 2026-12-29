@@ -30,6 +30,12 @@ pub struct Provenance {
 pub struct Producer {
     pub step: StepId,
     pub run_id: RunId,
+    /// The run's number, such as RNASEQ-14, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_number: Option<core_types::project::RunNumber>,
+    /// The run's verdict within its analysis, if a person signed it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_verdict: Option<core_types::event::Verdict>,
     pub committed_at_ms: i64,
     pub task_hash: Digest,
     pub manifest: Digest,
@@ -155,6 +161,15 @@ impl Engine {
             }
             files.insert(next, producers);
         }
+        // Whatever leads to a file should say what became of its run.
+        let made = || files.values().flatten().map(|p: &Producer| p.run_id);
+        let runs: Vec<RunId> = made().collect::<BTreeSet<_>>().into_iter().collect();
+        let numbers = self.log().run_numbers(&runs).await?;
+        let verdicts = self.log().verdicts(&runs).await?;
+        for p in files.values_mut().flatten() {
+            p.run_number = numbers.get(&p.run_id).cloned();
+            p.run_verdict = verdicts.get(&p.run_id).map(|(v, _)| v.clone());
+        }
         Ok(Trace {
             blob,
             recursive,
@@ -218,6 +233,8 @@ impl Engine {
             producers.push(Producer {
                 step,
                 run_id: logged.run_id,
+                run_number: None,
+                run_verdict: None,
                 committed_at_ms: logged.ts_ms,
                 task_hash,
                 manifest,

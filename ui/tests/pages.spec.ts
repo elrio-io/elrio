@@ -103,3 +103,65 @@ test("a_pages_header_stays_in_view_while_its_content_scrolls", async ({ page }) 
   expect(header?.y ?? 999).toBeLessThan(40);
   await expect(page.getByRole("heading", { level: 1 })).toBeInViewport();
 });
+
+test("each_pages_tab_says_what_it_shows", async ({ page }) => {
+  const f = fixture();
+  for (const [path, title] of [
+    ["/", "Runs · elrio"],
+    [`/runs/${f.runs.fanout}`, "FANOUT-DRAFT-1 · Batch 3 · elrio"],
+    [`/runs/${f.runs.fanout}/steps/count/alpha`, "count[alpha] · FANOUT-DRAFT-1 · elrio"],
+    ["/projects/atlas", "Tumour atlas · elrio"],
+    ["/analyses/1", "Batch 3 quantification · elrio"],
+    ["/pipelines/fanout/1.0", "fanout 1.0 · elrio"],
+    ["/pipelines/fanout/1.0/start", "Start fanout 1.0 · elrio"],
+    ["/nowhere", "Page not found · elrio"],
+  ] as const) {
+    await page.goto(path);
+    await expect(page, path).toHaveTitle(title);
+  }
+  // Moving on inside the pages changes it too.
+  await page.locator("nav:visible").getByRole("link", { name: "Builds" }).click();
+  await expect(page).toHaveTitle("Builds · elrio");
+});
+
+test("the_menu_shows_which_part_a_page_belongs_to", async ({ page }) => {
+  const f = fixture();
+  const file = (await pages()).find(([name]) => name === "a file")?.[1] ?? "";
+  for (const [path, part] of [
+    ["/", "Runs"],
+    [`/runs/${f.runs.ok}`, "Runs"],
+    [`/runs/${f.runs.ok}/steps/repeat`, "Runs"],
+    [file, "Runs"],
+    ["/projects/atlas", "Projects"],
+    ["/pipelines/fanout/1.0/start", "Pipelines"],
+  ] as const) {
+    await page.goto(path);
+    const here = page.locator("nav:visible li a[aria-current]");
+    await expect(here, path).toHaveText([part]);
+  }
+});
+
+test("an_address_with_nothing_behind_it_says_so_and_leads_on", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  for (const [path, title, way] of [
+    ["/nowhere", "Page not found", "See all runs"],
+    ["/runs/rnaseq-99", "Run not found", "See all runs"],
+    [`/runs/${fixture().runs.ok}/steps/nothing`, "Step not found", "See the run"],
+    [`/files/${"0".repeat(64)}`, "File not found", "See all runs"],
+    ["/analyses/999", "Analysis not found", "See all analyses"],
+    ["/projects/nope", "Project not found", "See all projects"],
+    ["/pipelines/nope/1.0", "Pipeline not found", "See all pipelines"],
+    ["/pipelines/nope/1.0/start", "Pipeline not found", "See all pipelines"],
+    ["/builds/01K00000000000000000000000", "Build not found", "See all builds"],
+  ] as const) {
+    await page.goto(path);
+    const heading = page.getByRole("heading", { level: 1 });
+    await expect(heading, path).toHaveText(title);
+    // Clear of the window's edge.
+    expect((await heading.boundingBox())?.y ?? 0, path).toBeGreaterThan(10);
+    await expect(page.getByRole("link", { name: way }), path).toBeVisible();
+  }
+  await page.goto("/runs/rnaseq-99");
+  await page.getByRole("link", { name: "See all runs" }).click();
+  await expect(page).toHaveURL(/\/$/);
+});

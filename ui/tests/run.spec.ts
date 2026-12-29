@@ -299,8 +299,14 @@ test("a_reused_step_says_where_it_came_from", async ({ page }) => {
   await page.locator(open("repeat")).click();
   const repeat = page.locator(row("repeat"));
   await expect(repeat).toContainText("reused");
-  await expect(repeat).toContainText(`from ${ok.slice(0, 8)}`);
-  await expect(page.locator('[data-field="reuse-from"]')).toHaveText(`Reuses steps from run ${ok}`);
+  // By the name that the run has everywhere else.
+  const number = fixture().numbers.ok ?? "";
+  await expect(repeat).toContainText(`from ${number}`);
+  await expect(page.locator('[data-field="reuse-from"]')).toHaveText(`Reuses steps from ${number}`);
+  await expect(page.getByText(ok)).toHaveCount(0);
+  // In the order they run in, though none ran here.
+  const order = await page.locator('[data-step][data-tone]').evaluateAll((rows) => rows.map((r) => r.getAttribute("data-step")));
+  expect(order).toEqual(["repeat", "transform", "count"]);
 });
 
 test("a_run_that_no_worker_machine_can_start_for_says_why", async ({ page }) => {

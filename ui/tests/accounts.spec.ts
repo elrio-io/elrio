@@ -23,13 +23,45 @@ test("an_admin_adds_an_account_changes_its_role_and_removes_it", async ({ page }
   await expect(page.locator('[data-field="account-added"]')).toHaveText("Added Kim Lee. They can now log in with kim@example.com.");
   const kim = page.locator('[data-account="kim@example.com"]');
   await expect(kim.getByLabel("Role of Kim Lee")).toHaveValue("launch");
+  // Changing what someone may do asks first, and changing one's mind changes nothing.
+  await kim.getByLabel("Role of Kim Lee").selectOption("admin");
+  await expect(page.getByRole("dialog")).toContainText("Make Kim Lee an admin?");
+  await page.getByRole("dialog").getByRole("button", { name: "Keep it as it is" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(kim.getByLabel("Role of Kim Lee")).toHaveValue("launch");
   await kim.getByLabel("Role of Kim Lee").selectOption("member");
+  await page.getByRole("dialog").getByRole("button", { name: "Change the role" }).click();
   await expect(kim.getByLabel("Role of Kim Lee")).toHaveValue("member");
   await page.reload();
   await expect(kim.getByLabel("Role of Kim Lee")).toHaveValue("member");
   await kim.getByRole("button", { name: "Remove Kim Lee" }).click();
+  await expect(page.getByRole("dialog")).toContainText("can no longer log in");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(kim).not.toContainText("Removed");
+  await kim.getByRole("button", { name: "Remove Kim Lee" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove the account" }).click();
   await expect(kim).toContainText("Removed");
   expect(errors).toEqual([]);
+});
+
+test("a_removal_that_fails_says_so_whatever_was_pressed_meanwhile", async ({ page }) => {
+  await signIn(page, "/accounts", "priya@example.com");
+  let fail = () => {};
+  const held = new Promise<void>((resolve) => (fail = resolve));
+  await page.route("**/api/v1/accounts/*/remove", async (route) => {
+    await held;
+    await route.fulfill({ status: 500, json: { error: "the database is away" } });
+  });
+  await page.getByRole("button", { name: "Remove Lee Park" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove the account" }).click();
+  // The browser lets a page refuse only the first of these.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  fail();
+  await expect(page.getByRole("dialog")).toContainText("the database is away");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
 test("an_admin_sends_an_invite_again_where_the_server_sends_invites", async ({ page }) => {

@@ -143,6 +143,7 @@ impl RunLists {
                 filter.project.as_ref(),
                 filter.analysis,
                 filter.seen.as_deref(),
+                filter.state,
             )
             .await?;
         // One reader at a time: what it reads serves the next.

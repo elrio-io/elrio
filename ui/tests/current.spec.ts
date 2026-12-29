@@ -18,7 +18,7 @@ async function changed<T>(page: Page, path: string | RegExp, change: (body: T) =
 test("a_list_that_answers_slowly_still_updates", async ({ page }) => {
   // Every answer takes longer than the time between two of them.
   let n = 0;
-  await page.route("**/api/v1/runs", async (route) => {
+  await page.route("**/api/v1/runs?*", async (route) => {
     const res = await route.fetch();
     const list = (await res.json()) as Json[];
     n += 1;
@@ -35,7 +35,7 @@ test("a_list_that_answers_slowly_still_updates", async ({ page }) => {
 
 test("a_list_that_stops_updating_says_so_and_recovers", async ({ page }) => {
   let away = false;
-  await page.route("**/api/v1/runs", async (route) => {
+  await page.route("**/api/v1/runs?*", async (route) => {
     if (away) return route.fulfill({ status: 503, json: { error: "the database is away" } });
     const res = await route.fetch();
     const list = (await res.json()) as Json[];
@@ -56,7 +56,7 @@ test("a_list_that_stops_updating_says_so_and_recovers", async ({ page }) => {
 
 test("a_list_that_hears_nothing_says_so", async ({ page }) => {
   let silent = false;
-  await page.route("**/api/v1/runs", async (route) => {
+  await page.route("**/api/v1/runs?*", async (route) => {
     if (silent) return; // Never answered.
     const res = await route.fetch();
     const list = (await res.json()) as Json[];
@@ -70,7 +70,7 @@ test("a_list_that_hears_nothing_says_so", async ({ page }) => {
 
 test("a_page_that_could_not_load_loads_once_the_server_is_back", async ({ page }) => {
   let away = true;
-  await page.route("**/api/v1/runs", (route) =>
+  await page.route("**/api/v1/runs?*", (route) =>
     away ? route.fulfill({ status: 503, json: { error: "the database is away" } }) : route.continue(),
   );
   await page.goto("/");
@@ -144,20 +144,20 @@ test("a_steps_time_does_not_include_its_wait", async ({ page }) => {
 });
 
 test("the_list_counts_steps_waiting_for_a_machine", async ({ page }) => {
-  await changed<Json[]>(page, "**/api/v1/runs", (list) =>
+  await changed<Json[]>(page, "**/api/v1/runs?*", (list) =>
     list.map((r, i) =>
       i === 0 ? { ...r, state: "running", ended_ms: null, steps: { ...r.steps, total: 9, done: 1, reused: 0, failed: 0, running: 3, queued: 5 } } : r,
     ),
   );
   await page.goto("/");
-  await expect(page.locator("[data-run]").first()).toContainText("1 of 9 steps · 3 running · 5 waiting for a machine");
+  await expect(page.locator("[data-run]").first()).toContainText("1 of 9 tasks · 3 running · 5 waiting for a machine");
 });
 
 test("a_page_opened_while_the_server_is_silent_says_so", async ({ page }) => {
   test.setTimeout(60_000);
   // Connected, but never answered.
   let silent = true;
-  await page.route(/\/api\/v1\/runs(\/[^/]+)?$/, (route) => (silent ? undefined : route.continue()));
+  await page.route(/\/api\/v1\/runs(\/[^/]+)?(\?.*)?$/, (route) => (silent ? undefined : route.continue()));
   await page.goto("/");
   await expect(notice(page)).toContainText("The server has not answered yet", { timeout: 20_000 });
   await page.goto(`/runs/${fixture().runs.ok}`);
@@ -168,7 +168,7 @@ test("a_page_opened_while_the_server_is_silent_says_so", async ({ page }) => {
 test("a_page_asks_again_when_its_first_question_is_never_answered", async ({ page }) => {
   await page.clock.install();
   let asked = 0;
-  await page.route("**/api/v1/runs", (route) => {
+  await page.route("**/api/v1/runs?*", (route) => {
     asked += 1;
     return asked === 1 ? undefined : route.continue();
   });
@@ -280,4 +280,11 @@ test("a_launch_that_is_starting_says_so_until_it_runs", async ({ page }) => {
   await expect(page.getByText("Images it needs")).toHaveCount(0);
   started = true;
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded", { timeout: 10_000 });
+});
+
+test("the_list_shows_though_its_counts_do_not_arrive", async ({ page }) => {
+  await page.route("**/api/v1/runs/counts*", (route) => route.fulfill({ status: 500, json: { error: "cannot count" } }));
+  await page.goto("/");
+  await expect(page.locator("[data-run]")).toHaveCount(50);
+  await expect(page.getByRole("alert")).toHaveText("cannot count");
 });

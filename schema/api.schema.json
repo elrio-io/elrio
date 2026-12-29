@@ -187,6 +187,9 @@
     "run_changed": {
       "$ref": "#/$defs/RunChanged"
     },
+    "run_counts": {
+      "$ref": "#/$defs/RunCounts"
+    },
     "run_filing": {
       "$ref": "#/$defs/RunFiling"
     },
@@ -224,6 +227,7 @@
   },
   "required": [
     "runs",
+    "run_counts",
     "run",
     "projects",
     "entry",
@@ -4291,6 +4295,28 @@
         "run_id": {
           "$ref": "#/$defs/RunId"
         },
+        "run_number": {
+          "description": "The run's number, such as RNASEQ-14, if it has one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunNumber"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_verdict": {
+          "description": "The run's verdict within its analysis, if a person signed it off.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Verdict"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "step": {
           "$ref": "#/$defs/StepId"
         },
@@ -5032,6 +5058,44 @@
         "run_id"
       ]
     },
+    "RunCounts": {
+      "description": "How many runs stand at each state.",
+      "type": "object",
+      "properties": {
+        "cancelled": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "failed": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "lost": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "running": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "succeeded": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "total": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "total",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "lost"
+      ]
+    },
     "RunFailure": {
       "description": "What ended a failed run.",
       "oneOf": [
@@ -5449,6 +5513,24 @@
               "type": "null"
             }
           ]
+        },
+        "numbers": {
+          "description": "The numbers of the other runs that this view names: the ones its\nsteps were reused from, and the one that supersedes it.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[0-9A-HJKMNP-TV-Z]{26}$": {
+              "$ref": "#/$defs/RunNumber"
+            }
+          }
+        },
+        "order": {
+          "description": "The steps in the order that the history first names them, which is\none they can run in. A step run once per row is here once.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
         },
         "pipeline": {
           "description": "The supported pipeline it was launched as, if any.",

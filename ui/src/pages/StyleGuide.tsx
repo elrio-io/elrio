@@ -3,6 +3,7 @@
 // that each block is here, accessible in light and dark, and looks as it
 // did (screenshots, in CI).
 import { useState, type ReactNode } from "react";
+import { AskFirst } from "../components/ui/AskFirst";
 import { Badge } from "../components/ui/Badge";
 import { Banner } from "../components/ui/Banner";
 import { Button } from "../components/ui/Button";
@@ -98,6 +99,12 @@ export function StyleGuide() {
         <Banner tone="warn" title="1 file has no partner: SRX1609999_liver_rep1_S97_L001_R1_001.fastq.gz" />
         <Banner tone="ok" title="Ready: every file found, nothing listed twice" />
         <Banner tone="run" title="Starting runs is switched off on this server" />
+      </Section>
+
+      <Section title="A question before something hard to undo">
+        <AskFirst modal={false} title="Remove Ana Ruiz?" yes="Remove the account" act={() => Promise.resolve()} onClose={() => {}}>
+          <p>Ana Ruiz can no longer log in, and the keys of their agents stop working.</p>
+        </AskFirst>
       </Section>
 
       <Section title="Cards, chips and tables">

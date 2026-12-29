@@ -80,6 +80,9 @@ async fn fanned_out_steps_are_grouped_by_step_name() {
     assert_eq!(groups["count"], some(&["alpha", "beta", "gamma"]));
     assert_eq!(groups["transform"], some(&["alpha", "beta", "gamma"]));
     assert_eq!(groups["report"], vec![None]);
+    // In an order they can run in, unlike the alphabet's: report reads count.
+    assert_eq!(view.order.last().map(String::as_str), Some("report"));
+    assert_eq!(view.order.len(), groups.len());
     let count_alpha = &view.steps["count[alpha]"];
     assert_eq!(count_alpha.state, StepState::Committed);
     assert_eq!(count_alpha.attempts.len(), 1);
@@ -360,5 +363,72 @@ async fn a_run_is_never_shown_as_lost_while_it_starts() {
         };
         let (report, ()) = tokio::join!(running, watch);
         assert_eq!(report.unwrap().status, RunStatus::Succeeded);
+    }
+}
+
+#[tokio::test]
+async fn runs_are_counted_and_listed_by_where_they_stand_beyond_the_first_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let engine = engine(dir.path(), &db).await;
+    let log = engine.log();
+    let ended = async |status: RunStatus| {
+        let run = RunId::new();
+        log.append(run, started()).await.unwrap();
+        let reason = None;
+        log.append(run, Event::RunFinished { status, reason })
+            .await
+            .unwrap();
+        run
+    };
+    // Oldest first: a failure that newer runs push off a page of two.
+    let failed = ended(RunStatus::Failed).await;
+    let stopped = ended(RunStatus::Cancelled).await;
+    let lost = RunId::new();
+    log.append(lost, started()).await.unwrap();
+    let (host, last_seen_ms) = ("orchestrator-1".into(), 1_000);
+    log.append(lost, Event::RunLost { host, last_seen_ms })
+        .await
+        .unwrap();
+    // Silent, and not yet recorded as lost.
+    testkit::long_running_pg();
+    let silent = RunId::new();
+    log.append(silent, started()).await.unwrap();
+    let going = RunId::new();
+    log.append(going, started()).await.unwrap();
+    log.run_alive(going, "orchestrator-1").await.unwrap();
+    ended(RunStatus::Succeeded).await;
+    ended(RunStatus::Succeeded).await;
+
+    let counts = engine::view::count_runs(&engine, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        counts,
+        engine::view::RunCounts {
+            total: 7,
+            running: 1,
+            succeeded: 2,
+            failed: 1,
+            cancelled: 1,
+            lost: 2,
+        }
+    );
+    for (state, want) in [
+        (RunState::Failed, vec![failed]),
+        (RunState::Cancelled, vec![stopped]),
+        (RunState::Running, vec![going]),
+        (RunState::Lost, vec![silent, lost]),
+    ] {
+        let filter = engine::view::RunFilter {
+            state: Some(state),
+            ..Default::default()
+        };
+        let runs = engine::view::list_runs(&engine, None, 2, &filter)
+            .await
+            .unwrap();
+        assert_eq!(runs.iter().map(|r| r.run_id).collect::<Vec<_>>(), want);
+        // The list itself agrees about each one.
+        assert!(runs.iter().all(|r| r.state == state), "{state:?}: {runs:?}");
     }
 }

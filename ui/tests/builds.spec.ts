@@ -36,7 +36,7 @@ test("the_builds_page_shows_a_builds_log", async ({ page }) => {
 
 test("a_build_that_does_not_exist_says_so", async ({ page }) => {
   await page.goto("/builds/01KCZ3M9Q8T0V7Y4W2N6R5P1HX");
-  await expect(page.getByText("no build 01KCZ3M9Q8T0V7Y4W2N6R5P1HX")).toBeVisible();
+  await expect(page.getByText("There is no build here called 01KCZ3M9Q8T0V7Y4W2N6R5P1HX")).toBeVisible();
 });
 
 test("a_launch_whose_build_failed_says_why_on_its_runs_page", async ({ page }) => {

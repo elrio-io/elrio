@@ -600,6 +600,21 @@ fn the_api_lists_runs_newest_first() {
         .json();
     assert_eq!(page.as_array().unwrap().len(), 1);
     assert_eq!(page[0]["run_id"], first.as_str());
+    // How many there are, which a page cannot say, and those at one state.
+    let counts = server.get("/api/v1/runs/counts").json();
+    assert_eq!(counts["total"], 2);
+    assert_eq!(counts["succeeded"], 2);
+    assert_eq!(counts["failed"], 0);
+    let failed = server.get("/api/v1/runs?state=failed").json();
+    assert_eq!(failed, serde_json::json!([]));
+    let ended = server
+        .get("/api/v1/runs?state=succeeded&limit=1&before=TOY-DRAFT-2")
+        .json();
+    assert_eq!(ended[0]["run_id"], first.as_str());
+    let wrong = server.get("/api/v1/runs?state=fine");
+    assert_eq!(wrong.status, 400);
+    let why = wrong.json()["error"].to_string();
+    assert!(why.contains("running, succeeded, failed"), "{why}");
 }
 
 #[test]
@@ -1348,6 +1363,12 @@ fn the_api_names_a_reused_steps_source_run() {
     assert_eq!(run["reuse_from"], first.as_str());
     assert_eq!(run["steps"]["repeat"]["state"], "reused");
     assert_eq!(run["steps"]["repeat"]["reused_from"], first.as_str());
+    // With the name that people know it by, and in the order they ran.
+    assert_eq!(run["numbers"][&first], "TOY-DRAFT-1");
+    assert_eq!(
+        run["order"],
+        serde_json::json!(["repeat", "transform", "count"])
+    );
     let own = server.get(&format!("/api/v1/runs/{first}")).json();
     assert_eq!(own["steps"]["repeat"]["reused_from"], Value::Null);
 }
