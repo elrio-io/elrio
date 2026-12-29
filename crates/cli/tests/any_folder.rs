@@ -180,7 +180,7 @@ fn results_kept_in_a_folder_before_are_still_used() {
 #[test]
 fn turning_on_s3_copies_the_results_in_earlier_folders_too() {
     if std::env::var_os("ELRIO_TEST_S3").is_none() {
-        return; // run by CI's proof job, which sets ELRIO_TEST_S3
+        return; // run by CI, which sets ELRIO_TEST_S3
     }
     let base = std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into());
     let cas = format!("{}/{}", base.trim_end_matches('/'), ulid::Ulid::generate());

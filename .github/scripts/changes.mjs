@@ -3,8 +3,9 @@
 //   node .github/scripts/changes.mjs [<base>]
 //
 // prints `name=true|false` lines for $GITHUB_OUTPUT. Without a base (a run
-// on main, or one started by hand) every check is needed. A file that no rule here knows needs every check, so that a new folder is
-// tested too much rather than too little.
+// on main, or one started by hand) every check is needed. A file that no rule
+// here knows needs every check, so that a new folder is tested too much rather
+// than too little.
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 

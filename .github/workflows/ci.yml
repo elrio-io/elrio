@@ -30,7 +30,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # cargo-nextest for the proof jobs: at least 7 days old when pinned, as
+  # cargo-nextest for the tests: at least 7 days old when pinned, as
   # for packages (CLAUDE.md).
   NEXTEST_VERSION: 0.9.152
   # Most tests wait (for a step, a log line, a timer) rather than compute,
@@ -258,73 +258,17 @@ jobs:
             ui/playwright-report-screenshots
             ui/test-results
 
-  proof-docker:
-    # Every Rust test, with Docker, run by cargo-nextest. Its results go to the proof job.
-    # The tests are split over three machines that run at once, each running
-    # the tests whose names hash to its part.
-    name: proof-docker (${{ matrix.part }}/3)
+  tests:
+    # The Rust tests, with Docker and with S3 (LocalStack), run by
+    # cargo-nextest. They are split over three machines that run at once, each
+    # running the tests whose names hash to its part.
+    name: tests (${{ matrix.part }}/3)
     needs: [changes, build]
     if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
         part: [1, 2, 3]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_USER: elrio
-          POSTGRES_PASSWORD: elrio
-          POSTGRES_DB: elrio
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U elrio" --health-interval 2s --health-timeout 5s --health-retries 30
-    env:
-      CARGO_TERM_COLOR: never
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install cargo-nextest
-        run: curl -sSfL https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C ~/.cargo/bin
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      # The runner's preinstalled toolkits that nothing here uses take about
-      # 20 GB, and the tests' images need the room. Deleting them takes over
-      # a minute, so it goes on while the tests start.
-      - name: Free disk space
-        run: |
-          df -h /
-          nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
-      - uses: actions/download-artifact@v4
-        with:
-          name: built-tests
-          path: ${{ runner.temp }}/built-tests
-      - run: node .github/scripts/proof.mjs unpack "$RUNNER_TEMP/built-tests"
-      - run: docker pull alpine:3.20
-      - name: Docker diagnostics
-        run: |
-          docker version
-          docker info --format '{{.Driver}} {{.DriverStatus}}'
-          docker image inspect alpine:3.20 --format '{{.Id}} {{.Os}}/{{.Architecture}}'
-      # Each test runs once, with Docker, on one of the three machines.
-      - run: node .github/scripts/proof.mjs collect docker --prebuilt $QUICK --partition ${{ matrix.part }}/3 --out proof-docker-${{ matrix.part }}.json
-        env:
-          QUICK: ${{ needs.changes.outputs.slow != 'true' && '--quick' || '' }}
-      - run: df -h /
-        if: ${{ !cancelled() }}
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: proof-docker-${{ matrix.part }}
-          path: proof-docker-${{ matrix.part }}.json
-
-  proof-s3:
-    # The S3 and multi-worker tests against LocalStack.
-    needs: [changes, build]
-    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -358,26 +302,43 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # The runner's preinstalled toolkits that nothing here uses take about
+      # 20 GB, and the tests' images need the room. Deleting them takes over
+      # a minute, so it goes on while the tests start.
+      - name: Free disk space
+        run: |
+          df -h /
+          nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
       - uses: actions/download-artifact@v4
         with:
           name: built-tests
           path: ${{ runner.temp }}/built-tests
       - run: node .github/scripts/proof.mjs unpack "$RUNNER_TEMP/built-tests"
+      - run: docker pull alpine:3.20
+      - name: Docker diagnostics
+        run: |
+          docker version
+          docker info --format '{{.Driver}} {{.DriverStatus}}'
+          docker image inspect alpine:3.20 --format '{{.Id}} {{.Os}}/{{.Architecture}}'
       - name: Create test bucket
         run: |
           for i in $(seq 1 60); do curl -sf localhost:4566/_localstack/health | grep -q '"s3": "\(available\|running\)"' && break; sleep 1; done
           curl -sf -X PUT localhost:4566/elrio-test
-      - run: node .github/scripts/proof.mjs collect s3 --prebuilt --out proof-s3.json
+      - run: node .github/scripts/proof.mjs collect --prebuilt $QUICK --partition ${{ matrix.part }}/3 --out proof-${{ matrix.part }}.json
+        env:
+          QUICK: ${{ needs.changes.outputs.slow != 'true' && '--quick' || '' }}
+      - run: df -h /
+        if: ${{ !cancelled() }}
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: proof-s3
-          path: proof-s3.json
+          name: proof-${{ matrix.part }}
+          path: proof-${{ matrix.part }}.json
 
   proof:
-    # Both halves' results in one proof.json, for a run of everything. A
+    # The machines' results in one proof.json, for a run of everything. A
     # release looks for this job to know that everything passed.
-    needs: [build, proof-docker, proof-s3]
+    needs: [build, tests]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -390,7 +351,7 @@ jobs:
         with:
           pattern: proof-*
           merge-multiple: true
-      - run: node .github/scripts/proof.mjs merge proof-docker-1.json proof-docker-2.json proof-docker-3.json proof-s3.json
+      - run: node .github/scripts/proof.mjs merge proof-1.json proof-2.json proof-3.json
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -400,7 +361,7 @@ jobs:
   checks:
     # The one check that GitHub asks for before a merge. It has to run even
     # when others fail, because GitHub counts a skipped check as passed.
-    needs: [changes, docs-tests, lint, aws-setup, build, ui, proof-docker, proof-s3, proof]
+    needs: [changes, docs-tests, lint, aws-setup, build, ui, tests, proof]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -414,7 +375,7 @@ jobs:
 
   report:
     # A failure on main opens an issue, so that someone hears of it.
-    needs: [changes, lint, aws-setup, build, ui, proof-docker, proof-s3, proof]
+    needs: [changes, lint, aws-setup, build, ui, tests, proof]
     if: ${{ always() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
