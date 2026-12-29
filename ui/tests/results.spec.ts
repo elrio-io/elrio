@@ -151,6 +151,9 @@ test("a_file_that_does_not_fit_a_table_is_not_shown_as_one", () => {
   expect(rows("a.csv", 'gene,lfc,padj\r\nPla1,"2,5","0,001"\r\n')).toEqual(table);
   // R leaves out the first heading.
   expect(rows("a.tsv", "lfc\tpadj\nPla1\t2.5\t0.001\n")).toEqual([["", "lfc", "padj"], ["Pla1", "2.5", "0.001"]]);
+  // One cell more in each row: a comma at its end, or a decimal one.
+  expect(rows("a.csv", "gene,lfc\nPla1,1,\nPla2,2,\n")).toBeUndefined();
+  expect(rows("a.csv", "gene,lfc\nPla1,1,5\nPla2,2,5\n")).toBeUndefined();
   // One row too long, a quote that never ends, and one that ends too soon.
   expect(rows("a.csv", "gene,lfc\nPla1,2.5\nPla3,3.1,note\n")).toBeUndefined();
   expect(rows("a.csv", 'gene,lfc\nPla1,2.5\n"5 prime end,3.1\nPla3,1\n')).toBeUndefined();

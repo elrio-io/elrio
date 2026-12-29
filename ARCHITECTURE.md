@@ -2160,8 +2160,9 @@ of elrio, it could start runs in their name. So
   used for a page.
 
 **What is left.** Only Chromium's browsers, such as Chrome and Edge, know
-`Connection-Allowlist` (tried with Chromium 159 in December 2026). In Firefox
-and Safari a report's code can still pass on what is in the report itself
+`Connection-Allowlist`: from version 152 on, by what was written about it, and
+we tried Chromium 159 in December 2026. In Firefox, Safari and older versions
+a report's code can still pass on what is in the report itself
 through WebRTC. It can't get at the login or at anything else in elrio there
 either. Taking WebRTC away with code of our own doesn't hold, because a frame
 that the report makes gets a new one. Browsers send `Sec-Fetch-Dest` only over

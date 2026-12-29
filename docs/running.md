@@ -62,10 +62,11 @@ kinds have to be downloaded.
 
 A report such as MultiQC's contains code, and whoever wrote the code could use it to act
 in your name. elrio therefore shows a report sealed off: its charts work, but it can't
-reach your login or anything else in elrio. In Chrome and Edge it can't reach the internet
-either. Firefox and Safari have no setting that stops every way out, so there a report
-written to do harm could still pass on what is in the report itself. If a report loads
-something from a website, that part stays blank. Download the report to see it whole.
+reach your login or anything else in elrio. In Chrome and Edge from version 152 it can't
+reach the internet either. Firefox and Safari have no setting that stops every way out,
+so there, and in older versions of Chrome and Edge, a report written to do harm could
+still pass on what is in the report itself. If a report loads something from a website,
+that part stays blank. Download the report to see it whole.
 
 If you accept a second run in an analysis, the page tells you that one is already
 accepted, because somebody who takes the accepted results can't tell which of the two to

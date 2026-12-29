@@ -44,15 +44,16 @@ function rowsOf(text: string, separator: Separator, most: number): string[][] | 
   return rows;
 }
 
-/** Those rows, if each has as many cells as the headings. R leaves out the
- * heading of its first column. */
-function fitted(rows: string[][] | undefined): string[][] | undefined {
+/** Those rows, if each has as many cells as the headings. In a file split by
+ * tabs, R leaves out the heading of the first column. With commas, one cell
+ * more is a comma at the end of each row, or a decimal one. */
+function fitted(rows: string[][] | undefined, separator: Separator): string[][] | undefined {
   const [head, first, ...rest] = rows ?? [];
   if (!head || !first || head.length < 2) return undefined;
   const width = first.length;
   if (rest.some((r) => r.length !== width)) return undefined;
   if (head.length === width) return [head, first, ...rest];
-  return head.length === width - 1 ? [["", ...head], first, ...rest] : undefined;
+  return separator === "\t" && head.length === width - 1 ? [["", ...head], first, ...rest] : undefined;
 }
 
 /** What may part the columns, by the file's name: Excel and R save a `.csv`
@@ -67,7 +68,7 @@ function separators(name: string): Separator[] {
 export function tableOf(name: string, text: string, cut: boolean, most: number): { rows: string[][]; more: boolean } | undefined {
   // The last line of a file that goes on may be half a line.
   const whole = cut ? text.slice(0, text.lastIndexOf("\n") + 1) : text;
-  const fits = separators(name).map((s) => fitted(rowsOf(whole, s, most + 2))).filter((r) => r !== undefined);
+  const fits = separators(name).map((s) => fitted(rowsOf(whole, s, most + 2), s)).filter((r) => r !== undefined);
   const [rows] = fits;
   // Two ways to read it: nobody can say which is right.
   if (!rows || fits.length > 1) return undefined;
