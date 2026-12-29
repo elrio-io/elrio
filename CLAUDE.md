@@ -162,7 +162,10 @@ developer when none is recorded.
 **Write plainly.** Use short sentences, ordinary words, British spelling,
 absolute dates, and numbers with units. Show real commands and real output.
 Say what is missing as openly as what works, and never describe planned work in
-the present tense. Don't claim that a team needs no engineers.
+the present tense. The one exception is the two bullets that open the README: they
+say what elrio is being built to do, so that a reader sees the goal first, and
+"What it can't do yet" in the same file must name whatever is still missing.
+Don't claim that a team needs no engineers.
 
 **Avoid what makes text sound machine-written.** The guide is Wikipedia's
 [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing).

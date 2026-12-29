@@ -1,13 +1,20 @@
 # elrio
 
 elrio is an open-source workflow engine for bioinformatics, under the Apache 2.0
-licence. It runs pipelines on your laptop or in your AWS account. We built it for
-small biotech teams that need the same pipeline to work every week and have
-limited engineering time to look after it.
+licence. We are building it for two things:
+
+- **Scaling beyond your laptop.** Computational biologists can take an analysis
+  from their laptop to many machines in the cloud without rewriting it, and give
+  the people who use the results a web UI to start runs, follow them and explore
+  what came out.
+- **Durable, production-grade omics pipelines.** Start from a ready-made pipeline
+  or your own scripts, and change any step to suit your assay. Runs carry on when
+  a machine fails, and every file keeps a record of the inputs, script and
+  software that made it.
 
 The tools most teams use today were designed over ten years ago. They run the
-steps, and leave you to find or build the rest: the cloud setup, the web pages
-for starting and following runs, and a way to work out why last night's run
+steps, and leave you to find or build the rest: the cloud setup, the web UI for
+starting and following runs, and a way to work out why last night's run
 failed. elrio puts these in one program. Because it starts the machines and runs
 the steps itself, it can tell you why a step failed, and which inputs, script
 and software version made any file.
@@ -42,11 +49,11 @@ always on.
 
 ### The everyday parts included
 
-Workflow engines mostly leave the web pages for starting and following runs to
-someone else, so teams buy them or build them. The person who started elrio has
-built them several times, for different teams. elrio has those pages built in.
-They can make a samplesheet from a folder of FASTQ files, and check it for
-missing files before the run starts.
+Workflow engines mostly leave the web UI for starting and following runs to
+someone else, so teams buy one or build one. The person who started elrio has
+built one several times, for different teams. elrio has a web UI built in. It can
+make a samplesheet from a folder of FASTQ files, and check it for missing files
+before the run starts.
 
 ### No downloads halfway through
 
@@ -133,7 +140,7 @@ run EXPRESSION-1  plan 1cea3ec2bc88…
 Succeeded
 ```
 
-To see the results, start the web pages with `elrio serve` and open
+To see the results, start the web UI with `elrio serve` and open
 http://127.0.0.1:8080. In the run, open the `report` step. Two genes changed,
 GENE003 up and GENE007 down, which is what the made-up data was built to show.
 
@@ -173,6 +180,12 @@ has the scripts to repeat it.
 
 - It doesn't read Nextflow, Snakemake or WDL pipelines. You would have to
   rewrite yours in elrio's format.
+- The only ready-made pipelines are two small examples, for gene expression and
+  for finding mutations, and the RNA-seq pipeline we used for the comparison
+  above.
+- A run survives losing a worker machine, but it stops if the computer that
+  started it does. On AWS that is the server machine. Finished steps are kept,
+  and you resume the run yourself.
 - The only cloud is AWS, and the only remote storage is S3.
 - There is no program for ARM Linux. On Windows it should work inside WSL2,
   but nobody has tried.
