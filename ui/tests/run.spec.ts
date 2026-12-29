@@ -334,3 +334,52 @@ test("a_run_that_no_worker_machine_can_start_for_says_why", async ({ page }) => 
   // next test.
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+test("steps_that_have_not_started_are_listed_from_the_start", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = noBrowserErrors(page);
+  const { run, done, release } = await startRun("held", true);
+  await page.goto(`/runs/${run}`);
+  const names = () => page.locator("[data-step][data-tone]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-step")));
+  await expect(page.locator(row("repeat"))).toHaveAttribute("data-tone", "run");
+  expect(await names()).toEqual(["repeat", "transform", "count"]);
+  await expect(page.locator(row("count"))).toContainText("not started yet");
+  await expect(page.locator(open("count"))).toBeDisabled();
+  await expect(page.getByText("3 steps · 3 tasks")).toBeVisible();
+  // The list of runs counts them too.
+  await page.goto("/");
+  const listed = page.locator("[data-run]").first();
+  await expect(listed).toContainText("0 of 3 tasks · 1 running");
+  release();
+  await done;
+  await expect(listed).toContainText("3 of 3 tasks");
+  expect(errors).toEqual([]);
+});
+
+test("a_step_says_how_many_of_its_rows_are_still_to_come", async ({ page }) => {
+  // Early in a run of 96 samples: 10 trimmed, 2 being trimmed.
+  let state = "running";
+  await page.route(/\/api\/v1\/runs\/[^/?]+$/, async (route) => {
+    const res = await route.fetch();
+    const view = await res.json();
+    const trims = Object.values(view.steps as Record<string, { group: string; state: string }>).filter((s) => s.group === "trim");
+    trims.slice(10, 12).forEach((s) => (s.state = state === "running" ? "running" : "cancelled"));
+    view.steps = Object.fromEntries(trims.slice(0, 12).map((s) => [(s as unknown as { name: string }).name, s]));
+    view.order = ["trim"];
+    view.state = state;
+    await route.fulfill({ response: res, json: view });
+  });
+  await page.goto(`/runs/${fixture().runs.wide_ok}`);
+  await expect(page.locator(row("trim"))).toContainText("10 done · 2 running · 84 to start");
+  await expect(page.locator(`${row("trim")} [role="progressbar"]`)).toHaveAttribute("aria-valuemax", "96");
+  await expect(page.locator(row("trim"))).toContainText("trim: 12 tasks, and 84 more to start");
+  await expect(page.locator(row("quant"))).toContainText("not started yet");
+  await expect(page.locator(row("quant"))).toContainText("once per row");
+  await expect(page.getByText("3 steps · 193 tasks")).toBeVisible();
+  // One that was stopped does not promise that they will.
+  state = "cancelled";
+  await page.reload();
+  await expect(page.locator(row("trim"))).toContainText("10 done · 2 cancelled · 84 did not start");
+  await expect(page.locator(row("merge"))).toContainText("did not start");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

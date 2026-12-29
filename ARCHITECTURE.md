@@ -1993,6 +1993,17 @@ at once. The list is a cache
 of the history and never a source: `the_kept_list_of_runs_says_what_the_whole_history_says`
 compares the two. The command line folds afresh each time.
 
+**Steps still to come** (`engine::planned`). The history names a task once it
+is ready to start. `RunView.planned` lists every step of the run's pipeline, in
+an order they can run in, from the snapshot in `PipelineRef.tree`, and counts
+each step's tasks from the names of the run's inputs, which contain the row
+(`samples/WT_REP1/fastq_1/0`). It is worked out when read and written nowhere,
+so runs from before it have it too. A step with `where` or `per`, or over a
+table without files, has no count, because only the samplesheet has that, and
+the file may have changed since. Then `StepCounts.at_least` is true. The list
+is empty for a spec file run directly, and when the snapshot is gone. The
+engine keeps the specs it has read.
+
 **Waiting for a machine.** `TaskStarted` is appended when a step is given to
 the queue, so the history cannot tell a step that waits from one that runs. A
 step is `queued` (`StepState::Queued`, "waiting for a machine") while its

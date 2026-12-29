@@ -54,7 +54,7 @@ import { ProgressBar } from "../components/ui/ProgressBar";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { StepRows, type StepRow } from "../components/ui/StepRows";
 import { bytes, duration, failure, pipelineName, runFailure, sourceFailure, stateWord, toneOf, verdictWords, when, who, type Tone } from "../lib/format";
-import { shapeOf, toneOfAll } from "../lib/run";
+import { allSkipped, shapeOf, toneOfAll, type RunShape } from "../lib/run";
 
 const SAMPLESHEET = /\/samplesheets\/([0-9a-f]{64})\.csv$/;
 const TONE_TEXT: Record<Tone, string> = {
@@ -88,19 +88,24 @@ function failureTitle(failed: StepView[], skipped: string[]): string {
   return skipped.length ? `${head}, so ${skipped.join(", ")} did not run` : head;
 }
 
-/** "93 done · 3 failed", "96 of 96 done", "not run: quant failed". */
-function countWords(list: StepView[], why?: string): string {
+/** "93 done · 3 failed", "96 of 96 done", "not run: quant failed". `total` is
+ * how many tasks the step has in all, when that is known, and `going` is
+ * whether more of them may still start. */
+function countWords(list: StepView[], total: number | undefined, going: boolean, why?: string): string {
   const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
   const [ok, bad, run, cut] = [n("ok"), n("bad"), n("run"), n("warn")];
   const queued = list.filter((s) => s.state === "queued").length;
-  if (list.length > 0 && list.every((s) => s.state === "skipped")) return why ? `not run: ${why}` : "not run";
-  if (list.length === 1) return stateWord(list[0]?.state ?? "pending");
-  if (bad === 0 && run === 0 && queued === 0 && cut === 0) return `${ok} of ${list.length} done`;
+  if (list.length === 0) return going ? "not started yet" : "did not start";
+  if (allSkipped(list)) return why ? `not run: ${why}` : "not run";
+  if (total === 1) return stateWord(list[0]?.state ?? "pending");
+  const toCome = (total ?? list.length) - list.length;
+  if (bad === 0 && run === 0 && queued === 0 && cut === 0 && total !== undefined) return `${ok} of ${total} done`;
   const parts = [`${ok} done`];
   if (run) parts.push(`${run} running`);
   if (queued) parts.push(`${queued} waiting for a machine`);
   if (bad) parts.push(`${bad} failed`);
   if (cut) parts.push(`${cut} cancelled`);
+  if (toCome > 0) parts.push(going ? `${toCome} to start` : `${toCome} did not start`);
   return parts.join(" · ");
 }
 
@@ -113,20 +118,23 @@ function groupTime(list: StepView[], now: number, readings: Record<string, Readi
 function Header({
   v,
   now,
-  steps,
+  shape,
   project,
   analysis,
   accounts,
 }: {
   v: RunView;
   now: number;
-  steps: number;
+  shape: RunShape;
   project?: string;
   analysis?: string;
   accounts: Account[];
 }) {
   const pv = v.pipeline_version;
-  const tasks = Object.keys(v.steps).length;
+  const steps = shape.order.length;
+  const tasks = shape.ordered.length + shape.toCome;
+  // How many rows a step runs for is not always known before it starts.
+  const more = [...shape.totals.values()].includes(undefined);
   const nameOf = (r: string) => runName({ run_id: r, number: v.numbers?.[r] });
   const facts: ReactNode[] = [];
   // Where it is filed, and what it is for (ARCHITECTURE.md §18).
@@ -172,7 +180,7 @@ function Header({
     );
   }
   facts.push(
-    `${steps} ${steps === 1 ? "step" : "steps"} · ${tasks} ${tasks === 1 ? "task" : "tasks"}`,
+    `${steps} ${steps === 1 ? "step" : "steps"} · ${more ? "at least " : ""}${tasks} ${tasks === 1 ? "task" : "tasks"}`,
     `Started ${when(v.started_ms)}${who(v.started_by, accounts) ? ` by ${who(v.started_by, accounts)}` : ""}${
       v.approved_by ? `, ${v.approved_by.type === "account" ? "approved by" : "agreed in"} ${who(v.approved_by, accounts)}` : ""
     }`,
@@ -239,12 +247,15 @@ function StepTasks({
   run,
   group,
   list,
+  toCome,
   now,
   readings,
 }: {
   run: string;
   group: string;
   list: StepView[];
+  /** In words, how many more tasks it has. */
+  toCome?: string;
   now: number;
   readings: Record<string, Reading>;
 }) {
@@ -262,7 +273,8 @@ function StepTasks({
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center gap-3">
         <span className="font-semibold">
-          {group}: {list.length} tasks
+          {group}: {list.length} {list.length === 1 ? "task" : "tasks"}
+          {toCome && <span className="font-normal text-muted">, and {toCome}</span>}
         </span>
         <Chips label={`Show tasks of ${group}`} options={chips} value={filter} onChange={setFilter} />
       </div>
@@ -563,7 +575,8 @@ export function Run() {
       </>
     );
   const v = view.data;
-  const { groups, order, ordered, failed, skipped } = shape;
+  const { groups, order, totals, ordered, failed, skipped } = shape;
+  const going = v.state === "running";
 
   // Open to begin with: the first step that failed, else one that runs.
   const first = failed[0] ?? ordered.find((s) => s.state === "running");
@@ -572,24 +585,33 @@ export function Run() {
 
   const rows: StepRow[] = order.map((group) => {
     const list = groups.get(group) ?? [];
-    const many = list.some((s) => s.key != null);
+    const many = shape.fanned.includes(group);
+    const total = totals.get(group);
+    const toCome = (total ?? list.length) - list.length;
     const single = list[0];
     const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
     return {
       name: group,
       note: many ? "once per row" : "once",
       tone: toneOfAll(list),
-      total: list.length,
+      total: total ?? list.length,
       done: n("ok"),
       running: n("run"),
       failed: n("bad"),
-      count: countWords(list, failedGroups.length ? `${failedGroups.join(", ")} failed` : undefined),
+      count: countWords(list, total, going, failedGroups.length ? `${failedGroups.join(", ")} failed` : undefined),
       time: many ? groupTime(list, now, readings) : single ? stepTime(single, now, readings[single.name]) || "–" : "–",
       open: open === group,
-      canOpen: !list.every((s) => s.state === "skipped"),
+      canOpen: list.length > 0 && !allSkipped(list),
       onToggle: () => setOpened(open === group ? null : group),
       children: many ? (
-        <StepTasks run={run} group={group} list={list} now={now} readings={readings} />
+        <StepTasks
+          run={run}
+          group={group}
+          list={list}
+          toCome={toCome > 0 ? `${toCome} more ${going ? "to start" : "that did not start"}` : undefined}
+          now={now}
+          readings={readings}
+        />
       ) : single ? (
         <StepDetail run={run} numbers={v.numbers} s={single} reading={readings[single.name]} now={now} named={false} />
       ) : null,
@@ -597,14 +619,14 @@ export function Run() {
   });
   const tally = (t: Tone) => ordered.filter((s) => toneOf(s.state) === t).length;
   const queued = ordered.filter((s) => s.state === "queued").length;
-  const others = tally("wait") - queued;
+  const others = tally("wait") - queued + shape.toCome;
 
   return (
     <div className="grid gap-4">
       <Header
         v={v}
         now={now}
-        steps={order.length}
+        shape={shape}
         project={projects.data?.find((p) => p.key === v.project)?.name}
         analysis={analyses.data?.find((a) => a.number === v.analysis)?.name}
         accounts={accounts.data ?? []}
@@ -712,7 +734,7 @@ export function Run() {
             {tally("bad") > 0 && <span className="font-semibold text-bad-ink">{tally("bad")} failed</span>}
             {tally("warn") > 0 && <span className="font-semibold text-warn-ink">{tally("warn")} cancelled</span>}
             {queued > 0 && <span>{queued} waiting for a machine</span>}
-            {others > 0 && <span>{others} waiting or not run</span>}
+            {others > 0 && <span>{others} {going ? "to come" : "not run"}</span>}
           </p>
         }
       >

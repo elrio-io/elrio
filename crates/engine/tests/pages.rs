@@ -537,3 +537,134 @@ async fn an_entry_with_an_old_time_does_not_hide_a_late_one() {
     held.commit().await.unwrap();
     assert_eq!(title().await.as_deref(), Some("Batch 6"));
 }
+
+/// The history of a run of `spec` that has started and named no step yet.
+async fn start_run_of(engine: &Engine, dir: &Path, spec: serde_json::Value) -> RunId {
+    use core_types::catalogue::{PipelineRef, PipelineSource};
+    let folder = dir.join(RunId::new().to_string());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("pipeline.json"), spec.to_string()).unwrap();
+    let (tree, _) = engine::catalogue::snapshot(engine.blobs(), &folder, dir)
+        .await
+        .unwrap();
+    let mut started = run_started();
+    if let Event::RunStarted {
+        pipeline_version,
+        bindings,
+        ..
+    } = &mut started
+    {
+        *pipeline_version = Some(PipelineRef {
+            name: None,
+            version: None,
+            tree,
+            source: PipelineSource::Local {
+                path: folder.display().to_string(),
+            },
+        });
+        for row in ["a", "b", "c"] {
+            let id = format!("samples/{row}/reads/0").parse().unwrap();
+            bindings.insert(id, format!("/{row}.fq"));
+        }
+    }
+    let run = RunId::new();
+    engine.log().run_alive(run, "o").await.unwrap();
+    engine.log().append(run, started).await.unwrap();
+    run
+}
+
+fn three_steps(for_each: serde_json::Value) -> serde_json::Value {
+    let step = |inputs: serde_json::Value| {
+        json!({
+            "env": { "process": {} }, "command": { "argv": ["true"] },
+            "inputs": inputs, "outputs": { "out": { "path": "out" } }
+        })
+    };
+    let mut count = step(json!({ "reads": { "from": "row.reads" } }));
+    count["for_each"] = for_each;
+    json!({
+        "scheme": 1,
+        "tables": { "samples": { "key": "sample", "files": ["reads"] } },
+        "steps": {
+            "all": step(json!({ "n": { "from": "steps.count[*].outputs.out", "stage_as": "n/{key}" } })),
+            "count": count,
+            "report": step(json!({ "n": { "from": "steps.all.outputs.out" } }))
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_run_says_which_steps_are_still_to_come() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let engine = engine(dir.path(), &db).await;
+    let lists = RunLists::settling_after(Duration::ZERO);
+    let run = start_run_of(&engine, dir.path(), three_steps(json!("samples"))).await;
+    // Nothing has started, and it is known to have 5 tasks.
+    let view = load_run(&engine, run).await.unwrap().unwrap();
+    assert!(view.steps.is_empty());
+    let planned: Vec<_> = view
+        .planned
+        .iter()
+        .map(|p| (p.name.as_str(), p.per_row, p.tasks))
+        .collect();
+    assert_eq!(
+        planned,
+        [
+            ("count", true, Some(3)),
+            ("all", false, Some(1)),
+            ("report", false, Some(1))
+        ]
+    );
+    let c = view.summary().steps;
+    assert_eq!((c.total, c.pending, c.at_least), (5, 5, false));
+
+    // One that starts is one fewer to come, and not one more.
+    let mut t = job(run);
+    t.step = "count[a]".parse().unwrap();
+    start_step(&engine, run, &t).await;
+    // Once it is lost, the list no longer keeps its steps, and says the same.
+    for lost in [false, true] {
+        if lost {
+            let lost = Event::RunLost {
+                host: "o".into(),
+                last_seen_ms: 1,
+            };
+            engine.log().append(run, lost).await.unwrap();
+        }
+        let page = load_run(&engine, run).await.unwrap().unwrap().summary();
+        let c = &page.steps;
+        assert_eq!((c.total, c.pending, c.running), (5, 4, 1), "lost: {lost}");
+        assert_eq!(list(&lists, &engine).await[0], page, "lost: {lost}");
+    }
+}
+
+#[tokio::test]
+async fn a_run_whose_number_of_tasks_is_not_known_says_at_least() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let engine = engine(dir.path(), &db).await;
+    let some = json!({ "table": "samples", "where": { "status": "1" } });
+    let run = start_run_of(&engine, dir.path(), three_steps(some)).await;
+    let c = load_run(&engine, run)
+        .await
+        .unwrap()
+        .unwrap()
+        .summary()
+        .steps;
+    assert_eq!((c.total, c.at_least), (3, true));
+}
+
+#[tokio::test]
+async fn a_run_whose_pipeline_is_gone_still_has_a_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let engine = engine(dir.path(), &db).await;
+    let run = start_run_of(&engine, dir.path(), three_steps(json!("samples"))).await;
+    let blobs = dir.path().join("store/cas");
+    std::fs::rename(&blobs, dir.path().join("gone")).unwrap();
+    std::fs::create_dir(&blobs).unwrap();
+    let view = load_run(&engine, run).await.unwrap().unwrap();
+    assert!(view.planned.is_empty());
+    assert_eq!(list(&RunLists::default(), &engine).await[0].steps.total, 0);
+}

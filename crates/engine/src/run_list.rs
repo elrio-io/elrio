@@ -47,6 +47,10 @@ struct Kept {
     fold: RunFold,
     /// The counts of a run that ended, whose steps are not kept.
     ended: Option<StepCounts>,
+    /// How many tasks of each step the history of that run names.
+    started: BTreeMap<String, usize>,
+    /// Whether the steps it will have are known.
+    planned: bool,
     /// Every entry up to this one has been applied, and none can still
     /// appear before it.
     settled: i64,
@@ -64,6 +68,8 @@ impl Kept {
         Self {
             fold: RunFold::new(run),
             ended: None,
+            started: BTreeMap::new(),
+            planned: false,
             settled: 0,
             before,
             recent: BTreeMap::new(),
@@ -111,6 +117,7 @@ impl Kept {
             // Counted without what waited when the list was last read.
             self.fold.apply_waiting(&BTreeMap::new());
             self.ended = Some(self.fold.view().counts());
+            self.started = self.fold.view().started();
             self.fold.forget_steps();
         }
         Ok(true)
@@ -164,11 +171,21 @@ impl RunLists {
         for run in &ids {
             let Some(k) = kept.get_mut(run) else { continue };
             k.used = Instant::now();
+            if !k.planned
+                && let Some(steps) = engine.planned_steps(k.fold.view()).await
+            {
+                k.fold.plan(steps);
+                k.planned = true;
+            }
             k.fold.settle(last_seen.remove(run));
             k.fold.apply_waiting(&waiting);
             let mut summary = k.fold.view().summary();
             if let Some(counts) = &k.ended {
                 summary.steps = counts.clone();
+                let planned = &k.fold.view().planned;
+                summary
+                    .steps
+                    .add_planned(summary.state, &k.started, planned);
             }
             // Where it is now can change without an entry in its own history.
             let place = places.remove(run).unwrap_or_default();

@@ -46,7 +46,9 @@ elrio serve --allow-launch
 
 Open http://127.0.0.1:8080. If another program uses that port, choose one with
 `--listen 127.0.0.1:8090`, or set `ELRIO_PORT=8090` where your agent's app starts elrio.
-You can see every run, open any step, and read its log. The list starts with the newest 50 runs. A button below them shows
+You can see every run, open any step, and read its log. A run's page lists all
+of its steps from the start, with how many tasks each has, so you can see how much is
+left. The list of runs starts with the newest 50. A button below them shows
 older ones, and the filters, such as Failed, look through every run. Pages update by themselves, within about two seconds.
 
 The page of a run that succeeded starts with its results: the files that no later step

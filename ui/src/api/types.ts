@@ -968,6 +968,11 @@ export interface PipelineRef {
  * How many steps are in each state.
  */
 export interface StepCounts {
+  /**
+   * Whether there may be more than `total`: how many tasks a step has is
+   * not always known before it starts.
+   */
+  at_least?: boolean;
   cancelled: number;
   /**
    * Succeeded or committed.
@@ -2233,6 +2238,11 @@ export interface RunView {
   pipeline_version?: PipelineRef | null;
   plan_hash?: Digest | null;
   /**
+   * Every step that the run has or will have, in an order they can run in.
+   * Empty when that is not known.
+   */
+  planned?: PlannedStep[];
+  /**
    * The project it is in now: its analysis's, if it has one
    * (ARCHITECTURE.md §18).
    */
@@ -2336,6 +2346,22 @@ export interface InputRetry {
 export interface LostRecord {
   host: string;
   last_seen_ms: number;
+}
+/**
+ * A step that a run has, or will have.
+ */
+export interface PlannedStep {
+  name: string;
+  /**
+   * Whether it runs once per row of a table.
+   */
+  per_row: boolean;
+  /**
+   * How many tasks it has. Absent when only the samplesheet says, as for
+   * a step that runs for some of its rows: elrio never reads that file
+   * again, because it may have changed since.
+   */
+  tasks?: number | null;
 }
 /**
  * A file or folder that went into a run from outside it.

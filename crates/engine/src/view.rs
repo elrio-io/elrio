@@ -20,6 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::live::LiveReading;
+use crate::planned::PlannedStep;
 use crate::run::{EngineError, RUN_LOST_AFTER};
 use crate::task::{TaskState, apply, event_step};
 
@@ -392,6 +393,33 @@ pub struct StepCounts {
     pub failed: usize,
     pub skipped: usize,
     pub cancelled: usize,
+    /// Whether there may be more than `total`: how many tasks a step has is
+    /// not always known before it starts.
+    #[serde(default)]
+    pub at_least: bool,
+}
+
+impl StepCounts {
+    /// Counts the tasks that the history does not name yet, as pending.
+    /// `started` is how many it names of each step.
+    pub(crate) fn add_planned(
+        &mut self,
+        state: RunState,
+        started: &BTreeMap<String, usize>,
+        planned: &[PlannedStep],
+    ) {
+        // The history of a run that succeeded names them all.
+        if state == RunState::Succeeded {
+            return;
+        }
+        for p in planned {
+            let named = started.get(&p.name).copied().unwrap_or(0);
+            let more = p.tasks.unwrap_or(1).saturating_sub(named);
+            self.total += more;
+            self.pending += more;
+            self.at_least |= p.tasks.is_none();
+        }
+    }
 }
 
 /// A run in the list of runs.
@@ -509,6 +537,10 @@ pub struct RunView {
     /// one they can run in. A step run once per row is here once.
     #[serde(default)]
     pub order: Vec<String>,
+    /// Every step that the run has or will have, in an order they can run in.
+    /// Empty when that is not known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planned: Vec<PlannedStep>,
     /// The numbers of the other runs that this view names: the ones its
     /// steps were reused from, and the one that supersedes it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -575,8 +607,18 @@ impl RunView {
         runs.into_iter().collect()
     }
 
+    /// How many tasks of each step the history names.
+    pub(crate) fn started(&self) -> BTreeMap<String, usize> {
+        let mut out = BTreeMap::new();
+        for s in self.steps.values() {
+            *out.entry(s.group.clone()).or_default() += 1;
+        }
+        out
+    }
+
     pub fn summary(&self) -> RunSummary {
-        let steps = self.counts();
+        let mut steps = self.counts();
+        steps.add_planned(self.state, &self.started(), &self.planned);
         RunSummary {
             run_id: self.run_id,
             project: self.project.clone(),
@@ -771,6 +813,7 @@ impl RunFold {
                 inputs: InputProgress::default(),
                 steps: BTreeMap::new(),
                 order: Vec::new(),
+                planned: Vec::new(),
                 numbers: BTreeMap::new(),
                 reuse_from: None,
                 pipeline: None,
@@ -1098,6 +1141,11 @@ impl RunFold {
                 };
             }
         }
+    }
+
+    /// Says which steps the run has or will have.
+    pub(crate) fn plan(&mut self, planned: Vec<PlannedStep>) {
+        self.view.planned = planned;
     }
 
     /// Forgets the steps of a run that has ended, for a list that needs only
@@ -1530,6 +1578,7 @@ pub async fn load_run(
         view.inputs.waiting_for_worker = engine.log().copies_waiting_for_worker(run).await?;
     }
     place(engine.log(), &mut view).await?;
+    view.planned = engine.planned_steps(&view).await.unwrap_or_default();
     Ok(Some(view))
 }
 

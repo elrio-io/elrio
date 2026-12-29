@@ -24,6 +24,7 @@ pub mod machines;
 pub mod migrations;
 pub mod pipelines;
 pub mod pixi;
+pub mod planned;
 pub mod preview;
 pub mod projects;
 pub mod provenance;

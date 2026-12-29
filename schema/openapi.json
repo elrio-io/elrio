@@ -3884,6 +3884,32 @@
         ],
         "type": "object"
       },
+      "PlannedStep": {
+        "description": "A step that a run has, or will have.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "per_row": {
+            "description": "Whether it runs once per row of a table.",
+            "type": "boolean"
+          },
+          "tasks": {
+            "description": "How many tasks it has. Absent when only the samplesheet says, as for\na step that runs for some of its rows: elrio never reads that file\nagain, because it may have changed since.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "per_row"
+        ],
+        "type": "object"
+      },
       "Preview": {
         "properties": {
           "from_run": {
@@ -5338,6 +5364,13 @@
               }
             ]
           },
+          "planned": {
+            "description": "Every step that the run has or will have, in an order they can run in.\nEmpty when that is not known.",
+            "items": {
+              "$ref": "#/components/schemas/PlannedStep"
+            },
+            "type": "array"
+          },
           "project": {
             "anyOf": [
               {
@@ -5947,6 +5980,11 @@
       "StepCounts": {
         "description": "How many steps are in each state.",
         "properties": {
+          "at_least": {
+            "default": false,
+            "description": "Whether there may be more than `total`: how many tasks a step has is\nnot always known before it starts.",
+            "type": "boolean"
+          },
           "cancelled": {
             "format": "uint",
             "minimum": 0,
