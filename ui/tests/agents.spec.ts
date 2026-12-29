@@ -1,13 +1,7 @@
 // Agents' keys and approving their requests on the web (ARCHITECTURE.md §19).
 // On the fixture's server with logins, through the stand-in sign-in service.
 import { expect, test, type Page } from "@playwright/test";
-import { fixture, noBrowserErrors } from "./fixture";
-
-async function signIn(page: Page, path: string, email: string) {
-  await page.goto(`${fixture().url_logins}${path}`);
-  await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByRole("button", { name: "Sign in" }).click();
-}
+import { fixture, noBrowserErrors, signIn } from "./fixture";
 
 /** Makes a key as the person logged in on `page`, through the API. */
 async function makeKey(page: Page, agent: string): Promise<string> {
