@@ -1,0 +1,42 @@
+//! The engine: resolution, scheduling, the task state machine, the output
+//! commit protocol and the event log. See ARCHITECTURE.md.
+
+pub mod accounts;
+pub mod analyses;
+pub mod api;
+pub mod builds;
+pub mod catalogue;
+pub mod checks;
+pub mod cloud;
+pub mod compare;
+pub mod dag;
+pub mod db;
+pub mod determinism;
+pub mod eventlog;
+pub mod failure;
+pub mod fit;
+pub mod images;
+pub mod install;
+pub mod launch;
+pub mod live;
+pub mod logread;
+pub mod machines;
+pub mod migrations;
+pub mod pipelines;
+pub mod pixi;
+pub mod preview;
+pub mod projects;
+pub mod provenance;
+pub mod queue;
+pub mod requests;
+pub mod resolve;
+pub mod run;
+pub mod run_list;
+pub mod session;
+pub mod sheets;
+mod tar;
+pub mod task;
+pub mod version_images;
+pub mod view;
+pub mod waiting;
+pub mod worker;

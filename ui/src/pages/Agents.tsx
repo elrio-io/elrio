@@ -1,0 +1,157 @@
+// A person's agents on a server with logins: making a key for an agent,
+// shown once with the line to paste into the agent's settings, and
+// cancelling keys (ARCHITECTURE.md §19).
+import { useState, type FormEvent } from "react";
+import { cancelKey, getPermissions, listKeys, makeKey, type AgentKey, type MadeKey } from "../api/client";
+import { useFetch } from "../api/useFetch";
+import { Loading, Mono, Problem } from "../components/common";
+import { Button } from "../components/ui/Button";
+import { Card } from "../components/ui/Card";
+import { Field, inputClass } from "../components/ui/Field";
+import { PageHeader } from "../components/ui/PageHeader";
+import { ScrollTable } from "../components/ui/ScrollTable";
+
+function MakeKey({ onMade }: { onMade: () => void }) {
+  const [agent, setAgent] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error>();
+  const [made, setMade] = useState<MadeKey>();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    try {
+      setMade(await makeKey(agent.trim()));
+      setAgent("");
+      onMade();
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const setup = made ? `claude mcp add elrio --env ELRIO_KEY=${made.token} -- elrio mcp --api ${window.location.origin}` : "";
+  return (
+    <Card title="Connect an agent">
+      <form onSubmit={(e) => void submit(e)} className="grid gap-3 p-4">
+        <Field id="agent-name" label="Agent's name" hint="Such as claude-code. The history says it acts for you.">
+          <input id="agent-name" className={inputClass} value={agent} required maxLength={60} onChange={(e) => setAgent(e.target.value)} />
+        </Field>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="primary" type="submit" disabled={busy || agent.trim() === ""}>
+            Make a key
+          </Button>
+          {error && <Problem error={error} />}
+        </div>
+        <p className="text-xs text-muted">
+          Or, on the computer the agent runs on: <Mono>elrio login {window.location.origin} --agent claude-code</Mono>. It asks you here to
+          allow it, and keeps the key for elrio mcp, with nothing to copy.
+        </p>
+        {made && (
+          <div data-field="new-key" className="grid gap-2 rounded-md border border-line bg-subtle p-3">
+            <p className="text-ink-2">
+              The key for <span className="font-semibold text-ink">{made.key.agent}</span>. It is shown only now: copy it into the agent's settings. For
+              Claude Code, run:
+            </p>
+            <pre className="overflow-x-auto font-mono text-xs whitespace-pre-wrap break-all">{setup}</pre>
+            <p className="text-xs text-muted">
+              The key itself is <Mono>{made.token}</Mono>. Other agents take it as the environment variable ELRIO_KEY, with elrio mcp.
+            </p>
+          </div>
+        )}
+      </form>
+    </Card>
+  );
+}
+
+function Cancel({ k, onCancelled }: { k: AgentKey; onCancelled: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error>();
+  const cancel = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await cancelKey(k.id);
+      onCancelled();
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error(String(err)));
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="grid gap-1">
+      <Button variant="quiet" disabled={busy} onClick={() => void cancel()}>
+        {k.as_person ? "Sign the command line out" : `Cancel ${k.agent}'s key`}
+      </Button>
+      {error && <Problem error={error} />}
+    </div>
+  );
+}
+
+export function Agents() {
+  const permissions = useFetch("permissions", (signal) => getPermissions(signal));
+  const loggedIn = !!permissions.data?.account;
+  // Keys are for a server with logins; without them, there are none to ask for.
+  const keys = useFetch(loggedIn ? "keys" : "no-keys", (signal) => (loggedIn ? listKeys(signal) : Promise.resolve([])));
+  const all = keys.data ?? [];
+  if (permissions.data && !loggedIn) {
+    return (
+      <section className="grid gap-4">
+        <PageHeader title="Agents" facts={[]} />
+        <p className="max-w-prose text-ink-2">
+          This elrio serve has no logins, so agents need no key: they connect with elrio mcp, and a person approves what they ask with elrio approve.
+        </p>
+      </section>
+    );
+  }
+  return (
+    <section className="grid gap-4">
+      <PageHeader title="Agents" facts={keys.data ? [`${all.length} ${all.length === 1 ? "agent acts" : "agents act"} for you`] : []} />
+      <p className="max-w-prose text-ink-2">
+        An agent, such as Claude Code, reaches this server with its own key, which acts for you. It never does more than your role allows, and
+        what it asks a person to approve waits on Requests. A key lasts 30 days.
+      </p>
+      <MakeKey onMade={keys.reload} />
+      {keys.error && <Problem error={keys.error} />}
+      {!keys.data && !keys.error && <Loading />}
+      {keys.data && (
+        <Card title="Your agents" flush>
+          <ScrollTable
+            label="Your agents"
+            height="none"
+            rows={all}
+            rowKey={(k) => k.id}
+            rowProps={(k) => ({ "data-key-agent": k.agent })}
+            empty="No agents yet."
+            columns={[
+              {
+                key: "agent",
+                label: "Agent",
+                width: 1.6,
+                cell: (k) =>
+                  k.as_person ? (
+                    <span className="font-semibold text-ink">Your command line, signed in as you</span>
+                  ) : (
+                    <span className="font-semibold text-ink">{k.agent}</span>
+                  ),
+              },
+              { key: "made", label: "Key made", width: 1.4, cell: (k) => new Date(k.created_ms).toLocaleString("en-GB") },
+              {
+                key: "ends",
+                label: "Ends",
+                width: 1.2,
+                cell: (k) => (
+                  <span data-field="key-ends" className={k.expires_ms <= Date.now() ? "text-warn-ink" : undefined}>
+                    {k.expires_ms <= Date.now() ? "Ended " : ""}
+                    {new Date(k.expires_ms).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}
+                  </span>
+                ),
+              },
+              { key: "cancel", label: "", width: 1.4, cell: (k) => <Cancel k={k} onCancelled={keys.reload} /> },
+            ]}
+          />
+        </Card>
+      )}
+    </section>
+  );
+}

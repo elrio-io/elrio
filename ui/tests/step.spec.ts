@@ -1,0 +1,225 @@
+// A task's page: what happened when one step ran, for one sample or once,
+// then its log and its memory and CPU over time.
+import { expect, test } from "@playwright/test";
+import { fixture, noBrowserErrors, runAt, startRun } from "./fixture";
+
+test("a_tasks_page_shows_what_happened_in_that_task", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  const run = fixture().runs.wide_failed;
+  await page.goto(`/runs/${run}`);
+  // From the run's failure banner.
+  await page.locator('[data-field="failures"]').getByRole("link", { name: "SRX1603441_heart_rep2" }).click();
+  await expect(page).toHaveURL(new RegExp(`/runs/${runAt("wide_failed")}/steps/quant/SRX1603441_heart_rep2$`));
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("quant[SRX1603441_heart_rep2]");
+  const task = page.locator('[data-field="task"]');
+  await expect(task.locator('[data-field="state"]')).toHaveText("failed");
+  // The tool's own last error line, without opening the log.
+  await expect(task.locator('[data-field="reason"]')).toHaveText(
+    "exited with code 3: ERROR: library type IU is not supported",
+  );
+  await expect(task.locator('[data-field="stderr"]')).toContainText("library type IU is not supported");
+  await expect(task).toContainText("Peak memory");
+  // Its own log and chart, and nothing about the sample's other steps.
+  await expect(page.locator('[data-field="log"]')).toContainText("library type IU is not supported");
+  await expect(page.locator("[data-step]")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("a_tasks_results_are_listed", async ({ page }) => {
+  await page.goto(`/runs/${fixture().runs.wide_ok}/steps/trim/SRX1603400_liver_rep1`);
+  const task = page.locator('[data-field="task"]');
+  await expect(task.locator('[data-field="state"]')).toHaveText("succeeded");
+  await expect(task.getByRole("link", { name: "r1" })).toBeVisible();
+  await expect(task.getByRole("link", { name: "r2" })).toBeVisible();
+});
+
+test("a_step_that_printed_nothing_says_so", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  // trim only joins files, and prints nothing.
+  await page.goto(`/runs/${fixture().runs.wide_ok}/steps/trim/SRX1603400_liver_rep1`);
+  await expect(page.locator('[data-field="log"]')).toContainText("This step printed nothing.");
+  expect(errors).toEqual([]);
+});
+
+test("a_readable_address_for_a_samples_step", async ({ page }) => {
+  // From the run, through the step's list of samples.
+  await page.goto(`/runs/${fixture().runs.fanout}`);
+  await page.locator('[data-step="count"] > button[aria-expanded]').click();
+  await page.locator('[data-step="count"]').getByRole("link", { name: "alpha" }).click();
+  await expect(page).toHaveURL(new RegExp(`/runs/${runAt("fanout")}/steps/count/alpha$`));
+  await expect(page.getByRole("heading", { name: "count[alpha]" })).toBeVisible();
+});
+
+test("a_running_step_is_followed", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { run, done } = await startRun("slow");
+  await page.goto(`/runs/${run}/steps/repeat`);
+  const log = page.locator('[data-field="log"]');
+  // toytool prints line1 to line20, one a second.
+  await expect(log).toContainText("line3", { timeout: 15_000 });
+  const firstSeen = await log.innerText();
+  expect(firstSeen).not.toContain("line20");
+  await expect(log).toContainText("line12", { timeout: 15_000 });
+  // The view stays at the newest line.
+  const box = await log.evaluate((el) => ({ top: el.scrollTop, height: el.clientHeight, total: el.scrollHeight }));
+  expect(box.top + box.height).toBeGreaterThanOrEqual(box.total - 40);
+  await done;
+  await expect(log).toContainText("line20", { timeout: 10_000 });
+});
+
+test("a_steps_memory_and_cpu_are_charted", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { run, done } = await startRun("slow");
+  await done;
+  await page.goto(`/runs/${run}/steps/repeat`);
+  const chart = page.locator('[data-field="memory-chart"]');
+  await expect(chart).toBeVisible();
+  // A reading about every 5 seconds over 20 seconds.
+  const points = Number(await chart.getAttribute("data-points"));
+  expect(points).toBeGreaterThanOrEqual(1);
+  await expect(chart.locator('[data-field="requested"]')).toHaveCount(1);
+  await expect(page.locator("figcaption").getByText(/of 100 MB asked for|was not measured/)).toBeVisible();
+  const cpu = Number(await page.locator('[data-field="cpu-chart"]').getAttribute("data-points"));
+  expect(cpu).toBeGreaterThanOrEqual(3);
+});
+
+test("a_steps_chart_shows_file_cache_apart_from_memory_in_use", async ({ page }) => {
+  const { ok } = fixture().runs;
+  // The readings of a step that reads a big reference on a Linux worker:
+  // memory in use stays near 200 MB while file cache fills the 2,000 MB.
+  await page.route(`**/api/v1/runs/${ok}/steps/repeat/readings*`, (route) => {
+    const MB = 2 ** 20;
+    const readings = [5, 10, 15, 20].map((s, i) => ({
+      ts_ms: Date.now(),
+      reading: {
+        elapsed_ms: s * 1000,
+        memory_bytes: { accuracy: "exact", value: (500 + 500 * i) * MB },
+        memory_peak_bytes: { accuracy: "exact", value: (500 + 500 * i) * MB },
+        memory_in_use_bytes: { accuracy: "sampled", value: (180 + 10 * i) * MB },
+        memory_in_use_peak_bytes: { accuracy: "sampled", value: (180 + 10 * i) * MB },
+      },
+    }));
+    return route.fulfill({ json: { step: "repeat", attempt: "a", requested: { cpus: 1, memory_mb: 2000 }, readings } });
+  });
+  await page.goto(`/runs/${ok}/steps/repeat`);
+  const chart = page.locator('[data-field="memory-chart"]');
+  await expect(chart).toBeVisible();
+  await expect(chart.locator('[data-field="with-cache"]')).toHaveCount(1);
+  await expect(page.locator("figcaption").first()).toHaveText(
+    "Memory in use over 20 s: peak 210 MB of 2,000 MB asked for; up to 2,000 MB with file cache, which is freed when the step needs it",
+  );
+});
+
+test("a_steps_chart_shows_only_its_last_machine", async ({ page }) => {
+  const { ok } = fixture().runs;
+  const MB = 2 ** 20;
+  // 20 minutes on a machine that was reclaimed, then 20 s on the next.
+  await page.route(`**/api/v1/runs/${ok}/steps/repeat/readings*`, (route) => {
+    const readings = [600, 1200, 0, 10, 20].map((s) => ({
+      ts_ms: Date.now(),
+      reading: { elapsed_ms: s * 1000, ...(s ? { memory_in_use_bytes: { accuracy: "sampled", value: (s > 100 ? 1900 : 200) * MB } } : {}) },
+    }));
+    return route.fulfill({ json: { step: "repeat", attempt: "a", requested: { cpus: 1, memory_mb: 2000 }, readings } });
+  });
+  await page.goto(`/runs/${ok}/steps/repeat`);
+  await expect(page.locator("figcaption").first()).toContainText("Memory in use over 20 s: peak 200 MB of 2,000 MB asked for");
+});
+
+test("a_64_mib_log_scrolls", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto(`/runs/${fixture().runs.big}/steps/repeat`);
+  const log = page.locator('[data-field="log"]');
+  const lineCount = page.locator('[data-field="line-count"]');
+  // About a million lines of 64 bytes, from "first" to "last".
+  await expect
+    .poll(async () => Number((await lineCount.innerText()).replace(/\D/g, "")), { timeout: 60_000 })
+    .toBeGreaterThan(1_000_000);
+  // A finished log opens at its end, where errors usually are.
+  await expect(log).toContainText("last", { timeout: 10_000 });
+  // Only the visible lines are drawn, however long the log.
+  expect(await log.locator("[data-line]").count()).toBeLessThan(200);
+  // Jumping to the top is quick.
+  const started = Date.now();
+  await log.evaluate((el) => (el.scrollTop = 0));
+  await expect(log).toContainText("first", { timeout: 5_000 });
+  expect(Date.now() - started).toBeLessThan(5_000);
+});
+
+test("a_reused_step_links_to_its_source_runs_log", async ({ page }) => {
+  const { reused, ok } = fixture().runs;
+  await page.goto(`/runs/${reused}/steps/repeat`);
+  const from = page.getByRole("link", { name: ok });
+  await expect(page.getByText(/This step was reused from run/)).toBeVisible();
+  await from.click();
+  await expect(page).toHaveURL(new RegExp(`/runs/${ok}/steps/repeat$`));
+  await expect(page.locator('[data-field="log"]')).toContainText("hello");
+});
+
+test("a_reclaimed_tasks_page_lists_each_machine_it_lost", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  const run = fixture().runs.reclaimed;
+  await page.goto(`/runs/${run}`);
+  const banner = page.locator('[data-field="failures"]');
+  await expect(banner).toContainText("its machine was reclaimed 3 times");
+  await banner.getByRole("link", { name: "SRX1603400_liver_rep1" }).click();
+  await expect(page).toHaveURL(new RegExp(`/runs/${runAt("reclaimed")}/steps/star/SRX1603400_liver_rep1$`));
+  const task = page.locator('[data-field="task"]');
+  await expect(task.locator('[data-field="reason"]')).toHaveText("its machine was reclaimed 3 times");
+  const handbacks = task.locator('[data-field="handbacks"] li');
+  await expect(handbacks).toHaveCount(3);
+  await expect(handbacks.first()).toHaveText(
+    "Its machine was reclaimed after 52m 00s (notice from AWS for 2026-11-12T10:02:00Z), so the task went back on the queue.",
+  );
+  expect(errors).toEqual([]);
+});
+
+test("a_task_page_says_what_its_machine_could_not_do", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  const run = fixture().runs.reclaimed;
+  const fault = { doing: "saving_results", message: "S3 refused the request" };
+  await page.route(`**/api/v1/runs/${run}`, async (route) => {
+    const res = await route.fetch();
+    const view = await res.json();
+    const step = view.steps["star[SRX1603400_liver_rep1]"];
+    step.failure = { type: "machine_fault", times: 3, fault };
+    for (const h of step.attempts[0].handed_back) Object.assign(h, { notice: null, fault });
+    await route.fulfill({ response: res, json: view });
+  });
+  await page.goto(`/runs/${run}/steps/star/SRX1603400_liver_rep1`);
+  const task = page.locator('[data-field="task"]');
+  await expect(task.locator('[data-field="reason"]')).toHaveText(
+    "its machine failed 3 times, the last while saving its results: S3 refused the request",
+  );
+  await expect(task.locator('[data-field="handbacks"] li').first()).toHaveText(
+    "Its machine failed while saving its results: S3 refused the request. The task went back on the queue, for another machine.",
+  );
+  expect(errors).toEqual([]);
+});
+
+test("a_task_that_ran_under_emulation_says_so", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  const run = fixture().runs.wide_ok;
+  // As an Apple Silicon Mac records an Intel image's attempt.
+  await page.route(`**/api/v1/runs/${run}`, async (route) => {
+    const res = await route.fetch();
+    const view = await res.json();
+    const step = view.steps["trim[SRX1603400_liver_rep1]"];
+    step.attempts[step.attempts.length - 1].usage.machine = {
+      os: "macos",
+      platform: "linux/arm64",
+      image_platform: "linux/amd64",
+      emulated: true,
+    };
+    await route.fulfill({ response: res, json: view });
+  });
+  await page.goto(`/runs/${run}/steps/trim/SRX1603400_liver_rep1`);
+  const task = page.locator('[data-field="task"]');
+  await expect(task.locator('[data-field="emulated"]')).toHaveText(
+    "Ran under emulation on an Apple Silicon Mac: its image is built for linux/amd64. Emulation is often 2 to 5 times slower, and now and then a tool fails.",
+  );
+  // A task that ran natively says nothing about it.
+  await page.goto(`/runs/${fixture().runs.wide_failed}/steps/quant/SRX1603441_heart_rep2`);
+  await expect(page.locator('[data-field="task"]')).toContainText("Peak memory");
+  await expect(page.locator('[data-field="emulated"]')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

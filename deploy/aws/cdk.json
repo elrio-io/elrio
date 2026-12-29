@@ -1,0 +1,10 @@
+{
+  "app": "pnpm exec ts-node --prefer-ts-exts bin/elrio.ts",
+  "context": {
+    "maxWorkers": 4,
+    "budgetUsd": 50,
+    "publicDataBuckets": [
+      "ngi-igenomes"
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+# The packages of the R step, compare-groups: R, DESeq2 and ggplot2.
+[workspace]
+name = "expression-r"
+channels = ["conda-forge", "bioconda"]
+platforms = ["linux-64", "linux-aarch64"]
+# Only packages published at least 7 days before this was locked.
+exclude-newer = "2026-12-10"
+
+[dependencies]
+r-base = "4.4.*"
+bioconductor-deseq2 = "*"
+r-ggplot2 = "*"

@@ -1,0 +1,5 @@
+sample,reads,mode
+alpha,data/alpha_1.txt,upper
+beta,data/beta.txt,lower
+alpha,data/alpha_2.txt,upper
+gamma,data/gamma.txt,upper

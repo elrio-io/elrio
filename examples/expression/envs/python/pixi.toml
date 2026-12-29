@@ -1,0 +1,10 @@
+# The packages of the Python steps, check-reads and report: Python only.
+[workspace]
+name = "expression-python"
+channels = ["conda-forge"]
+platforms = ["linux-64", "linux-aarch64"]
+# Only packages published at least 7 days before this was locked.
+exclude-newer = "2026-12-10"
+
+[dependencies]
+python = "3.12.*"

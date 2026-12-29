@@ -1,0 +1,35 @@
+# elrio's user interface and its API on the orchestrator (ARCHITECTURE.md
+# §15). It listens only on this machine, unless the setup has a public
+# address: open it from a laptop with scripts/ui.sh, through Session Manager. With --allow-launch, agents and
+# programs reaching it that way can start runs of supported pipelines on
+# workers, after a preview; those runs use ELRIO_STORE, as `elrio run` does.
+# With --allow-catalogue it fetches new pipeline versions from git when
+# asked, with the read-only deploy key in the secret
+# elrio/pipelines-deploy-key; without that secret, it still starts. Installed at boot by
+# lib/elrio-stack.ts; `elrio cloud upgrade` restarts it on a new version.
+[Unit]
+Description=elrio serve: the user interface, on this machine only
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/elrio/env
+# The settings, which elrio-settings writes.
+EnvironmentFile=/etc/elrio/serve.env
+# The deploy key, written where only root can read it. A leading `-` lets the
+# service start without it.
+ExecStartPre=-/bin/sh -c 'umask 077 && aws secretsmanager get-secret-value --region "$AWS_REGION" --secret-id elrio/pipelines-deploy-key --query SecretString --output text > /etc/elrio/pipelines-deploy-key.new && mv /etc/elrio/pipelines-deploy-key.new /etc/elrio/pipelines-deploy-key'
+Environment="GIT_SSH_COMMAND=ssh -i /etc/elrio/pipelines-deploy-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+# Its own local copy of the store, so it never evicts what a run is using.
+# ELRIO_SERVE_ARGS holds the sign-in settings when logins are on (deploy/aws
+# README, Logins), and is empty otherwise. ELRIO_SERVE_LISTEN is
+# 127.0.0.1:8080, or 0.0.0.0:8080 behind the public address, which only the
+# load balancer may reach (docs/design/public-address.md).
+ExecStart=/usr/local/bin/elrio --store /var/lib/elrio-serve serve --listen ${ELRIO_SERVE_LISTEN} --allow-launch --launch-workers --allow-catalogue $ELRIO_SERVE_ARGS
+Restart=always
+RestartSec=5
+# Stopping or restarting the service stops only elrio serve, never the runs
+# it started, each a process of its own (docs/design/cloud-commands.md).
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,55 @@
+{
+  "scheme": 1,
+  "pipeline": "levels",
+  "tables": {
+    "samples": { "path": "samples.csv", "key": "sample", "files": ["reads"] },
+    "regions": { "path": "regions.csv", "key": "region", "files": ["bed"] }
+  },
+  "steps": {
+    "align": {
+      "for_each": { "table": "samples", "per": ["sample", "lane"] },
+      "env": { "process": {} },
+      "command": { "script": "toytool case upper {inputs.reads} {outputs.out}" },
+      "inputs": { "reads": { "from": "row.reads" } },
+      "outputs": { "out": { "path": "{row.sample}_{row.lane}.txt" } }
+    },
+    "merge": {
+      "for_each": "samples",
+      "env": { "process": {} },
+      "command": { "script": "toytool concat {outputs.out} {inputs.lanes}" },
+      "inputs": {
+        "lanes": { "from": "steps.align[*].outputs.out", "match": ["sample"], "stage_as": "lanes/{i}.txt" }
+      },
+      "outputs": { "out": { "path": "{key}.txt" } }
+    },
+    "call": {
+      "for_each": { "table": "samples", "where": { "status": "1" } },
+      "env": { "process": {} },
+      "command": { "script": "toytool concat {outputs.out} {inputs.tumour} {inputs.normal}" },
+      "inputs": {
+        "tumour": { "from": "steps.merge.outputs.out" },
+        "normal": { "from": "steps.merge.outputs.out", "match": ["patient"], "where": { "status": "0" } }
+      },
+      "outputs": { "out": { "path": "{row.patient}.txt" } }
+    },
+    "by_region": {
+      "for_each": [{ "table": "samples", "where": { "status": "1" } }, "regions"],
+      "env": { "process": {} },
+      "command": { "script": "toytool concat {outputs.out} {inputs.call} {inputs.bed}" },
+      "inputs": {
+        "call": { "from": "steps.call.outputs.out" },
+        "bed": { "from": "row.bed" }
+      },
+      "outputs": { "out": { "path": "{row.sample}.{row.region}.txt" } }
+    },
+    "gather": {
+      "for_each": { "table": "samples", "where": { "status": "1" } },
+      "env": { "process": {} },
+      "command": { "script": "toytool concat {outputs.out} {inputs.parts}" },
+      "inputs": {
+        "parts": { "from": "steps.by_region[*].outputs.out", "match": ["sample"], "stage_as": "parts/{i}.txt" }
+      },
+      "outputs": { "out": { "path": "{key}.txt" } }
+    }
+  }
+}

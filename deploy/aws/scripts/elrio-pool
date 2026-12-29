@@ -1,0 +1,5 @@
+#!/bin/sh
+# elrio starts and ends its worker machines itself: `elrio pool`
+# (ARCHITECTURE.md §14.3). This keeps the name that server machines set up
+# before then, and the runs in progress on them, still call.
+exec /usr/local/bin/elrio-env /usr/local/bin/elrio pool "$@"

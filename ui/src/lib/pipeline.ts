@@ -1,0 +1,86 @@
+// Plain words for a pipeline's graph of steps.
+import type { GraphEdge, GraphNode, PipelineGraph } from "../api/client";
+import { megabytes } from "./format";
+
+/** What an arrow's label says; nothing for a plain one. */
+export function linkWords(e: GraphEdge): string {
+  switch (e.kind) {
+    case "each_row":
+      return "each row";
+    case "all_rows":
+      return "all rows";
+    case "one_row":
+      return `row ${e.key}`;
+    case "only_if":
+      return `only if ${e.equals}`;
+    case "one":
+    case "rows":
+      return "";
+  }
+}
+
+/** The second line of a node's box. */
+export function nodeNote(n: GraphNode): string {
+  if (n.kind === "input") return "input";
+  if (n.kind === "table") return "table";
+  const parts: string[] = [];
+  if (n.kind === "decision") parts.push("decision");
+  if (n.for_each) parts.push("per row");
+  return parts.join(", ");
+}
+
+export function steps(graph: PipelineGraph): GraphNode[] {
+  return graph.nodes.filter((n) => n.id.startsWith("steps."));
+}
+
+/** A node's name from its id, such as `merge` from `steps.merge`. */
+function nameOf(graph: PipelineGraph, id: string): string {
+  return graph.nodes.find((n) => n.id === id)?.name ?? id;
+}
+
+/** The steps in an order they can run in: each after everything it reads. */
+export function inOrder(graph: PipelineGraph): GraphNode[] {
+  const all = steps(graph);
+  const done = new Set(graph.nodes.filter((n) => !n.id.startsWith("steps.")).map((n) => n.id));
+  const out: GraphNode[] = [];
+  while (out.length < all.length) {
+    const ready = all.filter(
+      (s) => !done.has(s.id) && graph.edges.every((e) => e.to !== s.id || done.has(e.from)),
+    );
+    // A cycle: list what is left as it is, rather than hang.
+    const next = ready.length ? ready : all.filter((s) => !done.has(s.id));
+    for (const s of next) {
+      done.add(s.id);
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+/** The steps a step runs after, such as `merge (each row), prefix`. */
+export function after(graph: PipelineGraph, step: GraphNode): string {
+  const words = graph.edges
+    .filter((e) => e.to === step.id && e.from.startsWith("steps."))
+    .map((e) => {
+      const how = linkWords(e);
+      return [nameOf(graph, e.from), how ? `${nameOf(graph, e.from)} (${how})` : nameOf(graph, e.from)] as const;
+    })
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([, w]) => w);
+  return [...new Set(words)].join(", ");
+}
+
+/** Where an input of a step comes from, such as `merge, each row`. */
+export function inputSource(graph: PipelineGraph, e: GraphEdge): string {
+  const name = nameOf(graph, e.from);
+  if (e.from.startsWith("inputs.")) return `the input ${name}`;
+  if (e.from.startsWith("tables.")) return `the table ${name}, this task's row`;
+  const how = linkWords(e);
+  return how ? `${name}, ${how}` : name;
+}
+
+export function resources(n: GraphNode): string {
+  const cpus = n.resources?.cpus ?? 1;
+  const mb = n.resources?.memory_mb ?? 1024;
+  return `${cpus} ${cpus === 1 ? "CPU" : "CPUs"}, ${megabytes(mb)}`;
+}

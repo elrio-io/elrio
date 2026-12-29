@@ -1,0 +1,89 @@
+# Dependabot opens pull requests that update what elrio is built from.
+#
+# - A security update comes as soon as a dependency has a known flaw and a
+#   fixed version. Dependabot alerts and security updates must be on in the
+#   repository's settings.
+# - Routine updates come once a month, in one pull request for each kind of
+#   dependency, and only to versions published at least 7 days ago, as for
+#   packages we add ourselves (CLAUDE.md). A new major version usually needs
+#   changes to our code, so Dependabot does not propose one, except for
+#   GitHub's actions, which have no other versions here. A security update
+#   ignores the month, the 7 days and the limit on major versions.
+#
+# `labels: [no label]` matters: CI starts from the label "run CI", and any other
+# label, such as those Dependabot adds by default, shows every check as skipped,
+# which can look like a pass. Dependabot adds only labels that the repository
+# has, so never create one called "no label". An empty list does not work: it
+# still added its own on 2026-12-27, whatever GitHub's documentation says.
+# .github/scripts/dependabot.test.mjs checks this file.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories: [/]
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    labels: [no label]
+    assignees: [speizerj]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      rust-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      rust:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    # pnpm projects: Dependabot calls every JavaScript package manager npm.
+    directories: [/, /deploy/aws]
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    labels: [no label]
+    assignees: [speizerj]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      javascript-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      javascript:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  # The web packages again, by their own folder, because GitHub's warnings name
+  # those and a security update follows the entry of the folder named. The entry
+  # above makes their routine updates, so the limit of 0 turns those off here.
+  - package-ecosystem: npm
+    directories: [/ui]
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 0
+    labels: [no label]
+    assignees: [speizerj]
+    groups:
+      web-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directories: [/]
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    labels: [no label]
+    assignees: [speizerj]
+    groups:
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+      actions:
+        applies-to: version-updates
+        patterns: ["*"]

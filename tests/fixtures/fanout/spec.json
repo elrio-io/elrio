@@ -1,0 +1,61 @@
+{
+  "scheme": 1,
+  "pipeline": "fanout",
+  "inputs": { "prefix": { "path": "prefix.txt" } },
+  "tables": {
+    "samples": {
+      "path": "samples.csv",
+      "key": "sample",
+      "files": ["reads"],
+      "columns": {
+        "runs": { "count": { "column": "reads" } },
+        "label": { "lookup": { "columns": ["mode"], "map": { "upper": "U", "lower": "L" } } }
+      }
+    }
+  },
+  "steps": {
+    "prefix": {
+      "env": { "process": {} },
+      "command": { "argv": ["toytool", "case", "lower", "{inputs.p}", "{outputs.out}"] },
+      "inputs": { "p": { "from": "inputs.prefix" } },
+      "outputs": { "out": { "path": "prefix.txt" } }
+    },
+    "merge": {
+      "for_each": "samples",
+      "env": { "process": {} },
+      "command": { "script": "toytool concat {outputs.out} {inputs.reads}" },
+      "inputs": { "reads": { "from": "row.reads", "stage_as": "reads/{i}.txt" } },
+      "outputs": { "out": { "path": "{key}.txt" } }
+    },
+    "transform": {
+      "for_each": "samples",
+      "env": { "process": {} },
+      "variants": {
+        "by": "row.mode",
+        "cases": {
+          "upper": { "command": { "script": "toytool concat tmp/x {inputs.prefix} {inputs.src} && toytool case upper tmp/x {outputs.out}" } },
+          "lower": { "command": { "script": "toytool concat tmp/x {inputs.prefix} {inputs.src} && toytool case lower tmp/x {outputs.out}" } }
+        }
+      },
+      "inputs": {
+        "src": { "from": "steps.merge.outputs.out" },
+        "prefix": { "from": "steps.prefix.outputs.out" }
+      },
+      "params": { "runs": "{row.runs}" },
+      "outputs": { "out": { "path": "{key}.{row.label}.txt" } }
+    },
+    "count": {
+      "for_each": "samples",
+      "env": { "process": {} },
+      "command": { "argv": ["toytool", "count", "{inputs.src}", "{outputs.out}"] },
+      "inputs": { "src": { "from": "steps.transform.outputs.out" } },
+      "outputs": { "out": { "path": "count.txt" } }
+    },
+    "report": {
+      "env": { "process": {} },
+      "command": { "script": "toytool concat {outputs.out} {inputs.counts}" },
+      "inputs": { "counts": { "from": "steps.count[*].outputs.out", "stage_as": "counts/{key}.txt" } },
+      "outputs": { "out": { "path": "report.txt" } }
+    }
+  }
+}

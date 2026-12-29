@@ -1,0 +1,12 @@
+# The AWS setup is its own pnpm project, apart from the root workspace, so
+# that installing at the root never pulls in the AWS libraries
+# (ARCHITECTURE.md §20.5). Same supply-chain settings as the root.
+
+# Refuse any package version published less than 7 days ago (in minutes).
+minimumReleaseAge: 10080
+# An exception goes in minimumReleaseAgeExclude, naming one exact version,
+# why it is needed, and the date it can be removed.
+
+# Fail the install if a dependency wants to run an install script that is
+# not allowed in allowBuilds.
+strictDepBuilds: true

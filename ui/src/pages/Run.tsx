@@ -1,0 +1,704 @@
+// A run, live (ARCHITECTURE.md §15): the header,
+// banners for failures and lost runs, and one row per step that opens to
+// list its tasks, or a step run once in full. Each task links to its own
+// page. It follows the run's stream and fetches the run again when the
+// history changes.
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Link, useNavigate, useParams } from "react-router";
+import {
+  allowed,
+  getPermissions,
+  listAccounts,
+  followRun,
+  getRun,
+  analysisAddress,
+  fileRun,
+  listAnalyses,
+  listProjects,
+  projectAddress,
+  runAddress,
+  getAnalysis,
+  setRunAnalysis,
+  setRunTitle,
+  signOff,
+  stepPath,
+  type Action,
+  type AnalysisSummary,
+  type Account,
+  type ProjectView,
+  type RunView,
+  type StepView,
+  type Verdict,
+} from "../api/client";
+import { ApiError } from "../api/client";
+import { useFetch, useInterval } from "../api/useFetch";
+import { StopRun } from "../components/StopRun";
+import { WaitingLaunch } from "../components/WaitingLaunch";
+import { Loading, Mono, Problem } from "../components/common";
+import { peakMb, ranMs, StepDetail, stepTime, type Reading } from "../components/StepDetail";
+import { NotUpdating } from "../components/NotUpdating";
+import { Badge } from "../components/ui/Badge";
+import { Banner } from "../components/ui/Banner";
+import { Button } from "../components/ui/Button";
+import { Card } from "../components/ui/Card";
+import { Chips } from "../components/ui/Chips";
+import { Field, inputClass } from "../components/ui/Field";
+import { PageHeader } from "../components/ui/PageHeader";
+import { ProgressBar } from "../components/ui/ProgressBar";
+import { ScrollTable } from "../components/ui/ScrollTable";
+import { StepRows, type StepRow } from "../components/ui/StepRows";
+import { bytes, duration, failure, pipelineName, runFailure, sourceFailure, stateWord, toneOf, verdictWords, when, who, type Tone } from "../lib/format";
+import { shapeOf, toneOfAll } from "../lib/run";
+
+const SAMPLESHEET = /\/samplesheets\/([0-9a-f]{64})\.csv$/;
+const TONE_TEXT: Record<Tone, string> = {
+  ok: "text-ok-ink",
+  bad: "font-semibold text-bad-ink",
+  run: "text-run-ink",
+  warn: "text-warn-ink",
+  wait: "text-muted",
+};
+
+/** A task's page: one step, for one row or once. */
+const taskPath = (run: string, s: StepView) => `/runs/${run}/steps/${stepPath(s.name)}`;
+
+/** Asked to stop, and not over yet. */
+const isStopping = (v: RunView) => v.stop != null && v.state === "running";
+
+/** How long stopping may take before the page says what may be wrong. */
+const STOPS_WITHIN = 120_000;
+
+/** "3 tasks failed in quant, so merge did not run". */
+function failureTitle(failed: StepView[], skipped: string[]): string {
+  const groups = [...new Set(failed.map((s) => s.group))];
+  let head: string;
+  if (groups.length === 1 && failed.length > 1) {
+    head = `${failed.length} tasks failed in ${groups[0]}`;
+  } else if (failed.length === 1) {
+    head = `${failed[0]?.name} failed`;
+  } else {
+    head = `${failed.length} steps failed`;
+  }
+  return skipped.length ? `${head}, so ${skipped.join(", ")} did not run` : head;
+}
+
+/** "93 done · 3 failed", "96 of 96 done", "not run: quant failed". */
+function countWords(list: StepView[], why?: string): string {
+  const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
+  const [ok, bad, run] = [n("ok"), n("bad"), n("run")];
+  const queued = list.filter((s) => s.state === "queued").length;
+  if (list.length > 0 && list.every((s) => s.state === "skipped")) return why ? `not run: ${why}` : "not run";
+  if (list.length === 1) return stateWord(list[0]?.state ?? "pending");
+  if (bad === 0 && run === 0 && queued === 0) return `${ok} of ${list.length} done`;
+  const parts = [`${ok} done`];
+  if (run) parts.push(`${run} running`);
+  if (queued) parts.push(`${queued} waiting for a machine`);
+  if (bad) parts.push(`${bad} failed`);
+  return parts.join(" · ");
+}
+
+/** A step's time: the longest that one of its tasks ran. */
+function groupTime(list: StepView[], now: number, readings: Record<string, Reading>): string {
+  const longest = Math.max(0, ...list.map((s) => ranMs(s, now, readings[s.name]) ?? 0));
+  return longest > 0 ? duration(longest) : "–";
+}
+
+function Header({
+  v,
+  now,
+  steps,
+  project,
+  analysis,
+  accounts,
+}: {
+  v: RunView;
+  now: number;
+  steps: number;
+  project?: string;
+  analysis?: string;
+  accounts: Account[];
+}) {
+  const pv = v.pipeline_version;
+  const tasks = Object.keys(v.steps).length;
+  const facts: ReactNode[] = [];
+  // Where it is filed, and what it is for (ARCHITECTURE.md §18).
+  if (v.analysis) {
+    facts.push(
+      <span>
+        Analysis{" "}
+        <Link to={analysisAddress(v.analysis)} data-field="run-analysis" className="text-link">
+          {analysis ?? v.analysis}
+        </Link>
+      </span>,
+    );
+  }
+  if (v.project) {
+    facts.push(
+      <span>
+        In{" "}
+        <Link to={projectAddress(v.project)} data-field="run-project" className="text-link">
+          {project ?? v.project}
+        </Link>
+      </span>,
+    );
+  }
+  if (v.title) facts.push(<span data-field="run-title" className="font-semibold text-ink">{v.title}</span>);
+  // Its verdict within its analysis (ARCHITECTURE.md §18).
+  if (v.verdict) {
+    const [first, ...rest] = verdictWords(v.verdict.verdict).split(": ");
+    const by = who(v.verdict.by, accounts);
+    facts.push(
+      <span data-field="run-verdict" className="font-semibold text-ink">
+        {`${first}${by ? ` by ${by}` : ""}${rest.length ? `: ${rest.join(": ")}` : ""}`}
+      </span>,
+    );
+  }
+  // Who stopped it, or asked for that (ARCHITECTURE.md §15).
+  if (v.stop) {
+    const agreed = who(v.stop.approved_by, accounts);
+    const asked = v.state === "cancelled" ? "Stopped" : "Asked to stop";
+    facts.push(
+      <span data-field="run-stop" className="font-semibold text-ink">
+        {`${asked} by ${who(v.stop.by, accounts)}${agreed ? `, ${v.stop.approved_by?.type === "account" ? "approved by" : "agreed in"} ${agreed}` : ""}`}
+      </span>,
+    );
+  }
+  facts.push(
+    `${steps} ${steps === 1 ? "step" : "steps"} · ${tasks} ${tasks === 1 ? "task" : "tasks"}`,
+    `Started ${when(v.started_ms)}${who(v.started_by, accounts) ? ` by ${who(v.started_by, accounts)}` : ""}${
+      v.approved_by ? `, ${v.approved_by.type === "account" ? "approved by" : "agreed in"} ${who(v.approved_by, accounts)}` : ""
+    }`,
+  );
+  if (v.started_ms != null) facts.push(`${v.ended_ms ? "Took" : "Running for"} ${duration((v.ended_ms ?? now) - v.started_ms)}`);
+  for (const [sheet, location] of Object.entries(v.samplesheets ?? {})) {
+    const built = SAMPLESHEET.exec(location);
+    facts.push(
+      built ? (
+        <>
+          Samplesheet{" "}
+          <Link to={`/files/${built[1]}`} className="text-link">
+            built in the launch form
+          </Link>
+        </>
+      ) : (
+        <span title={location}>
+          Samplesheet <Mono>{location.slice(location.lastIndexOf("/") + 1) || sheet}</Mono>
+        </span>
+      ),
+    );
+  }
+  if (v.reuse_from) {
+    facts.push(
+      <span data-field="reuse-from">
+        Reuses steps from run{" "}
+        <Link to={`/runs/${v.reuse_from}`} className="font-mono text-link">
+          {v.reuse_from}
+        </Link>
+      </span>,
+    );
+  }
+  const name = pv?.name ?? v.pipeline ?? undefined;
+  const what = pv?.name || v.pipeline ? pipelineName(pv, v.pipeline) : undefined;
+  const id = v.number ?? v.run_id;
+  const title = what ? `${id} · ${what}` : `Run ${id}`;
+  const state = isStopping(v) ? "Stopping" : v.state.charAt(0).toUpperCase() + v.state.slice(1);
+  return (
+    <PageHeader
+      crumbs={[
+        { label: "Runs", to: "/" },
+        ...(v.project ? [{ label: project ?? v.project, to: projectAddress(v.project) }] : []),
+        { label: <Mono>{id}</Mono> },
+      ]}
+      title={title}
+      badge={
+        <span data-field="run-state">
+          <Badge tone={toneOf(v.state)}>{state}</Badge>
+        </span>
+      }
+      actions={
+        name && pv?.version ? (
+          <Button to={`/pipelines/${encodeURIComponent(name)}/${encodeURIComponent(pv.version)}`}>Graph of steps</Button>
+        ) : undefined
+      }
+      facts={facts}
+    />
+  );
+}
+
+/** A step's tasks: state, time, memory and reason, filtered by state. */
+function StepTasks({
+  run,
+  group,
+  list,
+  now,
+  readings,
+}: {
+  run: string;
+  group: string;
+  list: StepView[];
+  now: number;
+  readings: Record<string, Reading>;
+}) {
+  const [filter, setFilter] = useState<"all" | Tone>("all");
+  const count = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
+  const words: Record<Tone, string> = { bad: "Failed", run: "Running", ok: "Done", wait: "Waiting", warn: "Cancelled" };
+  const chips = [
+    { value: "all" as const, label: `All ${list.length}` },
+    ...(["bad", "run", "ok", "warn", "wait"] as const)
+      .filter((t) => count(t) > 0)
+      .map((t) => ({ value: t, label: `${words[t]} ${count(t)}` })),
+  ];
+  const shown = list.filter((s) => filter === "all" || toneOf(s.state) === filter);
+  return (
+    <div className="grid gap-2">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="font-semibold">
+          {group}: {list.length} tasks
+        </span>
+        <Chips label={`Show tasks of ${group}`} options={chips} value={filter} onChange={setFilter} />
+      </div>
+      <div className="overflow-hidden rounded-md border border-line bg-surface">
+        <ScrollTable
+          label={`Tasks of ${group}`}
+          rows={shown}
+          rowKey={(s) => s.name}
+          rowProps={(s) => ({ "data-task": s.key ?? s.name })}
+          empty="No tasks in this state."
+          columns={[
+            {
+              key: "task",
+              label: "Task",
+              width: 2.4,
+              cell: (s) => (
+                <Link to={taskPath(run, s)} className="block truncate font-mono text-link">
+                  {s.key}
+                </Link>
+              ),
+            },
+            { key: "state", label: "State", width: 1.4, cell: (s) => <span className={TONE_TEXT[toneOf(s.state)]}>{stateWord(s.state)}</span> },
+            {
+              key: "time",
+              label: "Time",
+              width: 0.8,
+              align: "end",
+              cell: (s) => <span className="text-ink-2 tabular-nums">{stepTime(s, now, readings[s.name]) || "–"}</span>,
+            },
+            {
+              key: "peak",
+              label: "Peak memory",
+              width: 1,
+              align: "end",
+              cell: (s) => {
+                const m = peakMb(s);
+                return <span className="text-ink-2 tabular-nums">{m === undefined ? "–" : `${m.toLocaleString("en-GB")} MB`}</span>;
+              },
+            },
+            {
+              key: "reason",
+              label: "Reason",
+              width: 2,
+              cell: (s) => <span className="block truncate text-ink-2">{s.failure ? failure(s.failure) : ""}</span>,
+            },
+          ]}
+        />
+      </div>
+    </div>
+  );
+}
+
+/** Changing a run's title, or the project it is filed in, with
+ * `elrio serve --allow-launch` (ARCHITECTURE.md §18). The run keeps
+ * its number. */
+function RunChanges({
+  v,
+  projects,
+  analyses,
+  can,
+  onChanged,
+}: {
+  v: RunView;
+  projects: ProjectView[];
+  analyses: AnalysisSummary[];
+  can: (action: Action) => boolean;
+  onChanged: () => void;
+}) {
+  const [open, setOpen] = useState<"title" | "project" | "analysis" | "verdict">();
+  const [verdict, setVerdict] = useState<Verdict["type"]>("accepted");
+  const [reason, setReason] = useState("");
+  const [supersededBy, setSupersededBy] = useState("");
+  // The other runs of its analysis, which may supersede it.
+  const inAnalysis = useFetch(`analysis:${v.analysis ?? ""}`, (signal) =>
+    v.analysis ? getAnalysis(v.analysis, signal).then((a) => a.runs.filter((r) => r.run_id !== v.run_id)) : Promise.resolve([]),
+  );
+  const [title, setTitle] = useState(v.title ?? "");
+  const [project, setProject] = useState(v.project ?? "");
+  const [analysis, setAnalysis] = useState(v.analysis ? String(v.analysis) : "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error>();
+  const run = v.number ?? v.run_id;
+  const toggle = (which: "title" | "project" | "analysis" | "verdict") => {
+    setError(undefined);
+    if (which === "project") setProject(v.project ?? "");
+    if (which === "analysis") setAnalysis(v.analysis ? String(v.analysis) : "");
+    setOpen(open === which ? undefined : which);
+  };
+  const act = async (e: FormEvent, what: () => Promise<unknown>) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    try {
+      await what();
+      setOpen(undefined);
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="grid gap-3">
+      <div className="flex flex-wrap gap-2">
+        {can("title-run") && (
+          <Button variant="quiet" onClick={() => toggle("title")} aria-expanded={open === "title"}>
+            Change the title
+          </Button>
+        )}
+        {/* A run in an analysis is in the analysis's project. */}
+        {!v.analysis && can("file-run") && (
+          <Button variant="quiet" onClick={() => toggle("project")} aria-expanded={open === "project"}>
+            Change the project
+          </Button>
+        )}
+        {can("file-run-in-analysis") && (
+          <Button variant="quiet" onClick={() => toggle("analysis")} aria-expanded={open === "analysis"}>
+            Change the analysis
+          </Button>
+        )}
+        {/* A run is signed off only within its analysis. */}
+        {v.analysis && can("sign-off") && (
+          <Button variant="quiet" onClick={() => toggle("verdict")} aria-expanded={open === "verdict"}>
+            Sign off
+          </Button>
+        )}
+      </div>
+      {open === "verdict" && (
+        <form
+          onSubmit={(e) => {
+            const chosen: Verdict =
+              verdict === "rejected"
+                ? { type: "rejected", reason }
+                : verdict === "superseded"
+                  ? { type: "superseded", by_run: supersededBy }
+                  : { type: verdict };
+            void act(e, () => signOff(run, chosen));
+          }}
+          className="flex flex-wrap items-end gap-3"
+        >
+          <Field id="run-verdict-input" label="Verdict" hint="Within its analysis. Only a run that succeeded can be accepted.">
+            <select id="run-verdict-input" className={inputClass} value={verdict} onChange={(e) => setVerdict(e.target.value as Verdict["type"])}>
+              <option value="accepted">Accepted: these are the results to use</option>
+              <option value="rejected">Rejected, with a reason</option>
+              <option value="superseded">Superseded by another run</option>
+              <option value="cleared">No verdict</option>
+            </select>
+          </Field>
+          {verdict === "rejected" && (
+            <Field id="run-reason-input" label="Reason" hint="Such as wrong annotation.">
+              <input id="run-reason-input" className={inputClass} value={reason} required maxLength={500} onChange={(e) => setReason(e.target.value)} />
+            </Field>
+          )}
+          {verdict === "superseded" && (
+            <Field id="run-superseded-input" label="Superseded by" hint="Another run in the same analysis.">
+              <select id="run-superseded-input" className={inputClass} value={supersededBy} required onChange={(e) => setSupersededBy(e.target.value)}>
+                <option value="">Choose a run</option>
+                {(inAnalysis.data ?? []).map((r) => (
+                  <option key={r.run_id} value={r.run_id}>
+                    {r.number ?? r.run_id.slice(0, 12)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          <Button variant="primary" type="submit" disabled={busy}>
+            Save the verdict
+          </Button>
+        </form>
+      )}
+      {open === "title" && (
+        <form onSubmit={(e) => void act(e, () => setRunTitle(run, title))} className="flex flex-wrap items-end gap-3">
+          <Field id="run-title-input" label="Title" hint="What the run is for. Leave empty to clear it.">
+            <input id="run-title-input" className={inputClass} value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} />
+          </Field>
+          <Button variant="primary" type="submit" disabled={busy}>
+            Save the title
+          </Button>
+        </form>
+      )}
+      {open === "project" && (
+        <form onSubmit={(e) => void act(e, () => fileRun(run, project))} className="flex flex-wrap items-end gap-3">
+          <Field id="run-project-input" label="Project" hint="The run keeps its number.">
+            <select id="run-project-input" className={inputClass} value={project} onChange={(e) => setProject(e.target.value)}>
+              <option value="">No project</option>
+              {projects.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {p.name} ({p.key})
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Button variant="primary" type="submit" disabled={busy}>
+            Save the project
+          </Button>
+        </form>
+      )}
+      {open === "analysis" && (
+        <form onSubmit={(e) => void act(e, () => setRunAnalysis(run, analysis))} className="flex flex-wrap items-end gap-3">
+          <Field id="run-analysis-input" label="Analysis" hint="The run takes the analysis's project, and keeps its number.">
+            <select id="run-analysis-input" className={inputClass} value={analysis} onChange={(e) => setAnalysis(e.target.value)}>
+              <option value="">No analysis</option>
+              {analyses.map((a) => (
+                <option key={a.number} value={String(a.number)}>
+                  {a.number}: {a.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Button variant="primary" type="submit" disabled={busy}>
+            Save the analysis
+          </Button>
+        </form>
+      )}
+      {error && <Problem error={error} />}
+    </div>
+  );
+}
+
+export function Run() {
+  const { run = "" } = useParams();
+  const navigate = useNavigate();
+  const view = useFetch(`run:${run}`, (signal) => getRun(run, signal));
+  const projects = useFetch("projects", (signal) => listProjects(signal));
+  const analyses = useFetch("analyses", (signal) => listAnalyses(signal));
+  const permissions = useFetch("permissions", (signal) => getPermissions(signal));
+  const can = (action: Action) => allowed(permissions.data, action);
+  const accounts = useFetch("accounts", (signal) => listAccounts(signal));
+  // A link with the run ID, or in capitals, opens the page at the run's
+  // number in lowercase.
+  const number = view.data?.number;
+  useEffect(() => {
+    if (number && run !== number.toLowerCase()) navigate(runAddress({ run_id: run, number }), { replace: true });
+  }, [number, run, navigate]);
+  const [readings, setReadings] = useState<Record<string, Reading>>({});
+  const [clock, setNow] = useState(Date.now());
+  // A lost run's steps stopped when it was last seen.
+  const now = view.data?.state === "lost" ? (view.data.lost?.last_seen_ms ?? clock) : clock;
+  // undefined: not chosen yet, so open the step that needs attention.
+  const [opened, setOpened] = useState<string | null>();
+  const reload = useRef(view.reload);
+  reload.current = view.reload;
+
+  // A run that has not started yet has no stream.
+  const found = view.data !== undefined;
+  const [followed, setFollowed] = useState(true);
+  useEffect(() => {
+    if (!found) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Fetch the run again shortly after its history changes, once per burst.
+    const changed = () => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        reload.current();
+      }, 300);
+    };
+    const close = followRun(run, {
+      entry: changed,
+      waiting: changed,
+      connected: setFollowed,
+      reading: (r) => setReadings((m) => ({ ...m, [r.step]: r.reading })),
+    });
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => {
+      close();
+      clearInterval(tick);
+      if (timer) clearTimeout(timer);
+    };
+  }, [run, found]);
+
+  // Whether a worker machine can start is not in the history. While its
+  // stream is away, the page asks instead.
+  useInterval(view.poll, followed ? 30_000 : 2_000, view.data?.state === "running");
+
+  const shape = useMemo(() => shapeOf(view.data), [view.data]);
+
+  if (view.error) {
+    // A launch may still wait for its images: it has no run yet.
+    if (view.error instanceof ApiError && view.error.status === 404) {
+      return <WaitingLaunch run={run} notFound={view.error} onStarted={view.reload} />;
+    }
+    return <Problem error={view.error} />;
+  }
+  if (!view.data)
+    return (
+      <>
+        <NotUpdating late={view.late} />
+        <Loading />
+      </>
+    );
+  const v = view.data;
+  const { groups, order, ordered, failed, skipped } = shape;
+
+  // Open to begin with: the first step that failed, else one that runs.
+  const first = failed[0] ?? ordered.find((s) => s.state === "running");
+  const open = opened === undefined ? first?.group : opened;
+  const failedGroups = [...new Set(failed.map((s) => s.group))];
+
+  const rows: StepRow[] = order.map((group) => {
+    const list = groups.get(group) ?? [];
+    const many = list.some((s) => s.key != null);
+    const single = list[0];
+    const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
+    return {
+      name: group,
+      note: many ? "once per row" : "once",
+      tone: toneOfAll(list),
+      total: list.length,
+      done: n("ok"),
+      running: n("run"),
+      failed: n("bad"),
+      count: countWords(list, failedGroups.length ? `${failedGroups.join(", ")} failed` : undefined),
+      time: many ? groupTime(list, now, readings) : single ? stepTime(single, now, readings[single.name]) || "–" : "–",
+      open: open === group,
+      canOpen: !list.every((s) => s.state === "skipped"),
+      onToggle: () => setOpened(open === group ? null : group),
+      children: many ? (
+        <StepTasks run={run} group={group} list={list} now={now} readings={readings} />
+      ) : single ? (
+        <StepDetail run={run} s={single} reading={readings[single.name]} now={now} named={false} />
+      ) : null,
+    };
+  });
+  const tally = (t: Tone) => ordered.filter((s) => toneOf(s.state) === t).length;
+  const queued = ordered.filter((s) => s.state === "queued").length;
+  const others = tally("wait") + tally("warn") - queued;
+
+  return (
+    <div className="grid gap-4">
+      <Header
+        v={v}
+        now={now}
+        steps={order.length}
+        project={projects.data?.find((p) => p.key === v.project)?.name}
+        analysis={analyses.data?.find((a) => a.number === v.analysis)?.name}
+        accounts={accounts.data ?? []}
+      />
+      <NotUpdating late={view.late} />
+      {v.state === "running" && !v.stop && can("stop-run") && (
+        <StopRun run={run} name={v.number ?? "this run"} started onStopped={view.reload} />
+      )}
+      {isStopping(v) && now - (v.stop?.ts_ms ?? now) > STOPS_WITHIN && (
+        <Banner tone="warn" title="This run has not stopped yet">
+          <p data-field="still-stopping" className="border-t border-warn-line px-4 py-2">
+            It was asked to stop {duration(now - (v.stop?.ts_ms ?? now))} ago. A run that started on an older version of elrio may not hear that, and then goes on to its end.
+          </p>
+        </Banner>
+      )}
+      {(can("title-run") || can("file-run") || can("file-run-in-analysis")) && projects.data && analyses.data && (
+        <RunChanges
+          key={v.run_id}
+          v={v}
+          projects={projects.data}
+          analyses={analyses.data}
+          can={can}
+          onChanged={() => {
+            view.reload();
+            projects.reload();
+            analyses.reload();
+          }}
+        />
+      )}
+
+      {failed.length > 0 && (
+        <div data-field="failures">
+          <Banner tone="bad" title={failureTitle(failed, skipped)}>
+            <ul className="max-h-box overflow-y-auto">
+              {failed.map((s) => (
+                <li
+                  key={s.name}
+                  data-failed={s.name}
+                  className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-bad-line px-4 py-2 hover:bg-subtle"
+                >
+                  <Link to={taskPath(run, s)} className="font-mono text-link">
+                    {s.key ?? s.name}
+                  </Link>
+                  <span className="text-ink-2">{s.failure ? failure(s.failure) : "failed"}</span>
+                </li>
+              ))}
+            </ul>
+            {v.reason && (
+              <p data-field="run-reason" className="border-t border-bad-line px-4 py-1.5 text-xs text-muted">
+                {runFailure(v.reason)}
+              </p>
+            )}
+          </Banner>
+        </div>
+      )}
+      {failed.length === 0 && v.reason && <Banner tone="bad" title={<span data-field="run-reason">{runFailure(v.reason)}</span>} />}
+      {v.state === "lost" && (
+        <Banner tone="bad" title="The run was lost">
+          <p data-field="lost" className="border-t border-bad-line px-4 py-2">
+            Its orchestrator stopped before it finished
+            {v.host && ` (on ${v.host}`}
+            {v.lost && `, last seen ${when(v.lost.last_seen_ms)}`}
+            {v.host && ")"}. Carry on with <Mono>elrio run --resume {v.run_id}</Mono>.
+          </p>
+        </Banner>
+      )}
+      {v.no_workers && (
+        <Banner tone="warn" title="Worker machines are not starting">
+          <p data-field="no-workers" className="border-t border-warn-line px-4 py-2">
+            {v.no_workers}
+          </p>
+        </Banner>
+      )}
+      {Object.entries(v.inputs.failed).map(([source, c]) => (
+        <Banner key={source} tone="bad" title={`Input ${source} could not be copied: ${sourceFailure(c)}`} />
+      ))}
+      {Object.entries(v.inputs.retrying).map(([source, r]) => (
+        <Banner key={source} tone="warn" title={`Retrying input ${source}: try ${r.attempt} failed: ${sourceFailure(r.cause)}`} />
+      ))}
+      {v.inputs.total > 0 && v.inputs.copied < v.inputs.total && v.state === "running" && (
+        <Card label="Inputs">
+          <ProgressBar
+            total={v.inputs.total}
+            done={v.inputs.copied}
+            label={`Copying inputs: ${v.inputs.copied} of ${v.inputs.total}, ${bytes(v.inputs.copied_bytes)}`}
+          />
+          {(v.inputs.waiting_for_worker ?? 0) > 0 && !v.no_workers && (
+            <p data-field="inputs-waiting" className="mt-2 text-ink-2">
+              {v.inputs.waiting_for_worker === 1 ? "1 copy is" : `${v.inputs.waiting_for_worker} copies are`} waiting for a worker. On AWS, a worker machine can take a
+              few minutes to start.
+            </p>
+          )}
+        </Card>
+      )}
+
+      <Card
+        title="Steps"
+        flush
+        actions={
+          <p className="flex flex-wrap gap-x-4 text-ink-2">
+            <span className="font-semibold text-ok-ink">{tally("ok")} done</span>
+            {tally("run") > 0 && <span className="font-semibold text-run-ink">{tally("run")} running</span>}
+            {tally("bad") > 0 && <span className="font-semibold text-bad-ink">{tally("bad")} failed</span>}
+            {queued > 0 && <span>{queued} waiting for a machine</span>}
+            {others > 0 && <span>{others} waiting or not run</span>}
+          </p>
+        }
+      >
+        <StepRows label="Steps" rows={rows} />
+      </Card>
+    </div>
+  );
+}

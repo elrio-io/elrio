@@ -1,0 +1,87 @@
+// Image builds, a process of their own (ARCHITECTURE.md §6.7): the Builds page
+// lists them, and a build's page shows its record and its whole log.
+import { expect, test } from "@playwright/test";
+import { fixture, noBrowserErrors } from "./fixture";
+
+test("the_builds_page_lists_builds_with_how_each_went", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  const f = fixture();
+  await page.goto("/");
+  await page.getByRole("link", { name: "Builds" }).click();
+  await expect(page).toHaveURL(/\/builds$/);
+  const ok = page.locator(`[data-build="${f.builds.ok}"]`);
+  await expect(ok.locator('[data-field="build-state"]')).toHaveText("Built");
+  await expect(ok).toContainText("toy");
+  await expect(ok).toContainText("repeat");
+  await expect(ok).toContainText("worker-1");
+  const failed = page.locator(`[data-build="${f.builds.failed}"]`);
+  await expect(failed.locator('[data-field="build-state"]')).toHaveText("Failed");
+  await expect(failed).toContainText("run `pixi lock`");
+  expect(errors).toEqual([]);
+});
+
+test("the_builds_page_shows_a_builds_log", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  const f = fixture();
+  await page.goto("/builds");
+  await page.locator(`[data-build="${f.builds.failed}"]`).getByRole("link").first().click();
+  await expect(page).toHaveURL(new RegExp(`/builds/${f.builds.failed}$`));
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("repeat");
+  await expect(page.locator('[data-field="build-state"]')).toHaveText("Failed");
+  await expect(page.locator('[data-field="build-message"]')).toContainText("run `pixi lock`");
+  await expect(page.locator('[data-field="build-host"]')).toHaveText("worker-1");
+  await expect(page.locator('[data-field="build-log"]')).toContainText("lock file not up-to-date");
+  expect(errors).toEqual([]);
+});
+
+test("a_build_that_does_not_exist_says_so", async ({ page }) => {
+  await page.goto("/builds/01KCZ3M9Q8T0V7Y4W2N6R5P1HX");
+  await expect(page.getByText("no build 01KCZ3M9Q8T0V7Y4W2N6R5P1HX")).toBeVisible();
+});
+
+test("a_launch_whose_build_failed_says_why_on_its_runs_page", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  const f = fixture();
+  await page.goto(`/runs/${f.launch_whose_build_failed}`);
+  await expect(page.locator('[data-field="launch-state"]')).toHaveText("Did not start");
+  await expect(page.locator('[data-field="launch-message"]')).toContainText("run `pixi lock`");
+  await page.locator('[data-image="elrio-pixi:lock-failed"]').getByRole("link").click();
+  await expect(page).toHaveURL(new RegExp(`/builds/${f.builds.failed}$`));
+  expect(errors.filter((e) => !e.includes("404"))).toEqual([]);
+});
+
+test("a_run_held_by_an_upgrade_says_so_on_its_page", async ({ page }) => {
+  // Only an upgrade on AWS holds a run; here the answer is the server's.
+  const run = fixture().launch_whose_build_failed;
+  await page.route(`**/api/v1/launches/${run}`, (route) =>
+    route.fulfill({ json: { run_id: run, pipeline: "rnaseq", state: "waiting", waiting_for: [], asked_ms: 1 } }),
+  );
+  await page.goto(`/runs/${run}`);
+  await expect(page.locator('[data-field="launch-state"]')).toHaveText("Waiting for an upgrade");
+  await expect(page.locator('[data-field="launch-upgrade"]')).toContainText("starts by itself once that is done");
+  await expect(page.getByText("Images it needs")).toHaveCount(0);
+});
+
+test("a_versions_page_builds_its_images_when_asked", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  // The build itself is the engine's to test: here the answer is the
+  // server's, as it would be once the builds started.
+  let asked = "";
+  await page.route("**/api/v1/pipelines/count/1.0/builds", async (route) => {
+    asked = route.request().method();
+    await route.fulfill({ json: { building: [{ steps: ["count"], tag: "elrio-pixi:x" }], built: [] } });
+  });
+  await page.goto("/pipelines/count/1.0");
+  await page.getByRole("button", { name: "Build images" }).click();
+  await expect(page.locator('[data-field="build-images-result"]')).toContainText("Building the images of count");
+  expect(asked).toBe("POST");
+  await page.locator('[data-field="build-images-result"]').getByRole("link").click();
+  await expect(page).toHaveURL(/\/builds$/);
+  expect(errors).toEqual([]);
+});
+
+test("a_version_without_pixi_steps_has_no_build_button", async ({ page }) => {
+  await page.goto("/pipelines/fanout/1.0");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("fanout 1.0");
+  await expect(page.getByRole("button", { name: "Build images" })).toHaveCount(0);
+});

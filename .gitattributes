@@ -1,0 +1,3 @@
+# Fixture bytes feed golden hashes; never convert line endings.
+tests/fixtures/** -text
+examples/*/data/** -text

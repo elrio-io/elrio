@@ -1,0 +1,3301 @@
+//! `elrio cloud up`, `upgrade` and `down`: elrio's own install on AWS
+//! (ARCHITECTURE.md §14.7).
+//!
+//! Two locks, and both must open. In AWS, every call goes through the
+//! `elrio-install` role, which someone with admin rights made once from
+//! `deploy/aws/install-role.json`: it can set up and change an install, and
+//! never delete its data. In elrio, `upgrade` and `down` need an admin of
+//! the install, by their `elrio login`.
+//!
+//! The setup is a release's CloudFormation template, with the install's
+//! settings as its parameters. A change to it is previewed as a change set
+//! first, and refused if it would replace or remove anything that holds the
+//! data. The program is copied into the bucket's `releases/<version>/`,
+//! after checking its checksum; machines load it from there.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, IsTerminal, Write};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use aws_sdk_cloudformation::types::{Capability, Parameter, Tag};
+use sha2::{Digest as _, Sha256};
+
+/// Where releases come from, unless `ELRIO_RELEASES_API` names another.
+const RELEASES_API: &str = "https://api.github.com/repos/elrio-io/elrio";
+/// The release's files: the Linux program, the worker pool's old name and the
+/// setup's template.
+const PROGRAM: &str = "elrio-x86_64-linux-musl";
+const POOL: &str = "elrio-pool";
+const TEMPLATE: &str = "elrio.template.json";
+const SUMS: &str = "SHA256SUMS";
+
+/// The start of the logical ID of every resource that holds the install's
+/// data, or the network the database sits in. A change that would replace
+/// or remove one is refused. deploy/aws/lib/elrio-stack.ts keeps the same
+/// list, and its tests check the two agree.
+const KEPT: &[&str] = &["Store", "Db", "ElrioDbSecret", "Users", "FirstAdmin", "Vpc"];
+
+/// Settings `up` needs for a new install, and has no default for.
+const REQUIRED: &[(&str, &str)] = &[
+    ("AlertEmail", "--alert-email"),
+    ("AdminEmail", "--admin-email"),
+    ("AdminName", "--admin-name"),
+];
+
+/// Which install, and how to reach it in AWS.
+#[derive(Debug, Clone, clap::Args)]
+pub struct Where {
+    /// The install's name in AWS (its CloudFormation stack), starting with
+    /// elrio.
+    #[arg(long, default_value = "Elrio")]
+    pub stack: String,
+    /// Its AWS region, if not your AWS profile's.
+    #[arg(long)]
+    pub region: Option<String>,
+    /// The role in your AWS account that elrio works through, made once
+    /// from deploy/aws/install-role.json.
+    #[arg(long, default_value = "elrio-install")]
+    pub role: String,
+}
+
+/// The install's settings. `up` asks for them; `upgrade` keeps each one it
+/// is not given.
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct Settings {
+    /// Who gets budget alerts.
+    #[arg(long)]
+    pub alert_email: Option<String>,
+    /// The first admin's email address: they get an invite from AWS.
+    #[arg(long)]
+    pub admin_email: Option<String>,
+    /// The first admin's name.
+    #[arg(long)]
+    pub admin_name: Option<String>,
+    /// Whether people sign in: true or false.
+    #[arg(long)]
+    pub logins: Option<bool>,
+    /// A public address, such as elrio.example.com, in a Route 53 hosted
+    /// zone of the account; '' removes it.
+    #[arg(long)]
+    pub address: Option<String>,
+    /// The internet addresses that may reach it, such as
+    /// 203.0.113.7,198.51.100.0/24.
+    #[arg(long)]
+    pub allow_from: Option<String>,
+    /// The most worker machines at once.
+    #[arg(long)]
+    pub max_workers: Option<u32>,
+    /// The monthly budget in US dollars: alerts at 50, 80 and 100%.
+    #[arg(long)]
+    pub budget_usd: Option<u32>,
+    /// Public buckets machines may read inputs from, such as ngi-igenomes.
+    #[arg(long)]
+    pub public_data: Option<String>,
+}
+
+impl Settings {
+    /// The parameters these settings set, by name.
+    fn given(&self) -> BTreeMap<&'static str, String> {
+        let mut out = BTreeMap::new();
+        let mut put = |k, v: &Option<String>| {
+            if let Some(v) = v {
+                out.insert(k, v.trim().to_owned());
+            }
+        };
+        put("AlertEmail", &self.alert_email);
+        put("AdminEmail", &self.admin_email);
+        put("AdminName", &self.admin_name);
+        put("PublicAddress", &self.address.as_deref().map(bare_address));
+        put("AllowFrom", &self.allow_from.as_deref().map(cidrs));
+        put("PublicDataBuckets", &self.public_data);
+        put("RequireLogins", &self.logins.map(|b| b.to_string()));
+        put("MaxWorkers", &self.max_workers.map(|n| n.to_string()));
+        put("BudgetUsd", &self.budget_usd.map(|n| n.to_string()));
+        out
+    }
+}
+
+/// `elrio.example.com` from `https://elrio.example.com/`.
+fn bare_address(a: &str) -> String {
+    a.trim()
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+/// Each address as a CIDR block: `203.0.113.7` is `203.0.113.7/32`.
+fn cidrs(list: &str) -> String {
+    list.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            if s.contains('/') {
+                s.to_owned()
+            } else {
+                format!("{s}/32")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// A parameter for a change to the setup: a new value, or the one it has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Value {
+    Set(String),
+    Keep,
+}
+
+/// The parameters for the template's next version: every setting the
+/// install has is kept unless it is given, and Running is always said.
+fn parameters(
+    template: &[String],
+    current: Option<&BTreeMap<String, String>>,
+    settings: &Settings,
+    zone_id: Option<&str>,
+    zones: Option<&str>,
+    running: bool,
+) -> Result<BTreeMap<String, Value>> {
+    let given = settings.given();
+    let mut out = BTreeMap::new();
+    let mut missing = Vec::new();
+    for p in template {
+        let value = if p == "Running" {
+            Some(Value::Set(running.to_string()))
+        } else if let Some(v) = given.get(p.as_str()) {
+            Some(Value::Set(v.clone()))
+        } else if p == "ZoneId" && settings.address.is_some() {
+            Some(Value::Set(zone_id.unwrap_or_default().to_owned()))
+        } else if current.is_some_and(|c| c.contains_key(p)) {
+            Some(Value::Keep)
+        } else if let (true, Some(z)) = (p == "Zones", zones) {
+            Some(Value::Set(z.to_owned()))
+        } else if let Some((_, flag)) = REQUIRED.iter().find(|(name, _)| name == p) {
+            missing.push(*flag);
+            None
+        } else {
+            // Its default, in the template.
+            None
+        };
+        if let Some(v) = value {
+            out.insert(p.clone(), v);
+        }
+    }
+    if !missing.is_empty() {
+        bail!(
+            "the install has no {} yet: give {} once",
+            if missing.len() == 1 {
+                "setting for it"
+            } else {
+                "settings for these"
+            },
+            missing.join(", ")
+        );
+    }
+    let address = given.get("PublicAddress").cloned().or_else(|| {
+        current
+            .and_then(|c| c.get("PublicAddress"))
+            .filter(|_| out.get("PublicAddress") == Some(&Value::Keep))
+            .cloned()
+    });
+    if address.as_deref().is_some_and(|a| !a.is_empty()) {
+        let allow = given
+            .get("AllowFrom")
+            .or_else(|| current.and_then(|c| c.get("AllowFrom")));
+        if allow.is_none_or(|a| a.is_empty()) {
+            bail!(
+                "a public address needs the internet addresses that may reach it: give --allow-from, such as 203.0.113.7"
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// One resource's change in a change set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Change {
+    id: String,
+    kind: String,
+    /// Add, Modify or Remove.
+    action: String,
+    /// True, False or Conditional, for a Modify.
+    replacement: String,
+    /// The properties changed in the template itself, such as RoleName.
+    what: Vec<String>,
+    /// Whether it changes only because something it refers to changes.
+    follows: bool,
+}
+
+impl Change {
+    fn replaces(&self) -> bool {
+        self.action == "Remove" || matches!(self.replacement.as_str(), "True" | "Conditional")
+    }
+}
+
+/// Why a change to the setup must not go ahead: it would replace or remove
+/// something that holds the install's data.
+fn refusals(changes: &[Change]) -> Vec<String> {
+    changes
+        .iter()
+        .filter(|c| KEPT.iter().any(|k| c.id.starts_with(k)) && c.replaces())
+        .map(|c| {
+            format!(
+                "{} ({}) would be {}",
+                c.id,
+                c.kind,
+                if c.action == "Remove" {
+                    "removed"
+                } else {
+                    "replaced"
+                }
+            )
+        })
+        .collect()
+}
+
+/// The server machine's kind, the only one of its kind in the setup.
+const SERVER: &str = "AWS::EC2::Instance";
+
+/// Whether the change gives the install a new server machine.
+fn replaces_server(changes: &[Change]) -> bool {
+    changes
+        .iter()
+        .any(|c| c.kind == SERVER && (c.action == "Add" || c.replaces()))
+}
+
+/// Whether the change gives the server machine that stays other settings,
+/// which it then has to read (deploy/aws/scripts/elrio-settings.sh).
+fn changes_settings(changes: &[Change]) -> bool {
+    !replaces_server(changes) && changes.iter().any(|c| c.kind == SERVER)
+}
+
+/// Whether the upgrade holds new runs and waits for those in progress: it
+/// never stops one. When the server machine stays, they carry on through the
+/// upgrade. On a machine that cannot be reached there is nothing to wait for.
+fn waits_for_runs(replaces_server: bool, machine: &Machine) -> bool {
+    replaces_server && *machine != Machine::Unseen
+}
+
+/// What `up` finds in AWS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpPlan {
+    /// Nothing yet: set it up.
+    Create,
+    /// Taken down with `elrio cloud down`: bring the machines back to its
+    /// kept data.
+    BringBack,
+    /// Already running.
+    AlreadyUp,
+    /// A setup that failed half-way, which a person removes by hand.
+    Broken(String),
+}
+
+fn up_plan(found: Option<&Stack>) -> UpPlan {
+    match found {
+        None => UpPlan::Create,
+        Some(s) if s.status.ends_with("_FAILED") || s.status == "ROLLBACK_COMPLETE" => {
+            UpPlan::Broken(s.status.clone())
+        }
+        Some(s) if s.running() => UpPlan::AlreadyUp,
+        Some(_) => UpPlan::BringBack,
+    }
+}
+
+/// What an install costs, from AWS's prices in eu-west-1 in December 2026;
+/// other regions differ a little.
+const COSTS: &str = "\
+  What it costs (eu-west-1 prices; other regions differ a little):
+    the database             about $12 a month, kept even after elrio cloud down
+    the server machine       about $35 a month, with its 200 GB disk
+    the public address       about $20 a month, for its load balancer
+    each worker              about $0.20 an hour while it runs, nothing when idle
+    files in the bucket      $0.023 per GB a month
+";
+
+/// What `up` will do, before it does anything.
+fn up_preview(
+    plan: &UpPlan,
+    stack: &str,
+    region: &str,
+    version: &str,
+    params: &BTreeMap<String, Value>,
+) -> String {
+    let set = |k: &str| match params.get(k) {
+        Some(Value::Set(v)) => Some(v.as_str()),
+        _ => None,
+    };
+    let address = set("PublicAddress").filter(|a| !a.is_empty());
+    let mut s = match plan {
+        UpPlan::BringBack => format!(
+            "Bring back the install {stack} in {region}, on elrio {version}:\n\
+             \x20 Its bucket, database and accounts are there, as they were left;\n\
+             \x20 the server machine{} start again.\n",
+            if address.is_some() || params.get("PublicAddress") == Some(&Value::Keep) {
+                " and its public address"
+            } else {
+                ""
+            }
+        ),
+        _ => {
+            let mut s = format!(
+                "Set up elrio {version} as the install {stack} in {region}:\n\
+                 \x20 a private network, a bucket for every input, result and log,\n\
+                 \x20 a database for every run's history (backed up daily),\n\
+                 \x20 sign-ins for people, a server machine, and workers that start\n\
+                 \x20 as work arrives (at most {}) and end themselves when idle.\n",
+                set("MaxWorkers").unwrap_or("4")
+            );
+            if let Some(a) = address {
+                s.push_str(&format!(
+                    "  A public address, https://{a}, reached only from {}.\n",
+                    set("AllowFrom").unwrap_or_default().replace(',', ", ")
+                ));
+            } else {
+                s.push_str(
+                    "  No public address: people reach it through a Session Manager tunnel.\n",
+                );
+            }
+            if let Some(e) = set("AdminEmail") {
+                s.push_str(&format!(
+                    "  The first admin, {e}, gets an email with a first password.\n"
+                ));
+            }
+            if let Some(e) = set("AlertEmail") {
+                s.push_str(&format!(
+                    "  Budget alerts at ${} a month go to {e}.\n",
+                    set("BudgetUsd").unwrap_or("50")
+                ));
+            }
+            s.push_str("  It takes about 20 minutes, most of it for the database.\n");
+            s
+        }
+    };
+    s.push_str(COSTS);
+    s
+}
+
+/// What `down` will do, before it does anything.
+fn down_preview(stack: &str, address: Option<&str>) -> String {
+    format!(
+        "Take down the install {stack}:\n\
+         \x20 Goes: the server machine, any workers{}.\n\
+         \x20 Stays: the bucket with every input, result and log, the database\n\
+         \x20 with every run's history, the people's accounts, and the network.\n\
+         \x20 Afterwards it costs about $12 a month, for the database, and $0.023 per\n\
+         \x20 GB a month for the bucket. elrio cloud up brings it back as it was.\n",
+        if address.is_some() {
+            ", the load balancer"
+        } else {
+            ""
+        }
+    )
+}
+
+/// Which install a preview is about.
+struct Install<'a> {
+    api: &'a str,
+    stack: &'a str,
+    region: &'a str,
+}
+
+/// What a resource of the setup is, in words, or None for one nobody needs
+/// to know about.
+fn thing(c: &Change) -> Option<String> {
+    let by_prefix = |pairs: &[(&str, &'static str)], other: &'static str| {
+        pairs
+            .iter()
+            .find(|(p, _)| c.id.starts_with(p))
+            .map_or(other, |(_, t)| t)
+    };
+    let kind = c.kind.as_str();
+    let t = match kind {
+        "AWS::CDK::Metadata" => return None,
+        "AWS::EC2::Instance" => "the server machine",
+        "AWS::IAM::Role" | "AWS::IAM::Policy" | "AWS::IAM::InstanceProfile" => "the machines' role",
+        "AWS::EC2::LaunchTemplate" => by_prefix(
+            &[("Worker", "the template workers start from")],
+            "the server machine's template",
+        ),
+        "AWS::EC2::SecurityGroup"
+        | "AWS::EC2::SecurityGroupIngress"
+        | "AWS::EC2::SecurityGroupEgress" => by_prefix(
+            &[
+                ("Address", "the public address's firewall"),
+                ("Serve", "the server machine's firewall"),
+                ("Db", "the database's firewall"),
+                ("Machine", "the machines' firewall"),
+            ],
+            "a firewall",
+        ),
+        "AWS::S3::Bucket" => "the bucket",
+        "AWS::S3::BucketPolicy" => "who may use the bucket",
+        "AWS::RDS::DBInstance" => "the database",
+        "AWS::RDS::DBSubnetGroup" => "the network",
+        "AWS::SecretsManager::Secret" | "AWS::SecretsManager::SecretTargetAttachment" => {
+            "the database's password"
+        }
+        "AWS::Cognito::UserPool" | "AWS::Cognito::UserPoolUser" => "people's accounts",
+        "AWS::Cognito::UserPoolClient" | "AWS::Cognito::UserPoolDomain" => "the sign-in page",
+        "AWS::ElasticLoadBalancingV2::LoadBalancer"
+        | "AWS::ElasticLoadBalancingV2::Listener"
+        | "AWS::ElasticLoadBalancingV2::TargetGroup" => "the public address's load balancer",
+        "AWS::Route53::RecordSet" => "the public address's name",
+        "AWS::CertificateManager::Certificate" => "the public address's certificate",
+        "AWS::Budgets::Budget" => "the budget alerts",
+        "AWS::SNS::Topic" | "AWS::SNS::Subscription" => "the alert emails",
+        "AWS::SSM::Parameter" => "the record of its version",
+        k if k.starts_with("AWS::EC2::") => "the network",
+        other => other,
+    };
+    Some(t.to_owned())
+}
+
+/// A property AWS says changes, in words.
+fn property(name: &str) -> String {
+    match name {
+        "UserData" => "its start-up script",
+        "RoleName" => "a new name",
+        "PermissionsBoundary" => "the limits set by elrio-boundary",
+        "PolicyDocument" => "its permissions",
+        "Roles" => "the role it uses",
+        "SecurityGroupIngress" => "the addresses it lets in",
+        "SecurityGroupEgress" => "where it may connect to",
+        "SecurityGroups" => "its firewall",
+        "Targets" => "the machine it sends people to",
+        "AliasTarget" => "where it points",
+        "LaunchTemplateData" => "what workers start with",
+        "Tags" => "its labels",
+        other => other,
+    }
+    .to_owned()
+}
+
+/// Each thing the change to the setup touches: how, and why.
+fn described(changes: &[Change]) -> Vec<(String, &'static str, Vec<String>)> {
+    let mut things: Vec<(String, Vec<&Change>)> = Vec::new();
+    for c in changes {
+        let Some(t) = thing(c) else { continue };
+        match things.iter_mut().find(|(n, _)| *n == t) {
+            Some((_, cs)) => cs.push(c),
+            None => things.push((t, vec![c])),
+        }
+    }
+    let mut out: Vec<_> = things
+        .into_iter()
+        .filter_map(|(t, cs)| {
+            let has = |a: &str| cs.iter().any(|c| c.action == a);
+            let how = if (has("Add") && has("Remove")) || cs.iter().any(|c| c.replacement == "True")
+            {
+                "replaced"
+            } else if cs.iter().all(|c| c.action == "Add") {
+                "added"
+            } else if cs.iter().all(|c| c.action == "Remove") {
+                "removed"
+            } else {
+                "changed"
+            };
+            let mut why: Vec<String> = Vec::new();
+            if t == "the server machine" && how == "replaced" {
+                why.push("a new machine with the new start-up script".to_owned());
+            }
+            for c in &cs {
+                if c.action == "Add" && c.kind == "AWS::EC2::SecurityGroupIngress" {
+                    why.push("one rule for each allowed address".to_owned());
+                }
+                why.extend(c.what.iter().map(|w| {
+                    if c.kind == SERVER && w == "Tags" {
+                        "its settings".to_owned()
+                    } else {
+                        property(w)
+                    }
+                }));
+            }
+            let mut seen = Vec::new();
+            why.retain(|w| {
+                let new = !seen.contains(w);
+                seen.push(w.clone());
+                new
+            });
+            if why.is_empty() {
+                if cs.iter().all(|c| c.action == "Modify" && !c.follows) {
+                    // Only AWS's own labels change: nothing to say.
+                    return None;
+                }
+                why.push("follows from the changes above".to_owned());
+            }
+            Some((t, how, why))
+        })
+        .collect();
+    let rank = |how: &str| {
+        ["replaced", "added", "removed", "changed"]
+            .iter()
+            .position(|h| *h == how)
+    };
+    // The server machine first: it decides whether the pages go away.
+    out.sort_by_key(|(t, how, _)| (rank(how), t != "the server machine"));
+    out
+}
+
+/// The lines said while AWS changes the setup: each part in words, once
+/// for each thing that happens to it.
+struct Progress {
+    stack: String,
+    said: Vec<(String, &'static str)>,
+}
+
+impl Progress {
+    fn new(stack: &str) -> Self {
+        Self {
+            stack: stack.to_owned(),
+            said: Vec::new(),
+        }
+    }
+
+    /// The line for one of AWS's events, if there is anything to say.
+    fn line(&mut self, id: &str, kind: &str, status: &str, reason: Option<&str>) -> Option<String> {
+        if id == self.stack {
+            return None;
+        }
+        let part = thing(&Change {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            action: String::new(),
+            replacement: String::new(),
+            what: Vec::new(),
+            follows: false,
+        })?;
+        let known = self.said.iter().any(|(t, _)| *t == part);
+        let doing = status.split('_').next().unwrap_or_default();
+        if status.ends_with("_FAILED") {
+            let what = match doing {
+                "CREATE" => "made",
+                "DELETE" => "removed",
+                _ => "changed",
+            };
+            return Some(format!(
+                "  {part}: could not be {what} ({id}){}",
+                reason.map(|r| format!(": {r}")).unwrap_or_default()
+            ));
+        }
+        if !status.ends_with("_COMPLETE") {
+            return None;
+        }
+        let verb = match (doing, known) {
+            ("CREATE", false) => "made",
+            ("CREATE", true) => "added to",
+            ("UPDATE", _) => "changed",
+            ("DELETE", true) => "the old one is removed",
+            ("DELETE", false) => "removed",
+            _ => return None,
+        };
+        if self.said.iter().any(|(t, v)| *t == part && *v == verb) {
+            return None;
+        }
+        self.said.push((part.clone(), verb));
+        Some(format!("  {part}: {verb}"))
+    }
+}
+
+/// What the upgrade will do, before it does anything.
+fn preview(
+    at: &Install,
+    from: Option<&str>,
+    to: &str,
+    running: &[String],
+    setup: Option<&[Change]>,
+) -> String {
+    let from = from.unwrap_or("the version its last deploy installed");
+    let version = if from == to {
+        format!("elrio {to} stays")
+    } else {
+        format!("elrio {from} → {to}")
+    };
+    let changes = setup.unwrap_or_default();
+    let new_server = replaces_server(changes);
+    let runs = match (running.len(), new_server) {
+        (0, _) => "No runs are in progress.".to_owned(),
+        (n, false) => format!(
+            "{n} {} in progress ({}): {} on {from}.",
+            if n == 1 { "run is" } else { "runs are" },
+            running.join(", "),
+            if n == 1 { "it finishes" } else { "they finish" }
+        ),
+        (n, true) => format!(
+            "{n} {} in progress ({}): the upgrade waits for {} to finish first.",
+            if n == 1 { "run is" } else { "runs are" },
+            running.join(", "),
+            if n == 1 { "it" } else { "them" }
+        ),
+    };
+    let mut s = format!(
+        "Upgrade {} (called {} in AWS, in {}):\n  {version}\n",
+        at.api, at.stack, at.region
+    );
+    let things = described(changes);
+    if things.is_empty() {
+        s.push_str("  The setup in AWS stays as it is.\n");
+    } else {
+        s.push_str("  What changes in AWS:\n");
+        for (t, how, why) in &things {
+            s.push_str(&format!("    {how:<9} {t}: {}\n", why.join(", ")));
+        }
+        let kept: Vec<&str> = [
+            "the bucket",
+            "the database",
+            "people's accounts",
+            "the network",
+        ]
+        .into_iter()
+        .filter(|k| !things.iter().any(|(t, _, _)| t == k))
+        .collect();
+        if let Some((last, rest)) = kept.split_last() {
+            let list = if rest.is_empty() {
+                (*last).to_owned()
+            } else {
+                format!("{} and {last}", rest.join(", "))
+            };
+            s.push_str(&format!("  Stays as it is: {list}.\n"));
+        }
+    }
+    if new_server {
+        s.push_str(
+            "  The server machine is replaced. The old one stays until the new one answers,\n\
+             \x20 so its pages are away for about a minute. Runs started until then wait, and\n\
+             \x20 start on the new one.\n",
+        );
+    } else {
+        s.push_str("  The server machine stays; its pages are away for about 10 seconds.\n");
+    }
+    s.push_str(&format!("  {runs}\n"));
+    s
+}
+
+// ---------------------------------------------------------------------------
+// The commands.
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct UpArgs {
+    #[command(flatten)]
+    pub at: Where,
+    #[command(flatten)]
+    pub settings: Settings,
+    /// The release, such as 0.1.234; the newest unless given.
+    #[arg(long)]
+    pub version: Option<String>,
+    /// Go ahead without asking.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct UpgradeArgs {
+    #[command(flatten)]
+    pub at: Where,
+    #[command(flatten)]
+    pub settings: Settings,
+    /// The release, such as 0.1.234; the newest unless given.
+    #[arg(long)]
+    pub version: Option<String>,
+    /// Where you reach it, if it has no public address.
+    #[arg(long)]
+    pub api: Option<String>,
+    /// Repair a server that does not answer. It cannot say who is an admin
+    /// then, so your rights in AWS are enough. One that answers is upgraded
+    /// as usual, by an admin only.
+    #[arg(long)]
+    pub repair: bool,
+    /// Go ahead without asking.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct DownArgs {
+    #[command(flatten)]
+    pub at: Where,
+    /// Where you reach it, if it has no public address.
+    #[arg(long)]
+    pub api: Option<String>,
+    /// Go ahead without asking.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+pub async fn up(a: &UpArgs) -> Result<ExitCode> {
+    check_name(&a.at.stack)?;
+    let aws = Aws::connect(&a.at).await?;
+    let found = aws.stack(&a.at.stack).await?;
+    let plan = up_plan(found.as_ref());
+    match &plan {
+        UpPlan::AlreadyUp => {
+            eprintln!(
+                "The install {} in {} is already up. To move it to a newer release, or change a setting: elrio cloud upgrade.",
+                a.at.stack, aws.region
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        UpPlan::Broken(status) => bail!(
+            "the install {} is a setup that did not finish ({status}). Someone with admin rights deletes it in the CloudFormation console (its data is kept), then elrio cloud up can start again",
+            a.at.stack
+        ),
+        UpPlan::Create | UpPlan::BringBack => {}
+    }
+    let releases = Releases::new();
+    let target = match &a.version {
+        Some(v) => v.trim_start_matches('v').to_owned(),
+        None => releases.latest().await?,
+    };
+    eprintln!("Downloading elrio {target}.");
+    let files = releases.download(&target).await?;
+    let template = files.template.as_deref().ok_or_else(|| {
+        anyhow!("release {target} has no setup template: choose a newer one with --version")
+    })?;
+    let names = template_parameters(template)?;
+    let zone = aws.zone_for(&a.settings).await?;
+    let current = found.as_ref().map(|s| &s.params);
+    // A new install is made without machines first, so that its bucket
+    // exists to load the program from; then the machines start.
+    let first = parameters(
+        &names,
+        current,
+        &a.settings,
+        zone.as_deref(),
+        None,
+        plan == UpPlan::BringBack,
+    )?;
+    eprint!(
+        "{}",
+        up_preview(&plan, &a.at.stack, &aws.region, &target, &first)
+    );
+    if !a.yes && !confirmed("setting up")? {
+        eprintln!("Nothing was changed.");
+        return Ok(ExitCode::from(1));
+    }
+    if plan == UpPlan::Create {
+        eprintln!("Setting up the network, the bucket, the database and the sign-ins.");
+        aws.create(&a.at.stack, template, &first).await?;
+    }
+    let stack = aws
+        .stack(&a.at.stack)
+        .await?
+        .ok_or_else(|| anyhow!("the install {} is not there", a.at.stack))?;
+    let setup = stack.setup(&a.at.stack)?;
+    aws.install_release(&setup, &target, &files).await?;
+    eprintln!("Starting the server machine.");
+    let running = parameters(
+        &names,
+        Some(&stack.params),
+        &a.settings,
+        zone.as_deref(),
+        None,
+        true,
+    )?;
+    if let Some(changes) = aws.change_set(&a.at.stack, template, &running).await? {
+        let refused = refusals(&changes.changes);
+        if !refused.is_empty() {
+            aws.drop_change_set(&changes.arn).await;
+            bail!(
+                "not bringing it back: the setup would change its data.\n  {}",
+                refused.join("\n  ")
+            );
+        }
+        aws.execute(&a.at.stack, &changes.arn).await?;
+    }
+    let stack = aws
+        .stack(&a.at.stack)
+        .await?
+        .ok_or_else(|| anyhow!("the install {} is not there", a.at.stack))?;
+    let setup = stack.setup(&a.at.stack)?;
+    match &setup.address {
+        Some(api) => {
+            eprintln!("Waiting for {api} to answer; a new server machine takes a few minutes.");
+            wait_for(api, &target, Duration::from_secs(20 * 60)).await?;
+            if plan == UpPlan::BringBack {
+                record_change(api, engine::launch::Change::Up, &target).await;
+            }
+            eprintln!("elrio {target} is up at {api}.");
+        }
+        None => eprintln!(
+            "elrio {target} is up. Reach it through the tunnel: deploy/aws/scripts/ui.sh, then http://localhost:8080."
+        ),
+    }
+    if plan == UpPlan::Create
+        && let Some(Value::Set(e)) = first.get("AdminEmail")
+    {
+        eprintln!(
+            "{e} gets an email from AWS with a first password, to sign in with `elrio login`."
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
+    // The admin check comes first, before anything in AWS is read, when the
+    // address is given; otherwise the setup names it.
+    let given_api = u.api.as_deref().map(|a| a.trim_end_matches('/').to_owned());
+    let mut silent = false;
+    if let Some(api) = &given_api {
+        silent = !admin_or_silent(api, u.repair).await?;
+    }
+    let aws = Aws::connect(&u.at).await?;
+    eprintln!("Reading the install {} in {}.", u.at.stack, aws.region);
+    let stack = aws.stack(&u.at.stack).await?.ok_or_else(|| {
+        anyhow!(
+            "there is no install named {} in {}: elrio cloud up sets one up",
+            u.at.stack,
+            aws.region
+        )
+    })?;
+    if !stack.running() {
+        bail!(
+            "the install {} is down: elrio cloud up --stack {} brings it back",
+            u.at.stack,
+            u.at.stack
+        );
+    }
+    let setup = stack.setup(&u.at.stack)?;
+    let api = match (given_api, &setup.address) {
+        (Some(api), Some(address)) if silent && api != *address => {
+            // Its own address decides whether it answers, not one given.
+            silent = !admin_or_silent(address, u.repair).await?;
+            address.clone()
+        }
+        (Some(api), _) => api,
+        (None, Some(address)) => {
+            silent = !admin_or_silent(address, u.repair).await?;
+            address.clone()
+        }
+        (None, None) => bail!(
+            "the install {} has no public address: give the one you reach it at with --api, such as http://localhost:8080 through scripts/ui.sh",
+            u.at.stack
+        ),
+    };
+    let ssm = aws_sdk_ssm::Client::new(&aws.conf);
+    let server = setup
+        .orchestrator
+        .clone()
+        .ok_or_else(|| anyhow!("the install has no server machine"))?;
+    // A server that does not answer is looked at on its own machine: whether
+    // it really does not, and which runs are going there.
+    let machine = if silent {
+        eprintln!("{api} does not answer: looking at its machine.");
+        match look(&ssm, &server).await {
+            Ok(l) if l.answers => bail!(
+                "the server answers on its own machine, so it needs no repair, and upgrading it needs an admin: reach it through the tunnel (deploy/aws/scripts/ui.sh), and give --api http://localhost:8080"
+            ),
+            Ok(l) => Machine::Seen(l.runs),
+            Err(e) => {
+                eprintln!("Its machine cannot be reached either: {e:#}");
+                Machine::Unseen
+            }
+        }
+    } else {
+        Machine::NotLooked
+    };
+    let current = current_version(&ssm, &setup.version_parameter).await?;
+    let releases = Releases::new();
+    let target = match &u.version {
+        Some(v) => v.trim_start_matches('v').to_owned(),
+        None => releases.latest().await?,
+    };
+    eprintln!("Downloading elrio {target}.");
+    let files = releases.download(&target).await?;
+    // The setup's next version, if the release carries one: previewed as a
+    // change set, which is only carried out after a yes.
+    let changes = match files.template.as_deref() {
+        Some(template) => {
+            let names = template_parameters(template)?;
+            let zone = aws.zone_for(&u.settings).await?;
+            // An install made before elrio cloud up names its zones: they
+            // are kept, the first time, from its setup as it is.
+            let zones = if names.iter().any(|n| n == "Zones") && !stack.params.contains_key("Zones")
+            {
+                zones_named(&aws.template(&u.at.stack).await?)
+            } else {
+                None
+            };
+            let params = parameters(
+                &names,
+                Some(&stack.params),
+                &u.settings,
+                zone.as_deref(),
+                zones.as_deref(),
+                true,
+            )?;
+            aws.change_set(&u.at.stack, template, &params).await?
+        }
+        None => None,
+    };
+    let setup_changes = changes.as_ref().map(|c| c.changes.as_slice());
+    if current.as_deref() == Some(target.as_str()) && changes.is_none() && !silent {
+        eprintln!("{api} already runs elrio {target}, and its setup is up to date.");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(c) = &changes {
+        let refused = refusals(&c.changes);
+        if !refused.is_empty() {
+            aws.drop_change_set(&c.arn).await;
+            bail!(
+                "not upgrading: the setup would change the install's data.\n  {}",
+                refused.join("\n  ")
+            );
+        }
+    }
+    let running = match &machine {
+        Machine::NotLooked => match runs_in_progress(&api).await {
+            Ok(runs) => runs,
+            // Not taken for "none": a new server machine would end them.
+            Err(e) => {
+                if let Some(c) = &changes {
+                    aws.drop_change_set(&c.arn).await;
+                }
+                return Err(e.context(format!(
+                    "nothing was changed: cannot read which runs are in progress from {api}"
+                )));
+            }
+        },
+        Machine::Seen(runs) => runs.clone(),
+        Machine::Unseen => Vec::new(),
+    };
+    eprint!(
+        "{}",
+        preview(
+            &Install {
+                api: &api,
+                stack: &u.at.stack,
+                region: &aws.region,
+            },
+            current.as_deref(),
+            &target,
+            &running,
+            setup_changes
+        )
+    );
+    let new_server = setup_changes.is_some_and(replaces_server);
+    if silent {
+        eprint!("{}", repair_words(&machine, new_server));
+    }
+    if !u.yes && !confirmed("upgrading")? {
+        if let Some(c) = &changes {
+            aws.drop_change_set(&c.arn).await;
+        }
+        eprintln!("Nothing was changed.");
+        return Ok(ExitCode::from(1));
+    }
+    // Before a new server machine: no run may be on the old one, and none
+    // may start there, until it is gone.
+    let mut hold = None;
+    let changed = async {
+        if waits_for_runs(new_server, &machine) {
+            hold = Some(Hold::start(&ssm, &server).await?);
+        }
+        if hold.is_some() {
+            if !running.is_empty() {
+                eprintln!("Runs started from now on wait for the new server machine.");
+            }
+            let list = async || match &machine {
+                Machine::NotLooked => runs_in_progress(&api).await,
+                _ => Ok(look(&ssm, &server).await?.runs),
+            };
+            until_no_runs(list, Duration::from_secs(60), Duration::from_secs(30)).await?;
+        }
+        aws.install_release(&setup, &target, &files).await?;
+        if let Some(c) = &changes {
+            if let Some(h) = &mut hold {
+                h.for_the_change().await?;
+            }
+            eprintln!("Changing the setup.");
+            aws.change_setup(&u.at.stack, &setup, &c.arn, current.as_deref())
+                .await?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    let unknown = changed.as_ref().is_err_and(still_changing);
+    if let Some(h) = hold {
+        // Once the change worked, the held machine is gone. While AWS may
+        // still be replacing it, a run started there would end with it.
+        h.end(changed.is_err() && !unknown).await;
+        if unknown {
+            eprintln!(
+                "Runs started from now on wait for the new server machine. If AWS puts the old one back, they start there within 2 hours."
+            );
+        }
+    }
+    if let (Err(_), Some(c), false) = (&changed, &changes, unknown) {
+        aws.drop_change_set(&c.arn).await;
+    }
+    changed?;
+    if new_server {
+        eprintln!("A new server machine is starting on {target}; waiting for it to answer.");
+        wait_for(&api, &target, Duration::from_secs(20 * 60)).await?;
+    } else if silent
+        || current.as_deref() != Some(target.as_str())
+        || setup_changes.is_some_and(changes_settings)
+    {
+        restart_server(&ssm, &setup, &target, &aws.region).await?;
+        eprintln!("Restarted the server on {target}; waiting for it to answer.");
+        wait_for(&api, &target, Duration::from_secs(120)).await?;
+    }
+    if current.as_deref() != Some(target.as_str()) {
+        let kept = record(&api, current.as_deref(), &target).await;
+        match kept {
+            // Whoever repaired it may be no admin, or not signed in.
+            Err(e) if silent => eprintln!("{e:#}"),
+            kept => kept?,
+        }
+    }
+    eprintln!(
+        "{api} runs elrio {target}. Runs in progress finish on the version they started with."
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+pub async fn down(d: &DownArgs) -> Result<ExitCode> {
+    let given_api = d.api.as_deref().map(|a| a.trim_end_matches('/').to_owned());
+    if let Some(api) = &given_api {
+        admin_check(api, "take it down").await?;
+    }
+    let aws = Aws::connect(&d.at).await?;
+    let stack = aws
+        .stack(&d.at.stack)
+        .await?
+        .ok_or_else(|| anyhow!("there is no install named {} in {}", d.at.stack, aws.region))?;
+    if !stack.running() {
+        eprintln!(
+            "The install {} is already down; its data is kept. elrio cloud up --stack {} brings it back.",
+            d.at.stack, d.at.stack
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !stack.params.contains_key("Running") {
+        bail!(
+            "the install {} was made before elrio cloud: run elrio cloud upgrade once first, giving its settings, such as --alert-email, --admin-email and --admin-name",
+            d.at.stack
+        );
+    }
+    let setup = stack.setup(&d.at.stack)?;
+    let api = match (given_api, &setup.address) {
+        (Some(api), _) => api,
+        (None, Some(address)) => {
+            admin_check(address, "take it down").await?;
+            address.clone()
+        }
+        (None, None) => bail!(
+            "the install {} has no public address: give the one you reach it at with --api, such as http://localhost:8080 through scripts/ui.sh",
+            d.at.stack
+        ),
+    };
+    let running = runs_in_progress(&api).await?;
+    if !running.is_empty() {
+        bail!(
+            "not taking it down: {} in progress ({}). Try again once {} finished, or cancel {}",
+            if running.len() == 1 {
+                "a run is"
+            } else {
+                "runs are"
+            },
+            running.join(", "),
+            if running.len() == 1 {
+                "it has"
+            } else {
+                "they have"
+            },
+            if running.len() == 1 { "it" } else { "them" }
+        );
+    }
+    eprint!("{}", down_preview(&d.at.stack, setup.address.as_deref()));
+    if !d.yes && !confirmed("taking it down")? {
+        eprintln!("Nothing was changed.");
+        return Ok(ExitCode::from(1));
+    }
+    let ssm = aws_sdk_ssm::Client::new(&aws.conf);
+    let version = current_version(&ssm, &setup.version_parameter)
+        .await?
+        .unwrap_or_default();
+    record_change(&api, engine::launch::Change::Down, &version).await;
+    if let Some(server) = &setup.orchestrator
+        && let Err(e) = run_on(
+            &ssm,
+            server,
+            vec!["/usr/local/bin/elrio-pool set 0".to_owned()],
+            "elrio cloud down: end the workers",
+        )
+        .await
+    {
+        eprintln!("Could not end the workers ({e:#}); they end themselves after 15 idle minutes.");
+    }
+    let params: BTreeMap<String, Value> = stack
+        .params
+        .keys()
+        .map(|k| {
+            let v = if k == "Running" {
+                Value::Set("false".to_owned())
+            } else {
+                Value::Keep
+            };
+            (k.clone(), v)
+        })
+        .chain(
+            (!stack.params.contains_key("Running"))
+                .then(|| ("Running".to_owned(), Value::Set("false".to_owned()))),
+        )
+        .collect();
+    eprintln!("Taking down the machines.");
+    aws.update_keeping_template(&d.at.stack, &params).await?;
+    eprintln!(
+        "The install {} is down; its data is kept. elrio cloud up --stack {} --region {} brings it back.",
+        d.at.stack, d.at.stack, aws.region
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// An install's name: CloudFormation's rules, and starting with elrio, the
+/// only stacks the elrio-install role may change.
+fn check_name(stack: &str) -> Result<()> {
+    let ok = stack.to_lowercase().starts_with("elrio")
+        && stack.len() <= 30
+        && stack.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !ok {
+        bail!(
+            "an install's name starts with elrio, has at most 30 letters, digits and hyphens, such as elrio-lab: {stack:?} does not"
+        );
+    }
+    Ok(())
+}
+
+/// The parameters a template declares.
+fn template_parameters(template: &[u8]) -> Result<Vec<String>> {
+    let t: serde_json::Value =
+        serde_json::from_slice(template).context("the release's template is not JSON")?;
+    Ok(t["Parameters"]
+        .as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default())
+}
+
+/// The zones a setup's subnets name, in order, such as
+/// `eu-west-1a,eu-west-1b`; none if it leaves them to the region.
+fn zones_named(template: &[u8]) -> Option<String> {
+    let t: serde_json::Value = serde_json::from_slice(template).ok()?;
+    let subnets: BTreeMap<&String, &serde_json::Value> = t["Resources"]
+        .as_object()?
+        .iter()
+        .filter(|(_, r)| r["Type"] == "AWS::EC2::Subnet")
+        .map(|(id, r)| (id, &r["Properties"]["AvailabilityZone"]))
+        .collect();
+    let zones: Option<Vec<&str>> = subnets.values().map(|z| z.as_str()).collect();
+    zones.filter(|z| !z.is_empty()).map(|z| z.join(","))
+}
+
+// ---------------------------------------------------------------------------
+// AWS.
+
+/// The person's AWS login, working through the elrio-install role.
+struct Aws {
+    conf: aws_config::SdkConfig,
+    role_arn: String,
+    region: String,
+}
+
+/// How often a change that AWS is making is looked at, and for how long.
+/// The tests' fake AWS is quicker.
+const LOOK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 10_000 });
+const LOOK_FOR: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 90 * 60 });
+
+/// How a change ended is not known: AWS may still be making it. So nothing
+/// may be undone, unlike after a change that AWS says did not work.
+#[derive(Debug)]
+struct StillChanging(String);
+
+impl std::fmt::Display for StillChanging {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}. AWS carries on without this command, so nothing was put back. Look at the stack in the CloudFormation console, and once it says UPDATE_COMPLETE or UPDATE_ROLLBACK_COMPLETE, try again",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for StillChanging {}
+
+fn still_changing(e: &anyhow::Error) -> bool {
+    e.is::<StillChanging>()
+}
+
+/// A change set made and described, not yet carried out.
+struct ChangeSet {
+    arn: String,
+    changes: Vec<Change>,
+}
+
+/// An install as CloudFormation describes it.
+#[derive(Debug, Clone, Default)]
+struct Stack {
+    status: String,
+    params: BTreeMap<String, String>,
+    outputs: BTreeMap<String, String>,
+}
+
+impl Stack {
+    /// Whether its machines are up: true unless `elrio cloud down` set
+    /// Running to false. A setup from before has no such setting, and runs.
+    fn running(&self) -> bool {
+        self.params.get("Running").map(String::as_str) != Some("false")
+    }
+
+    fn setup(&self, stack: &str) -> Result<Setup> {
+        let get = |k: &str| {
+            self.outputs
+                .get(k)
+                .cloned()
+                .ok_or_else(|| anyhow!("the install {stack} has no {k}"))
+        };
+        Ok(Setup {
+            bucket: get("BucketName")?,
+            orchestrator: self.outputs.get("OrchestratorId").cloned(),
+            version_parameter: self
+                .outputs
+                .get("VersionParameter")
+                .cloned()
+                .unwrap_or_else(|| format!("/elrio/{stack}/version")),
+            address: self
+                .outputs
+                .get("Address")
+                .filter(|a| a.starts_with("https://"))
+                .cloned(),
+        })
+    }
+}
+
+/// The install's setup, as its CloudFormation outputs describe it.
+#[derive(Debug, Clone, Default)]
+struct Setup {
+    bucket: String,
+    /// None while the install is down.
+    orchestrator: Option<String>,
+    version_parameter: String,
+    address: Option<String>,
+}
+
+impl Aws {
+    async fn connect(at: &Where) -> Result<Self> {
+        let mut loader = aws_config::defaults(aws_config::BehaviorVersion::latest());
+        if let Some(r) = &at.region {
+            loader = loader.region(aws_config::Region::new(r.clone()));
+        }
+        let base = loader.load().await;
+        let region = base.region().map(|r| r.to_string()).ok_or_else(|| {
+            anyhow!(
+                "no AWS region: set one in your AWS profile, or give --region, such as eu-west-1"
+            )
+        })?;
+        let me = aws_sdk_sts::Client::new(&base)
+            .get_caller_identity()
+            .send()
+            .await
+            .context(
+                "cannot read your AWS login: is it current (aws sso login), and AWS_PROFILE set?",
+            )?;
+        let account = me
+            .account()
+            .ok_or_else(|| anyhow!("AWS did not say which account you are in"))?;
+        let role_arn = format!("arn:aws:iam::{account}:role/{}", at.role);
+        let provider = aws_config::sts::AssumeRoleProvider::builder(&role_arn)
+            .session_name("elrio-cloud")
+            .configure(&base)
+            .build()
+            .await;
+        let conf = base
+            .to_builder()
+            .credentials_provider(aws_sdk_sts::config::SharedCredentialsProvider::new(
+                provider,
+            ))
+            .build();
+        aws_sdk_sts::Client::new(&conf)
+            .get_caller_identity()
+            .send()
+            .await
+            .with_context(|| {
+                format!(
+                    "cannot work through the role {role_arn}. Someone with admin rights in the AWS account makes it once, from deploy/aws/install-role.json (deploy/aws/README.md, \"The elrio-install role\"), and lets you use it"
+                )
+            })?;
+        Ok(Self {
+            conf,
+            role_arn,
+            region,
+        })
+    }
+
+    fn cfn(&self) -> aws_sdk_cloudformation::Client {
+        aws_sdk_cloudformation::Client::new(&self.conf)
+    }
+
+    async fn stack(&self, name: &str) -> Result<Option<Stack>> {
+        let out = match self.cfn().describe_stacks().stack_name(name).send().await {
+            Ok(o) => o,
+            Err(e) if format!("{e:?}").contains("does not exist") => return Ok(None),
+            Err(e) => {
+                return Err(anyhow!(e).context(format!("cannot read the install {name} in AWS")));
+            }
+        };
+        let Some(s) = out.stacks().first() else {
+            return Ok(None);
+        };
+        if s.stack_status().map(|x| x.as_str()) == Some("DELETE_COMPLETE") {
+            return Ok(None);
+        }
+        Ok(Some(Stack {
+            status: s
+                .stack_status()
+                .map(|x| x.as_str().to_owned())
+                .unwrap_or_default(),
+            params: s
+                .parameters()
+                .iter()
+                .filter_map(|p| {
+                    Some((
+                        p.parameter_key()?.to_owned(),
+                        p.parameter_value().unwrap_or_default().to_owned(),
+                    ))
+                })
+                .collect(),
+            outputs: s
+                .outputs()
+                .iter()
+                .filter_map(|o| Some((o.output_key()?.to_owned(), o.output_value()?.to_owned())))
+                .collect(),
+        }))
+    }
+
+    /// The hosted zone of the public address the settings give, if any.
+    async fn zone_for(&self, settings: &Settings) -> Result<Option<String>> {
+        let Some(address) = settings
+            .address
+            .as_deref()
+            .map(bare_address)
+            .filter(|a| !a.is_empty())
+        else {
+            return Ok(None);
+        };
+        let r53 = aws_sdk_route53::Client::new(&self.conf);
+        let labels: Vec<&str> = address.split('.').collect();
+        for i in 1..labels.len().saturating_sub(1) {
+            let name = format!("{}.", labels[i..].join("."));
+            let got = r53
+                .list_hosted_zones_by_name()
+                .dns_name(&name)
+                .max_items(1)
+                .send()
+                .await
+                .context("cannot read the account's Route 53 hosted zones")?;
+            if let Some(z) = got.hosted_zones().first()
+                && z.name() == name
+                && !z.config().is_some_and(|c| c.private_zone())
+            {
+                return Ok(Some(z.id().trim_start_matches("/hostedzone/").to_owned()));
+            }
+        }
+        bail!(
+            "no Route 53 hosted zone in this account holds {address}: make one for its domain first (deploy/aws/README.md, \"A public address\")"
+        )
+    }
+
+    fn parameters(params: &BTreeMap<String, Value>) -> Vec<Parameter> {
+        params
+            .iter()
+            .map(|(k, v)| match v {
+                Value::Set(s) => Parameter::builder()
+                    .parameter_key(k)
+                    .parameter_value(s)
+                    .build(),
+                Value::Keep => Parameter::builder()
+                    .parameter_key(k)
+                    .use_previous_value(true)
+                    .build(),
+            })
+            .collect()
+    }
+
+    const CAPABILITIES: [Capability; 3] = [
+        Capability::CapabilityIam,
+        Capability::CapabilityNamedIam,
+        Capability::CapabilityAutoExpand,
+    ];
+
+    async fn create(
+        &self,
+        stack: &str,
+        template: &[u8],
+        params: &BTreeMap<String, Value>,
+    ) -> Result<()> {
+        let started = Instant::now();
+        self.cfn()
+            .create_stack()
+            .stack_name(stack)
+            .template_body(String::from_utf8_lossy(template))
+            .set_parameters(Some(Self::parameters(params)))
+            .set_capabilities(Some(Self::CAPABILITIES.to_vec()))
+            .role_arn(&self.role_arn)
+            .tags(Tag::builder().key("project").value("elrio").build())
+            .send()
+            .await
+            .with_context(|| format!("cannot set up {stack}"))?;
+        self.wait(stack, started).await
+    }
+
+    /// Makes a change set for the template with these parameters, and
+    /// describes it; None when it changes nothing.
+    async fn change_set(
+        &self,
+        stack: &str,
+        template: &[u8],
+        params: &BTreeMap<String, Value>,
+    ) -> Result<Option<ChangeSet>> {
+        let name = format!(
+            "elrio-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        );
+        let made = self
+            .cfn()
+            .create_change_set()
+            .stack_name(stack)
+            .change_set_name(&name)
+            .template_body(String::from_utf8_lossy(template))
+            .set_parameters(Some(Self::parameters(params)))
+            .set_capabilities(Some(Self::CAPABILITIES.to_vec()))
+            .role_arn(&self.role_arn)
+            .send()
+            .await
+            .with_context(|| format!("cannot preview the change to {stack}"))?;
+        let arn = made
+            .id()
+            .ok_or_else(|| anyhow!("CloudFormation gave no change set ID"))?
+            .to_owned();
+        eprintln!("Asking AWS what the change would do: about a minute.");
+        let started = Instant::now();
+        let mut said = 0;
+        let deadline = started + Duration::from_secs(300);
+        loop {
+            let waited = started.elapsed().as_secs();
+            if waited >= said + 30 {
+                said = waited - waited % 30;
+                eprintln!("  still waiting for AWS ({said} s)");
+            }
+            let mut changes = Vec::new();
+            let mut token = None;
+            let mut status;
+            loop {
+                let d = self
+                    .cfn()
+                    .describe_change_set()
+                    .change_set_name(&arn)
+                    .set_next_token(token)
+                    .send()
+                    .await
+                    .context("cannot read the change's preview")?;
+                status = d
+                    .status()
+                    .map(|s| s.as_str().to_owned())
+                    .unwrap_or_default();
+                if status == "FAILED" {
+                    let why = d.status_reason().unwrap_or_default();
+                    if why.contains("didn't contain changes") || why.contains("No updates") {
+                        self.drop_change_set(&arn).await;
+                        return Ok(None);
+                    }
+                    bail!("the change to {stack} cannot be made: {why}");
+                }
+                for c in d.changes() {
+                    if let Some(r) = c.resource_change() {
+                        changes.push(Change {
+                            id: r.logical_resource_id().unwrap_or_default().to_owned(),
+                            kind: r.resource_type().unwrap_or_default().to_owned(),
+                            action: r
+                                .action()
+                                .map(|a| a.as_str().to_owned())
+                                .unwrap_or_default(),
+                            replacement: r
+                                .replacement()
+                                .map(|a| a.as_str().to_owned())
+                                .unwrap_or_default(),
+                            // A property changed in the template, or by a
+                            // setting, is said; one that changes because
+                            // another resource does follows from it.
+                            what: r
+                                .details()
+                                .iter()
+                                .filter(|d| {
+                                    matches!(
+                                        d.change_source().map(|c| c.as_str()),
+                                        Some("DirectModification" | "ParameterReference")
+                                    )
+                                })
+                                .filter_map(|d| d.target()?.name().map(str::to_owned))
+                                .collect(),
+                            follows: r.details().iter().any(|d| {
+                                matches!(
+                                    d.change_source().map(|c| c.as_str()),
+                                    Some("ResourceReference" | "ResourceAttribute")
+                                )
+                            }),
+                        });
+                    }
+                }
+                token = d.next_token().map(str::to_owned);
+                if token.is_none() {
+                    break;
+                }
+            }
+            if status == "CREATE_COMPLETE" {
+                return Ok(Some(ChangeSet { arn, changes }));
+            }
+            if Instant::now() > deadline {
+                bail!("the preview of the change to {stack} took over 5 minutes");
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    }
+
+    /// The install's setup as it is, as AWS was given it.
+    async fn template(&self, stack: &str) -> Result<Vec<u8>> {
+        let out = self
+            .cfn()
+            .get_template()
+            .stack_name(stack)
+            .send()
+            .await
+            .with_context(|| format!("cannot read the setup of {stack}"))?;
+        Ok(out.template_body().unwrap_or_default().as_bytes().to_vec())
+    }
+
+    async fn drop_change_set(&self, arn: &str) {
+        let _ = self
+            .cfn()
+            .delete_change_set()
+            .change_set_name(arn)
+            .send()
+            .await;
+    }
+
+    async fn execute(&self, stack: &str, arn: &str) -> Result<()> {
+        let started = Instant::now();
+        let asked = self
+            .cfn()
+            .execute_change_set()
+            .change_set_name(arn)
+            .send()
+            .await;
+        // AWS may have taken the request, and its answer been lost.
+        if let Err(e) = asked
+            && !self.began(stack, arn, started).await?
+        {
+            return Err(anyhow!(e).context(format!("cannot change {stack}")));
+        }
+        self.wait(stack, started).await
+    }
+
+    /// Whether AWS began to carry out a change set, asked until it says.
+    async fn began(&self, stack: &str, arn: &str, started: Instant) -> Result<bool> {
+        loop {
+            let got = self
+                .cfn()
+                .describe_change_set()
+                .change_set_name(arn)
+                .send()
+                .await;
+            match got {
+                Ok(d) => {
+                    return Ok(d
+                        .execution_status()
+                        .is_some_and(|s| s.as_str().starts_with("EXECUTE_")));
+                }
+                Err(e) if started.elapsed() > LOOK_FOR => {
+                    let e = anyhow!(e);
+                    bail!(StillChanging(format!(
+                        "cannot tell whether AWS began the change to {stack} ({e:#})"
+                    )));
+                }
+                Err(_) => tokio::time::sleep(LOOK_EVERY).await,
+            }
+        }
+    }
+
+    /// Carries out an upgrade's change set. If AWS put the old setup back,
+    /// the machines that are there still run the old version, so machines
+    /// that start from now on load that one again.
+    async fn change_setup(
+        &self,
+        stack: &str,
+        setup: &Setup,
+        arn: &str,
+        old_version: Option<&str>,
+    ) -> Result<()> {
+        let changed = self.execute(stack, arn).await;
+        if let (Err(e), Some(v)) = (&changed, old_version)
+            && !still_changing(e)
+        {
+            // Why the change did not work matters more, and is returned.
+            if let Err(e) = self.set_version(setup, v).await {
+                eprintln!("Could not make elrio {v} the version of new machines again: {e:#}");
+            }
+        }
+        changed
+    }
+
+    async fn update_keeping_template(
+        &self,
+        stack: &str,
+        params: &BTreeMap<String, Value>,
+    ) -> Result<()> {
+        let started = Instant::now();
+        self.cfn()
+            .update_stack()
+            .stack_name(stack)
+            .use_previous_template(true)
+            .set_parameters(Some(Self::parameters(params)))
+            .set_capabilities(Some(Self::CAPABILITIES.to_vec()))
+            .role_arn(&self.role_arn)
+            .send()
+            .await
+            .with_context(|| format!("cannot change {stack}"))?;
+        self.wait(stack, started).await
+    }
+
+    /// Waits for a change to the setup to finish, printing each resource as
+    /// it is done. Only AWS says that it did not work: when AWS cannot be
+    /// reached, such as while a laptop's network is away, it keeps asking.
+    async fn wait(&self, stack: &str, started: Instant) -> Result<()> {
+        let since = aws_sdk_cloudformation::primitives::DateTime::from(
+            std::time::SystemTime::now() - started.elapsed() - Duration::from_secs(5),
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        let mut progress = Progress::new(stack);
+        let deadline = Instant::now() + LOOK_FOR;
+        let mut away = None;
+        loop {
+            if Instant::now() > deadline {
+                bail!(StillChanging(match away {
+                    Some(e) => format!("cannot see how the change to {stack} ends ({e:#})"),
+                    None => format!(
+                        "the change to {stack} is still going after {} minutes",
+                        LOOK_FOR.as_secs() / 60
+                    ),
+                }));
+            }
+            tokio::time::sleep(LOOK_EVERY).await;
+            if let Ok(ev) = self
+                .cfn()
+                .describe_stack_events()
+                .stack_name(stack)
+                .send()
+                .await
+            {
+                let mut fresh: Vec<_> = ev
+                    .stack_events()
+                    .iter()
+                    .filter(|e| e.timestamp().is_some_and(|t| *t >= since))
+                    .filter(|e| seen.insert(e.event_id().unwrap_or_default().to_owned()))
+                    .collect();
+                fresh.reverse();
+                for e in fresh {
+                    if let Some(line) = progress.line(
+                        e.logical_resource_id().unwrap_or_default(),
+                        e.resource_type().unwrap_or_default(),
+                        e.resource_status().map(|s| s.as_str()).unwrap_or_default(),
+                        e.resource_status_reason(),
+                    ) {
+                        eprintln!("{line}");
+                    }
+                }
+            }
+            let now = match self.stack(stack).await {
+                Ok(s) => s.ok_or_else(|| anyhow!("the install {stack} is gone"))?,
+                Err(e) => {
+                    if away.is_none() {
+                        eprintln!("{e:#}. AWS carries on with the change; still trying to see it.");
+                    }
+                    away = Some(e);
+                    continue;
+                }
+            };
+            if away.take().is_some() {
+                eprintln!("AWS answers again.");
+            }
+            match now.status.as_str() {
+                "CREATE_COMPLETE" | "UPDATE_COMPLETE" => return Ok(()),
+                s if s.ends_with("ROLLBACK_COMPLETE") || s.ends_with("_FAILED") => bail!(
+                    "the change to {stack} did not work ({s}); AWS put back what was there. The lines above say why"
+                ),
+                _ => {}
+            }
+        }
+    }
+
+    /// Copies the release into the bucket and makes it the install's
+    /// version. Machines that start from now on load it.
+    async fn install_release(&self, setup: &Setup, version: &str, files: &Files) -> Result<()> {
+        let s3 = aws_sdk_s3::Client::new(&self.conf);
+        let mut put = vec![("elrio", &files.program), ("elrio-pool", &files.pool)];
+        if let Some(t) = &files.template {
+            put.push((TEMPLATE, t));
+        }
+        for (name, bytes) in put {
+            let key = format!("releases/{version}/{name}");
+            s3.put_object()
+                .bucket(&setup.bucket)
+                .key(&key)
+                .body(bytes.clone().into())
+                .send()
+                .await
+                .with_context(|| format!("cannot copy {name} into s3://{}/{key}", setup.bucket))?;
+        }
+        eprintln!("Copied elrio {version} into the install's bucket.");
+        self.set_version(setup, version).await
+    }
+
+    /// Makes `version` the one machines that start from now on load.
+    async fn set_version(&self, setup: &Setup, version: &str) -> Result<()> {
+        aws_sdk_ssm::Client::new(&self.conf)
+            .put_parameter()
+            .name(&setup.version_parameter)
+            .value(version)
+            .r#type(aws_sdk_ssm::types::ParameterType::String)
+            .overwrite(true)
+            .send()
+            .await
+            .with_context(|| format!("cannot set {}", setup.version_parameter))?;
+        Ok(())
+    }
+}
+
+/// Who a server says is asking.
+enum Asked {
+    Admin,
+    /// It does not say: it cannot be reached, or fails. Why, in words.
+    Silent(String),
+}
+
+/// Only an admin of the install, a person signed in with `elrio login`.
+async fn admin_check(api: &str, what: &str) -> Result<()> {
+    match ask_admin(api, what).await? {
+        Asked::Admin => Ok(()),
+        Asked::Silent(why) => bail!("cannot reach {api}: {why}"),
+    }
+}
+
+/// True for an admin; with `repair`, false for a server that does not
+/// answer, which leaves the rights in AWS (ARCHITECTURE.md §14.7).
+async fn admin_or_silent(api: &str, repair: bool) -> Result<bool> {
+    match ask_admin(api, "upgrade it").await? {
+        Asked::Admin => {
+            if repair {
+                eprintln!("{api} answers, so this is an upgrade as usual.");
+            }
+            Ok(true)
+        }
+        Asked::Silent(_) if repair => Ok(false),
+        Asked::Silent(why) => bail!(
+            "cannot reach {api}: {why}. If the server is broken, elrio cloud upgrade --repair puts it right, with your rights in AWS"
+        ),
+    }
+}
+
+async fn ask_admin(api: &str, what: &str) -> Result<Asked> {
+    let api = api.trim_end_matches('/');
+    let sent = crate::login::signed_in(
+        reqwest::Client::new()
+            .get(format!("{api}/api/v1/permissions"))
+            .timeout(Duration::from_secs(30)),
+        api,
+    )
+    .send()
+    .await;
+    let res = match sent {
+        Ok(r) => r,
+        Err(e) => return Ok(Asked::Silent(format!("{:#}", anyhow!(e)))),
+    };
+    // Its own failure, or the load balancer's word for a server that is away.
+    if res.status().is_server_error() {
+        return Ok(Asked::Silent(format!("it answered {}", res.status())));
+    }
+    if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!(
+            "{api} has logins: sign this command line in with `elrio login {api}`, then try again"
+        );
+    }
+    let p: engine::launch::Permissions = res
+        .error_for_status()
+        .with_context(|| format!("{api} did not say who you are"))?
+        .json()
+        .await?;
+    match p.account {
+        // A server without logins has no admins; the AWS login is the lock.
+        None => Ok(Asked::Admin),
+        Some(a) if a.role == core_types::account::Role::Admin => Ok(Asked::Admin),
+        Some(a) => bail!(
+            "only an admin of {api} can {what}, and {}'s role is {}",
+            a.name,
+            a.role.name()
+        ),
+    }
+}
+
+/// What `--repair` knows of the server machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Machine {
+    /// Its server answers, so nobody looked.
+    NotLooked,
+    /// The runs going on it, by ID.
+    Seen(Vec<String>),
+    /// It cannot be reached.
+    Unseen,
+}
+
+/// What a repair says before it asks, below the preview.
+fn repair_words(machine: &Machine, new_server: bool) -> String {
+    let mut s = "  The server does not answer, so it cannot say whether you are an admin: this\n\
+         \x20 goes by your rights in AWS alone.\n"
+        .to_owned();
+    if *machine == Machine::Unseen {
+        s.push_str(if new_server {
+            "  Its machine cannot be reached either: a run still going there ends when it\n\
+             \x20 is replaced. elrio run --resume carries on from its finished steps.\n"
+        } else {
+            "  Its machine cannot be reached either, so this is likely to fail. Restart the\n\
+             \x20 machine in the EC2 console first, which ends any run still going there.\n"
+        });
+    }
+    s
+}
+
+/// What the server machine says of itself.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Look {
+    /// Whether elrio serve answers there.
+    answers: bool,
+    runs: Vec<String>,
+}
+
+/// Asks the machine itself: whether elrio serve can say who is asking, and
+/// the processes that coordinate runs, each `elrio … run …`.
+const LOOK: &str = r#"code=$(curl -s -o /dev/null --max-time 30 -w '%{http_code}' http://127.0.0.1:8080/api/v1/permissions || true)
+if [ "${code:-000}" != 000 ] && [ "$code" -lt 500 ]; then echo answers; fi
+ps -ww -eo args= | awk '$1 ~ /(^|\/)elrio$/ { run = 0; id = "a run started on the machine"; for (i = 2; i <= NF; i++) { if ($i == "run") run = 1; if ($i == "--run-id") id = $(i + 1) } if (run) print "run " id }'"#;
+
+fn looked(said: &str) -> Look {
+    Look {
+        answers: said.lines().any(|l| l == "answers"),
+        runs: said
+            .lines()
+            .filter_map(|l| l.strip_prefix("run "))
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
+async fn look(ssm: &aws_sdk_ssm::Client, server: &str) -> Result<Look> {
+    let said = run_on(
+        ssm,
+        server,
+        vec![LOOK.to_owned()],
+        "elrio cloud upgrade: look at the server",
+    )
+    .await?;
+    Ok(looked(&said))
+}
+
+/// Makes the file that holds new runs, dated `ahead` of now, which holds them
+/// for that much longer than `HELD_FOR`.
+fn hold_script(ahead: Duration) -> String {
+    format!(
+        "mkdir -p {0} && touch -d '+{1} seconds' {0}/{2}",
+        crate::machine::RUN_DIR,
+        ahead.as_secs(),
+        crate::machine::HELD
+    )
+}
+
+/// Holds new runs on the server machine while it is being replaced
+/// (`crate::machine`), until ended. It lapses by itself after this command
+/// goes away: in 15 minutes, or once AWS is replacing the machine, in 2 hours,
+/// since AWS carries on without this command.
+struct Hold {
+    ssm: aws_sdk_ssm::Client,
+    server: String,
+    renewing: tokio::task::JoinHandle<()>,
+}
+
+impl Hold {
+    async fn start(ssm: &aws_sdk_ssm::Client, server: &str) -> Result<Self> {
+        let hold = hold_script(Duration::ZERO);
+        Self::set(ssm, server, &hold).await?;
+        Ok(Self {
+            ssm: ssm.clone(),
+            server: server.to_owned(),
+            renewing: Self::renew(ssm, server, hold),
+        })
+    }
+
+    /// Before AWS replaces the machine: holds long enough for AWS to be done
+    /// with it, even if this command does not live to see it.
+    async fn for_the_change(&mut self) -> Result<()> {
+        self.renewing.abort();
+        let hold = hold_script(crate::machine::HELD_FOR_THE_CHANGE);
+        Self::set(&self.ssm, &self.server, &hold).await?;
+        self.renewing = Self::renew(&self.ssm, &self.server, hold);
+        Ok(())
+    }
+
+    fn renew(ssm: &aws_sdk_ssm::Client, server: &str, hold: String) -> tokio::task::JoinHandle<()> {
+        let (ssm, server) = (ssm.clone(), server.to_owned());
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(crate::machine::HELD_FOR / 5).await;
+                // It may be gone already, replaced. If not, the next one
+                // is well before the hold lapses.
+                if let Err(e) = Self::set(&ssm, &server, &hold).await {
+                    tracing::warn!(error = %e, "could not renew the hold on new runs");
+                }
+            }
+        })
+    }
+
+    async fn set(ssm: &aws_sdk_ssm::Client, server: &str, hold: &str) -> Result<()> {
+        run_on(
+            ssm,
+            server,
+            vec![hold.to_owned()],
+            "elrio cloud upgrade: hold new runs",
+        )
+        .await
+        .map(drop)
+    }
+
+    /// Stops renewing it, and with `release`, lets runs start again.
+    async fn end(self, release: bool) {
+        self.renewing.abort();
+        if release
+            && let Err(e) = run_on(
+                &self.ssm,
+                &self.server,
+                vec![format!(
+                    "rm -f {}/{}",
+                    crate::machine::RUN_DIR,
+                    crate::machine::HELD
+                )],
+                "elrio cloud upgrade: let runs start again",
+            )
+            .await
+        {
+            eprintln!("Runs may wait up to 2 hours before they start again: {e:#}");
+        }
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.renewing.abort();
+    }
+}
+
+async fn current_version(ssm: &aws_sdk_ssm::Client, name: &str) -> Result<Option<String>> {
+    match ssm.get_parameter().name(name).send().await {
+        Ok(p) => Ok(p.parameter().and_then(|p| p.value()).map(str::to_owned)),
+        Err(e)
+            if e.as_service_error()
+                .is_some_and(|s| s.is_parameter_not_found()) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(anyhow!(e).context(format!("cannot read {name}"))),
+    }
+}
+
+/// The runs in progress, by number, such as RNASEQ-14: of all runs, since a
+/// long one can be older than many that ended.
+async fn runs_in_progress(api: &str) -> Result<Vec<String>> {
+    const PAGE: usize = 200;
+    let mut running = Vec::new();
+    let mut before = String::new();
+    loop {
+        let res = crate::login::signed_in(
+            reqwest::Client::new().get(format!("{api}/api/v1/runs?limit={PAGE}{before}")),
+            api,
+        )
+        .send()
+        .await?
+        .error_for_status()?;
+        let runs: Vec<serde_json::Value> = res.json().await?;
+        running.extend(
+            runs.iter()
+                .filter(|r| r["state"] == "running")
+                .filter_map(|r| r["number"].as_str().or(r["run_id"].as_str()))
+                .map(str::to_owned),
+        );
+        match runs.last().and_then(|r| r["run_id"].as_str()) {
+            Some(last) if runs.len() == PAGE => before = format!("&before={last}"),
+            _ => return Ok(running),
+        }
+    }
+}
+
+/// Waits until no run is in progress, asking `list` again `every` so often,
+/// so that one that started meanwhile is waited for too. Ends once two
+/// answers in a row, `apart`, name none: a run shows a moment after it starts.
+async fn until_no_runs(
+    mut list: impl AsyncFnMut() -> Result<Vec<String>>,
+    every: Duration,
+    apart: Duration,
+) -> Result<()> {
+    let (mut said, mut none, mut failed) = (Vec::new(), false, 0);
+    loop {
+        match list().await {
+            Ok(runs) if runs.is_empty() => {
+                if none {
+                    return Ok(());
+                }
+                (none, failed) = (true, 0);
+                tokio::time::sleep(apart).await;
+                continue;
+            }
+            Ok(runs) => {
+                (none, failed) = (false, 0);
+                if runs != said {
+                    eprintln!(
+                        "Waiting for {} to finish before replacing the server machine.",
+                        runs.join(", ")
+                    );
+                    said = runs;
+                }
+            }
+            // Never taken for "none"; a wait of hours outlasts a few.
+            Err(e) => {
+                (none, failed) = (false, failed + 1);
+                if failed == 10 {
+                    return Err(e.context("cannot read which runs are in progress"));
+                }
+                eprintln!("Could not read which runs are in progress ({e:#}); asking again.");
+            }
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+fn confirmed(what: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        bail!("not {what} without a yes: run it in a terminal, or add --yes");
+    }
+    eprint!("Go ahead? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
+}
+
+/// Runs a shell script on the server machine through SSM, waits, and gives
+/// back what it printed.
+async fn run_on(
+    ssm: &aws_sdk_ssm::Client,
+    machine: &str,
+    script: Vec<String>,
+    comment: &str,
+) -> Result<String> {
+    let sent = ssm
+        .send_command()
+        .document_name("AWS-RunShellScript")
+        .instance_ids(machine)
+        .parameters("commands", script)
+        .comment(comment)
+        .send()
+        .await
+        .context("cannot reach the server machine through SSM")?;
+    let id = sent
+        .command()
+        .and_then(|c| c.command_id())
+        .ok_or_else(|| anyhow!("SSM gave no command ID"))?
+        .to_owned();
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let got = ssm
+            .get_command_invocation()
+            .command_id(&id)
+            .instance_id(machine)
+            .send()
+            .await;
+        if let Ok(inv) = got {
+            use aws_sdk_ssm::types::CommandInvocationStatus as S;
+            match inv.status() {
+                Some(S::Success) => {
+                    return Ok(inv.standard_output_content().unwrap_or_default().to_owned());
+                }
+                Some(S::Pending | S::InProgress | S::Delayed) | None => {}
+                Some(other) => bail!(
+                    "{comment} failed ({other:?}): {}{}",
+                    inv.standard_output_content().unwrap_or_default(),
+                    inv.standard_error_content().unwrap_or_default()
+                ),
+            }
+        }
+        if Instant::now() > deadline {
+            bail!("{comment}: not finished within 5 minutes (SSM command {id})");
+        }
+    }
+}
+
+/// What the server machine does to move to `version`: fetch it, update the
+/// database, then replace and restart the server.
+fn restart_script(bucket: &str, version: &str, region: &str) -> Vec<String> {
+    let from = format!("s3://{}/releases/{version}", bucket);
+    vec![
+        "set -euo pipefail".to_owned(),
+        format!("aws s3 cp --quiet --region {region} {from}/elrio /usr/local/bin/elrio.new"),
+        format!(
+            "aws s3 cp --quiet --region {region} {from}/elrio-pool /usr/local/bin/elrio-pool.new"
+        ),
+        "chmod 0755 /usr/local/bin/elrio.new /usr/local/bin/elrio-pool.new".to_owned(),
+        // Before anything is replaced: if it fails, the old version is still
+        // running, on a database it knows. Going back to a release from
+        // before numbered migrations has nothing to run.
+        "if /usr/local/bin/elrio.new db --help | grep -qw migrate; then /usr/local/bin/elrio-env /usr/local/bin/elrio.new db migrate; fi".to_owned(),
+        "mv /usr/local/bin/elrio.new /usr/local/bin/elrio".to_owned(),
+        "mv /usr/local/bin/elrio-pool.new /usr/local/bin/elrio-pool".to_owned(),
+        // A setting that changed is in the machine's tags. Setups from before
+        // have none, and no elrio-settings.
+        "if [ -x /usr/local/bin/elrio-settings ]; then /usr/local/bin/elrio-settings; fi".to_owned(),
+        "systemctl restart elrio-serve".to_owned(),
+        "sleep 2".to_owned(),
+        "systemctl is-active elrio-serve".to_owned(),
+        "elrio --version".to_owned(),
+    ]
+}
+
+/// Restarts `elrio serve` on the server machine on `version`, through SSM.
+/// Only the server restarts: runs it started keep going, on their own
+/// version (elrio-serve.service has KillMode=process).
+async fn restart_server(
+    ssm: &aws_sdk_ssm::Client,
+    setup: &Setup,
+    version: &str,
+    region: &str,
+) -> Result<()> {
+    let server = setup
+        .orchestrator
+        .as_deref()
+        .ok_or_else(|| anyhow!("the install has no server machine"))?;
+    let script = restart_script(&setup.bucket, version, region);
+    run_on(
+        ssm,
+        server,
+        script,
+        &format!("elrio cloud upgrade to {version}"),
+    )
+    .await
+    .map(drop)
+}
+
+/// Waits until the server answers, running `version`.
+async fn wait_for(api: &str, version: &str, within: Duration) -> Result<()> {
+    let deadline = Instant::now() + within;
+    loop {
+        let got = crate::login::signed_in(
+            reqwest::Client::new().get(format!("{api}/api/v1/permissions")),
+            api,
+        )
+        .send()
+        .await;
+        if let Ok(res) = got
+            && let Ok(p) = res.json::<engine::launch::Permissions>().await
+            && p.version == version
+        {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            bail!(
+                "{api} did not answer as elrio {version} within {} minutes",
+                within.as_secs() / 60
+            );
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Keeps the upgrade in the install's history, naming who upgraded.
+async fn record(api: &str, from: Option<&str>, to: &str) -> Result<()> {
+    let res = crate::login::signed_in(
+        reqwest::Client::new().post(format!("{api}/api/v1/install/upgrades")),
+        api,
+    )
+    .json(&engine::launch::NewUpgrade {
+        from: from.map(str::to_owned),
+        to: to.to_owned(),
+    })
+    .send()
+    .await?;
+    if !res.status().is_success() {
+        bail!(
+            "upgraded, but not recorded in the install's history: {}",
+            res.text().await.unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+/// Keeps an up or a down in the install's history, when the person is
+/// signed in as an admin; says so when it cannot.
+async fn record_change(api: &str, change: engine::launch::Change, version: &str) {
+    let sent = crate::login::signed_in(
+        reqwest::Client::new().post(format!("{api}/api/v1/install/changes")),
+        api,
+    )
+    .json(&engine::launch::NewInstallChange {
+        change,
+        version: version.to_owned(),
+    })
+    .send()
+    .await;
+    match sent {
+        Ok(r) if r.status().is_success() => {}
+        Ok(r) => eprintln!(
+            "Not kept in the install's history: {}",
+            r.text().await.unwrap_or_default()
+        ),
+        Err(e) => eprintln!("Not kept in the install's history: {e}"),
+    }
+}
+
+/// A release's files, checked against its checksums.
+#[derive(Debug)]
+struct Files {
+    program: Vec<u8>,
+    pool: Vec<u8>,
+    /// Releases made before the template was added carry none.
+    template: Option<Vec<u8>>,
+}
+
+/// Releases on GitHub, read with the person's GitHub login while the
+/// repository is private (`GITHUB_TOKEN`, or `gh auth token`).
+#[derive(Debug)]
+struct Releases {
+    api: String,
+    token: Option<String>,
+    http: reqwest::Client,
+}
+
+impl Releases {
+    fn new() -> Self {
+        let token = std::env::var("GITHUB_TOKEN").ok().or_else(|| {
+            std::process::Command::new("gh")
+                .args(["auth", "token"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        });
+        Self {
+            api: std::env::var("ELRIO_RELEASES_API").unwrap_or_else(|_| RELEASES_API.to_owned()),
+            token,
+            http: reqwest::Client::new(),
+        }
+    }
+
+    fn get(&self, url: &str) -> reqwest::RequestBuilder {
+        let r = self.http.get(url).header("User-Agent", "elrio");
+        match &self.token {
+            Some(t) => r.bearer_auth(t),
+            None => r,
+        }
+    }
+
+    async fn release(&self, path: &str) -> Result<serde_json::Value> {
+        let res = self
+            .get(&format!("{}/releases/{path}", self.api))
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .context("cannot reach GitHub for elrio's releases")?;
+        if res.status() == reqwest::StatusCode::NOT_FOUND {
+            bail!(
+                "no such release ({path}); while elrio's repository is private, sign in to GitHub with `gh auth login`"
+            );
+        }
+        Ok(res.error_for_status()?.json().await?)
+    }
+
+    async fn latest(&self) -> Result<String> {
+        let r = self.release("latest").await?;
+        Ok(r["tag_name"]
+            .as_str()
+            .ok_or_else(|| anyhow!("the latest release has no tag"))?
+            .trim_start_matches('v')
+            .to_owned())
+    }
+
+    async fn download(&self, version: &str) -> Result<Files> {
+        let r = self.release(&format!("tags/v{version}")).await?;
+        let asset = |name: &str| -> Option<String> {
+            r["assets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|a| a["name"] == name)
+                .and_then(|a| a["url"].as_str())
+                .map(str::to_owned)
+        };
+        let need =
+            |name: &str| asset(name).ok_or_else(|| anyhow!("release {version} has no {name}"));
+        let fetch = |url: String| async move {
+            let res = self
+                .get(&url)
+                .header("Accept", "application/octet-stream")
+                .send()
+                .await?
+                .error_for_status()?;
+            anyhow::Ok(res.bytes().await?.to_vec())
+        };
+        let sums = String::from_utf8(fetch(need(SUMS)?).await?)?;
+        let program = fetch(need(PROGRAM)?).await?;
+        let pool = fetch(need(POOL)?).await?;
+        check(&sums, PROGRAM, &program)?;
+        check(&sums, POOL, &pool)?;
+        let template = match asset(TEMPLATE) {
+            Some(url) => {
+                let t = fetch(url).await?;
+                check(&sums, TEMPLATE, &t)?;
+                Some(t)
+            }
+            None => None,
+        };
+        Ok(Files {
+            program,
+            pool,
+            template,
+        })
+    }
+}
+
+/// Checks `bytes` against the line for `name` in a `sha256sum` listing.
+fn check(sums: &str, name: &str, bytes: &[u8]) -> Result<()> {
+    let want = sums
+        .lines()
+        .filter_map(|l| l.split_once("  "))
+        .find(|(_, n)| n.trim() == name)
+        .map(|(h, _)| h.trim().to_lowercase())
+        .ok_or_else(|| anyhow!("the release's checksums do not list {name}"))?;
+    let got: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if got != want {
+        bail!("{name} does not match the release's checksum: not installing it");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names() -> Vec<String> {
+        [
+            "AlertEmail",
+            "AdminEmail",
+            "AdminName",
+            "RequireLogins",
+            "PublicAddress",
+            "ZoneId",
+            "AllowFrom",
+            "MaxWorkers",
+            "BudgetUsd",
+            "PublicDataBuckets",
+            "Running",
+            "Zones",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    fn change(id: &str, kind: &str, action: &str, replacement: &str) -> Change {
+        Change {
+            id: id.to_owned(),
+            kind: kind.to_owned(),
+            action: action.to_owned(),
+            replacement: replacement.to_owned(),
+            what: Vec::new(),
+            follows: false,
+        }
+    }
+
+    /// A change AWS says is to these properties, or that follows from
+    /// another resource's change when `what` is empty.
+    fn modify(id: &str, kind: &str, replacement: &str, what: &[&str]) -> Change {
+        Change {
+            what: what.iter().map(|w| (*w).to_owned()).collect(),
+            follows: what.is_empty(),
+            ..change(id, kind, "Modify", replacement)
+        }
+    }
+
+    #[test]
+    fn an_upgrade_updates_the_database_before_it_replaces_the_program() {
+        let script = restart_script("bucket", "0.1.9", "eu-west-1");
+        let at = |what: &str| script.iter().position(|l| l.contains(what)).unwrap();
+        assert_eq!(script[0], "set -euo pipefail");
+        assert!(
+            at("elrio-env /usr/local/bin/elrio.new db migrate") < at("mv /usr/local/bin/elrio.new")
+        );
+        assert!(at("mv /usr/local/bin/elrio.new") < at("systemctl restart"));
+    }
+
+    #[test]
+    fn a_release_file_that_does_not_match_its_checksum_is_refused() {
+        let sums = "1ff1ce6a74d6c5a7b0de0e1fcb88c0c27b98e2e1c5d93d9ad3e0d3a6eac4f4c4  elrio-pool\n";
+        let err = check(sums, "elrio-pool", b"something else").unwrap_err();
+        assert!(err.to_string().contains("does not match"), "{err}");
+        let good: String = Sha256::digest(b"pool")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        check(&format!("{good}  elrio-pool\n"), "elrio-pool", b"pool").unwrap();
+        assert!(check(&format!("{good}  other\n"), "elrio-pool", b"pool").is_err());
+    }
+
+    #[test]
+    fn upgrade_shows_what_changes_before_changing_anything() {
+        let here = Install {
+            api: "https://elrio.example.com",
+            stack: "Elrio",
+            region: "eu-west-1",
+        };
+        let p = preview(
+            &here,
+            Some("0.1.230"),
+            "0.1.234",
+            &["RNASEQ-14".to_owned(), "SAREK-3".to_owned()],
+            None,
+        );
+        assert!(
+            p.starts_with("Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):"),
+            "{p}"
+        );
+        assert!(p.contains("elrio 0.1.230 → 0.1.234"), "{p}");
+        assert!(p.contains("The setup in AWS stays as it is."), "{p}");
+        assert!(p.contains("The server machine stays"), "{p}");
+        assert!(
+            p.contains("2 runs are in progress (RNASEQ-14, SAREK-3): they finish on 0.1.230."),
+            "{p}"
+        );
+        let none = preview(&here, None, "0.1.234", &[], None);
+        assert!(
+            none.contains("the version its last deploy installed → 0.1.234"),
+            "{none}"
+        );
+        assert!(none.contains("No runs are in progress."), "{none}");
+        // The takeover of our test install: AWS's 16 changes,
+        // said as what each thing is and why it changes.
+        let setup = [
+            change(
+                "AddressHttp2030113732",
+                "AWS::EC2::SecurityGroupIngress",
+                "Add",
+                "",
+            ),
+            change(
+                "AddressHttps2030113732",
+                "AWS::EC2::SecurityGroupIngress",
+                "Add",
+                "",
+            ),
+            modify(
+                "AddressLb3E690BF7",
+                "AWS::ElasticLoadBalancingV2::LoadBalancer",
+                "False",
+                &["SecurityGroups"],
+            ),
+            modify(
+                "AddressLbHttpsServeGroupC2701447",
+                "AWS::ElasticLoadBalancingV2::TargetGroup",
+                "False",
+                &["Targets"],
+            ),
+            modify(
+                "AddressRecordE4B0FC4A",
+                "AWS::Route53::RecordSet",
+                "False",
+                &[],
+            ),
+            modify(
+                "AddressSg44A37AB4",
+                "AWS::EC2::SecurityGroup",
+                "False",
+                &["SecurityGroupIngress"],
+            ),
+            modify(
+                "AddressSgtoElrioServeSgC0E2375B8080C6F77F6A",
+                "AWS::EC2::SecurityGroupEgress",
+                "Conditional",
+                &[],
+            ),
+            change("CDKMetadata", "AWS::CDK::Metadata", "Remove", ""),
+            modify(
+                "MachineRole7E10B2C3",
+                "AWS::IAM::Role",
+                "True",
+                &["PermissionsBoundary", "RoleName"],
+            ),
+            modify(
+                "MachineRoleDefaultPolicyFF0C7676",
+                "AWS::IAM::Policy",
+                "False",
+                &[],
+            ),
+            change(
+                "Orchestrator6EF1216F80b1051359e0a835",
+                "AWS::EC2::Instance",
+                "Add",
+                "",
+            ),
+            change(
+                "Orchestrator6EF1216Fd9e50038146cdc71",
+                "AWS::EC2::Instance",
+                "Remove",
+                "",
+            ),
+            modify(
+                "OrchestratorInstanceProfile81CC666C",
+                "AWS::IAM::InstanceProfile",
+                "False",
+                &[],
+            ),
+            modify(
+                "ServeSgfromElrioAddressSgF9F3DEA3808076F6A633",
+                "AWS::EC2::SecurityGroupIngress",
+                "Conditional",
+                &[],
+            ),
+            modify(
+                "WorkerTemplateC9B2C0C1",
+                "AWS::EC2::LaunchTemplate",
+                "False",
+                &["LaunchTemplateData"],
+            ),
+            modify(
+                "WorkerTemplateProfile81702F72",
+                "AWS::IAM::InstanceProfile",
+                "False",
+                &[],
+            ),
+        ];
+        let p = preview(&here, Some("0.1.327"), "0.1.333", &[], Some(&setup));
+        let want = "\
+Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
+  elrio 0.1.327 → 0.1.333
+  What changes in AWS:
+    replaced  the server machine: a new machine with the new start-up script
+    replaced  the machines' role: the limits set by elrio-boundary, a new name
+    changed   the public address's firewall: one rule for each allowed address, the addresses it lets in
+    changed   the public address's load balancer: its firewall, the machine it sends people to
+    changed   the public address's name: follows from the changes above
+    changed   the server machine's firewall: follows from the changes above
+    changed   the template workers start from: what workers start with
+  Stays as it is: the bucket, the database, people's accounts and the network.
+  The server machine is replaced. The old one stays until the new one answers,
+  so its pages are away for about a minute. Runs started until then wait, and
+  start on the new one.
+  No runs are in progress.
+";
+        assert_eq!(p, want);
+        // Runs in progress wait when the server machine is replaced.
+        let p = preview(
+            &here,
+            Some("0.1.327"),
+            "0.1.333",
+            &["RNASEQ-14".to_owned()],
+            Some(&setup),
+        );
+        assert!(
+            p.contains(
+                "1 run is in progress (RNASEQ-14): the upgrade waits for it to finish first."
+            ),
+            "{p}"
+        );
+    }
+
+    #[test]
+    fn a_change_to_the_setup_says_each_part_as_it_is_done_in_words() {
+        // The events of the takeover of our test install.
+        let events = [
+            (
+                "AddressSg44A37AB4",
+                "AWS::EC2::SecurityGroup",
+                "UPDATE_COMPLETE",
+            ),
+            (
+                "AddressHttps2030113732",
+                "AWS::EC2::SecurityGroupIngress",
+                "CREATE_COMPLETE",
+            ),
+            (
+                "AddressHttp2030113732",
+                "AWS::EC2::SecurityGroupIngress",
+                "CREATE_COMPLETE",
+            ),
+            ("MachineRole7E10B2C3", "AWS::IAM::Role", "UPDATE_COMPLETE"),
+            (
+                "WorkerTemplateProfile81702F72",
+                "AWS::IAM::InstanceProfile",
+                "UPDATE_COMPLETE",
+            ),
+            (
+                "OrchestratorInstanceProfile81CC666C",
+                "AWS::IAM::InstanceProfile",
+                "UPDATE_COMPLETE",
+            ),
+            (
+                "MachineRoleDefaultPolicyFF0C7676",
+                "AWS::IAM::Policy",
+                "UPDATE_COMPLETE",
+            ),
+            (
+                "WorkerTemplateC9B2C0C1",
+                "AWS::EC2::LaunchTemplate",
+                "UPDATE_COMPLETE",
+            ),
+            (
+                "Orchestrator6EF1216F80b1051359e0a835",
+                "AWS::EC2::Instance",
+                "CREATE_COMPLETE",
+            ),
+            (
+                "AddressLbHttpsServeGroupC2701447",
+                "AWS::ElasticLoadBalancingV2::TargetGroup",
+                "UPDATE_COMPLETE",
+            ),
+            ("CDKMetadata", "AWS::CDK::Metadata", "DELETE_COMPLETE"),
+            (
+                "Orchestrator6EF1216Fd9e50038146cdc71",
+                "AWS::EC2::Instance",
+                "DELETE_COMPLETE",
+            ),
+            ("MachineRole7E10B2C3", "AWS::IAM::Role", "DELETE_COMPLETE"),
+            ("Elrio", "AWS::CloudFormation::Stack", "UPDATE_COMPLETE"),
+        ];
+        let mut progress = Progress::new("Elrio");
+        let lines: Vec<String> = events
+            .iter()
+            .filter_map(|(id, kind, status)| progress.line(id, kind, status, None))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "  the public address's firewall: changed",
+                "  the public address's firewall: added to",
+                "  the machines' role: changed",
+                "  the template workers start from: changed",
+                "  the server machine: made",
+                "  the public address's load balancer: changed",
+                "  the server machine: the old one is removed",
+                "  the machines' role: the old one is removed",
+            ]
+        );
+        // A failure is always said, with AWS's name for the part and why.
+        let mut progress = Progress::new("Elrio");
+        assert_eq!(
+            progress
+                .line(
+                    "Db5D02A0A9",
+                    "AWS::RDS::DBInstance",
+                    "UPDATE_FAILED",
+                    Some("Resource handler returned message: invalid"),
+                )
+                .as_deref(),
+            Some(
+                "  the database: could not be changed (Db5D02A0A9): Resource handler returned message: invalid"
+            )
+        );
+    }
+
+    #[test]
+    fn upgrade_refuses_a_change_that_replaces_the_data() {
+        let changes = [
+            change("Db5D02A0A9", "AWS::RDS::DBInstance", "Modify", "True"),
+            change("Store1D2A845B", "AWS::S3::Bucket", "Modify", "False"),
+            change(
+                "Users0A0EEA89",
+                "AWS::Cognito::UserPool",
+                "Modify",
+                "Conditional",
+            ),
+            change("FirstAdmin", "AWS::Cognito::UserPoolUser", "Remove", ""),
+            change(
+                "VpcpublicSubnet1Subnet2BB74ED7",
+                "AWS::EC2::Subnet",
+                "Modify",
+                "True",
+            ),
+            change(
+                "Orchestrator6EF1216Fd9e5",
+                "AWS::EC2::Instance",
+                "Remove",
+                "",
+            ),
+            change("MachineRole7E10B2C3", "AWS::IAM::Role", "Modify", "True"),
+        ];
+        let why = refusals(&changes);
+        assert_eq!(
+            why,
+            [
+                "Db5D02A0A9 (AWS::RDS::DBInstance) would be replaced",
+                "Users0A0EEA89 (AWS::Cognito::UserPool) would be replaced",
+                "FirstAdmin (AWS::Cognito::UserPoolUser) would be removed",
+                "VpcpublicSubnet1Subnet2BB74ED7 (AWS::EC2::Subnet) would be replaced",
+            ]
+        );
+        // Changing the bucket in place, or replacing machines and roles, is fine.
+        assert!(refusals(&changes[5..]).is_empty());
+        assert!(refusals(&changes[1..2]).is_empty());
+    }
+
+    #[test]
+    fn upgrade_waits_for_runs_when_the_server_machine_must_be_replaced() {
+        let new_server = [
+            change("Orchestrator6EF1216Fa47e", "AWS::EC2::Instance", "Add", ""),
+            change(
+                "Orchestrator6EF1216Fd9e5",
+                "AWS::EC2::Instance",
+                "Remove",
+                "",
+            ),
+        ];
+        let same_server = [change(
+            "WorkerTemplateC9B2C0C1",
+            "AWS::EC2::LaunchTemplate",
+            "Modify",
+            "False",
+        )];
+        assert!(replaces_server(&new_server));
+        assert!(!replaces_server(&same_server));
+        assert!(waits_for_runs(true, &Machine::NotLooked));
+        assert!(waits_for_runs(true, &Machine::Seen(Vec::new())));
+        // With the server machine staying, runs carry on through the upgrade.
+        assert!(!waits_for_runs(false, &Machine::NotLooked));
+        assert!(!waits_for_runs(true, &Machine::Unseen));
+    }
+
+    /// Runs `until_no_runs` over these answers, and says how many it took.
+    async fn answers_needed(answers: &[Option<&[&str]>]) -> Result<usize> {
+        let mut asked = 0;
+        until_no_runs(
+            async || {
+                let a = answers.get(asked).copied().expect("asked too often");
+                asked += 1;
+                a.map(|runs| runs.iter().map(|r| (*r).to_owned()).collect())
+                    .ok_or_else(|| anyhow!("no answer"))
+            },
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .await?;
+        Ok(asked)
+    }
+
+    #[tokio::test]
+    async fn a_run_started_while_an_upgrade_waits_is_waited_for_too() {
+        // SAREK-3 starts while RNASEQ-14 is waited for, and RNASEQ-15 just
+        // as nothing seems left.
+        let answers: [Option<&[&str]>; 7] = [
+            Some(&["RNASEQ-14"]),
+            Some(&["RNASEQ-14", "SAREK-3"]),
+            Some(&["SAREK-3"]),
+            Some(&[]),
+            Some(&["RNASEQ-15"]),
+            Some(&[]),
+            Some(&[]),
+        ];
+        assert_eq!(answers_needed(&answers).await.unwrap(), 7);
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_never_takes_no_answer_for_no_runs() {
+        let answers: [Option<&[&str]>; 5] = [Some(&[]), None, Some(&[]), None, None];
+        let mut all = answers.to_vec();
+        all.extend([Some(&[] as &[&str]), Some(&[])]);
+        assert_eq!(answers_needed(&all).await.unwrap(), 7);
+        assert!(answers_needed(&[None; 10]).await.is_err());
+    }
+
+    #[test]
+    fn a_changed_setting_is_applied_to_the_server_machine_that_stays() {
+        let tags = [modify("Orchestrator6E", SERVER, "False", &["Tags"])];
+        assert!(changes_settings(&tags) && !replaces_server(&tags));
+        let here = Install {
+            api: "https://elrio.example.com",
+            stack: "Elrio",
+            region: "eu-west-1",
+        };
+        let p = preview(
+            &here,
+            Some("0.1.9"),
+            "0.1.9",
+            &["RNASEQ-14".to_owned()],
+            Some(&tags),
+        );
+        assert!(
+            p.contains("changed   the server machine: its settings"),
+            "{p}"
+        );
+        assert!(p.contains("The server machine stays"), "{p}");
+        assert!(p.contains("it finishes on 0.1.9"), "{p}");
+        // A new machine reads them as it starts.
+        assert!(!changes_settings(&[change("O", SERVER, "Add", "")]));
+        // The machine reads them before its server starts again.
+        let script = restart_script("bucket", "0.1.9", "eu-west-1");
+        let at = |what: &str| script.iter().position(|l| l.contains(what)).unwrap();
+        assert!(at("elrio-settings") < at("systemctl restart"));
+    }
+
+    #[test]
+    fn a_repair_sees_whether_the_server_answers_and_which_runs_are_going() {
+        // The script itself, with the machine's commands replaced.
+        let dir = tempfile::tempdir().unwrap();
+        let put = |name: &str, says: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let f = dir.path().join(name);
+            std::fs::write(&f, format!("#!/bin/sh\ncat <<'EOF'\n{says}\nEOF\n")).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let look = |code: &str| {
+            put("curl", code);
+            let path = format!("{}:/usr/bin:/bin", dir.path().display());
+            let out = std::process::Command::new("bash")
+                .args(["-c", LOOK])
+                .env("PATH", path)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            looked(&String::from_utf8(out.stdout).unwrap())
+        };
+        put(
+            "ps",
+            "/usr/local/bin/elrio --store /var/lib/elrio-serve serve --listen 0.0.0.0:8080\n\
+             /usr/local/bin/elrio --store /var/lib/elrio run /x/lock.json --lockfile --json --run-id 01RUN --workers\n\
+             elrio run --workers rnaseq\n\
+             bash -c elrio run something",
+        );
+        let l = look("000");
+        assert!(!l.answers);
+        assert_eq!(l.runs, ["01RUN", "a run started on the machine"]);
+        // Not even a refusal is silence; an error of its own is.
+        assert!(look("401").answers);
+        assert!(!look("503").answers);
+        put("ps", "/sbin/init");
+        assert_eq!(look("000"), Look::default());
+    }
+
+    #[test]
+    fn a_repair_says_what_it_goes_by_and_what_it_may_end() {
+        let seen = repair_words(&Machine::Seen(Vec::new()), true);
+        assert!(seen.contains("your rights in AWS alone"), "{seen}");
+        assert!(!seen.contains("ends"), "{seen}");
+        let unseen = repair_words(&Machine::Unseen, true);
+        assert!(
+            unseen.contains("a run still going there ends when it"),
+            "{unseen}"
+        );
+        assert!(repair_words(&Machine::Unseen, false).contains("EC2 console"));
+    }
+
+    #[test]
+    fn upgrade_keeps_every_setting_it_is_not_told_to_change() {
+        let current: BTreeMap<String, String> = [
+            ("AlertEmail", "alerts@example.com"),
+            ("AdminEmail", "admin@example.com"),
+            ("AdminName", "Admin"),
+            ("PublicAddress", "elrio.example.com"),
+            ("ZoneId", "Z1"),
+            ("AllowFrom", "203.0.113.7/32"),
+            ("Running", "true"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into_iter()
+        .collect();
+        let settings = Settings {
+            allow_from: Some("203.0.113.7, 198.51.100.0/24".to_owned()),
+            ..Settings::default()
+        };
+        let p = parameters(&names(), Some(&current), &settings, None, None, true).unwrap();
+        assert_eq!(
+            p["AllowFrom"],
+            Value::Set("203.0.113.7/32,198.51.100.0/24".to_owned())
+        );
+        for k in [
+            "AlertEmail",
+            "AdminEmail",
+            "AdminName",
+            "PublicAddress",
+            "ZoneId",
+        ] {
+            assert_eq!(p[k], Value::Keep, "{k}");
+        }
+        assert_eq!(p["Running"], Value::Set("true".to_owned()));
+        // Settings it has never had take the template's defaults.
+        assert!(!p.contains_key("MaxWorkers"));
+        // An install made before the settings were parameters needs the
+        // required ones once.
+        let err = parameters(
+            &names(),
+            Some(&BTreeMap::new()),
+            &Settings::default(),
+            None,
+            None,
+            true,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("--alert-email, --admin-email, --admin-name"),
+            "{err}"
+        );
+        // A new address comes with its zone, and needs the addresses allowed.
+        let moved = Settings {
+            address: Some("https://elrio.example.org/".to_owned()),
+            ..Settings::default()
+        };
+        let p = parameters(&names(), Some(&current), &moved, Some("Z2"), None, true).unwrap();
+        assert_eq!(
+            p["PublicAddress"],
+            Value::Set("elrio.example.org".to_owned())
+        );
+        assert_eq!(p["ZoneId"], Value::Set("Z2".to_owned()));
+        assert_eq!(p["AllowFrom"], Value::Keep);
+        let fresh = Settings {
+            alert_email: Some("a@example.com".to_owned()),
+            admin_email: Some("b@example.com".to_owned()),
+            admin_name: Some("B".to_owned()),
+            address: Some("elrio.example.org".to_owned()),
+            ..Settings::default()
+        };
+        let err = parameters(&names(), None, &fresh, Some("Z2"), None, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("--allow-from"), "{err}");
+    }
+
+    #[test]
+    fn taking_over_an_install_keeps_the_zones_its_network_is_in() {
+        // Our test install, made with scripts/deploy.sh, names its zones;
+        // "the region's first zones" would make AWS replace its subnets, and
+        // the database in them.
+        let old = r#"{"Resources": {
+            "VpcpublicSubnet2SubnetE34B022A": {"Type": "AWS::EC2::Subnet", "Properties": {"AvailabilityZone": "eu-west-1b"}},
+            "VpcpublicSubnet1Subnet2BB74ED7": {"Type": "AWS::EC2::Subnet", "Properties": {"AvailabilityZone": "eu-west-1a"}},
+            "Store1D2A845B": {"Type": "AWS::S3::Bucket", "Properties": {}}
+        }}"#;
+        assert_eq!(
+            zones_named(old.as_bytes()).as_deref(),
+            Some("eu-west-1a,eu-west-1b")
+        );
+        // A template that leaves the zones to the region names none.
+        let new = r#"{"Resources": {
+            "VpcpublicSubnet1Subnet2BB74ED7": {"Type": "AWS::EC2::Subnet", "Properties": {"AvailabilityZone": {"Fn::Select": [0, {"Fn::GetAZs": ""}]}}}
+        }}"#;
+        assert_eq!(zones_named(new.as_bytes()), None);
+        let settings = Settings {
+            alert_email: Some("a@example.com".to_owned()),
+            admin_email: Some("b@example.com".to_owned()),
+            admin_name: Some("B".to_owned()),
+            ..Settings::default()
+        };
+        let none = BTreeMap::new();
+        let p = parameters(
+            &names(),
+            Some(&none),
+            &settings,
+            None,
+            Some("eu-west-1a,eu-west-1b"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(p["Zones"], Value::Set("eu-west-1a,eu-west-1b".to_owned()));
+        // Once it has them, every later upgrade keeps them.
+        let kept: BTreeMap<String, String> = [("Zones", "eu-west-1a,eu-west-1b")]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .into_iter()
+            .collect();
+        let p = parameters(&names(), Some(&kept), &settings, None, None, true).unwrap();
+        assert_eq!(p["Zones"], Value::Keep);
+        // A new install leaves them to the region.
+        let p = parameters(&names(), None, &settings, None, None, false).unwrap();
+        assert!(!p.contains_key("Zones"));
+    }
+
+    #[test]
+    fn cloud_up_shows_what_it_creates_and_its_cost_before_creating_anything() {
+        let settings = Settings {
+            alert_email: Some("alerts@example.com".to_owned()),
+            admin_email: Some("admin@example.com".to_owned()),
+            admin_name: Some("Admin".to_owned()),
+            address: Some("elrio.example.com".to_owned()),
+            allow_from: Some("203.0.113.7".to_owned()),
+            ..Settings::default()
+        };
+        let p = parameters(&names(), None, &settings, Some("Z1"), None, false).unwrap();
+        assert_eq!(
+            p["Running"],
+            Value::Set("false".to_owned()),
+            "machines come second"
+        );
+        let text = up_preview(&UpPlan::Create, "elrio-lab", "us-east-1", "0.1.400", &p);
+        for want in [
+            "Set up elrio 0.1.400 as the install elrio-lab in us-east-1",
+            "https://elrio.example.com, reached only from 203.0.113.7/32",
+            "admin@example.com, gets an email with a first password",
+            "Budget alerts at $50 a month go to alerts@example.com",
+            "the database             about $12 a month",
+            "each worker              about $0.20 an hour while it runs",
+        ] {
+            assert!(text.contains(want), "{want:?} in\n{text}");
+        }
+        let err = parameters(&names(), None, &Settings::default(), None, None, false).unwrap_err();
+        assert!(err.to_string().contains("--alert-email"), "{err}");
+        assert!(check_name("elrio-lab").is_ok());
+        assert!(check_name("Elrio").is_ok());
+        assert!(check_name("lab").is_err());
+        assert!(check_name("elrio lab").is_err());
+    }
+
+    #[test]
+    fn cloud_up_brings_back_an_install_from_its_kept_data() {
+        let down = Stack {
+            status: "UPDATE_COMPLETE".to_owned(),
+            params: [("Running".to_owned(), "false".to_owned())].into(),
+            ..Stack::default()
+        };
+        assert_eq!(up_plan(None), UpPlan::Create);
+        assert_eq!(up_plan(Some(&down)), UpPlan::BringBack);
+        let up = Stack {
+            params: [("Running".to_owned(), "true".to_owned())].into(),
+            ..down.clone()
+        };
+        assert_eq!(up_plan(Some(&up)), UpPlan::AlreadyUp);
+        // An install from before the settings: running.
+        assert_eq!(up_plan(Some(&Stack::default())), UpPlan::AlreadyUp);
+        let failed = Stack {
+            status: "ROLLBACK_COMPLETE".to_owned(),
+            ..down.clone()
+        };
+        assert!(matches!(up_plan(Some(&failed)), UpPlan::Broken(_)));
+        // Bringing it back keeps every setting, and starts the machines.
+        let current: BTreeMap<String, String> = [
+            ("AlertEmail", "alerts@example.com"),
+            ("AdminEmail", "admin@example.com"),
+            ("AdminName", "Admin"),
+            ("Running", "false"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into_iter()
+        .collect();
+        let p = parameters(
+            &names(),
+            Some(&current),
+            &Settings::default(),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(p["AlertEmail"], Value::Keep);
+        assert_eq!(p["Running"], Value::Set("true".to_owned()));
+        let text = up_preview(&UpPlan::BringBack, "Elrio", "eu-west-1", "0.1.400", &p);
+        assert!(
+            text.contains("Its bucket, database and accounts are there"),
+            "{text}"
+        );
+        let gone = down_preview("Elrio", Some("https://elrio.example.com"));
+        assert!(gone.contains("Stays: the bucket"), "{gone}");
+        assert!(gone.contains("the load balancer"), "{gone}");
+    }
+
+    /// AWS's answers for a change to the setup, from this machine:
+    /// `answer(action, n)` is the body for the nth request of an action, or
+    /// none to drop the connection. Also every action asked for.
+    async fn fake_aws(
+        answer: impl Fn(&str, usize) -> Option<String> + Send + 'static,
+    ) -> (Aws, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let all = asked.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let mut s = s.unwrap();
+                s.set_read_timeout(Some(Duration::from_millis(500)))
+                    .unwrap();
+                let (mut text, mut buf) = (String::new(), [0; 65536]);
+                let action = loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    text.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    // CloudFormation names it in the body, SSM in a header.
+                    let after = |mark: &str, end: char| {
+                        let rest = text.split_once(mark)?.1;
+                        Some(rest.split_once(end)?.0.trim().to_owned())
+                    };
+                    if let Some(a) = after("AmazonSSM.", '\n').or_else(|| after("Action=", '&')) {
+                        break a;
+                    }
+                    if n == 0 {
+                        break String::new();
+                    }
+                };
+                let n = {
+                    let mut all = all.lock().unwrap();
+                    all.push(action.clone());
+                    all.iter().filter(|a| **a == action).count()
+                };
+                if let Some(body) = answer(&action, n) {
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            }
+        });
+        let conf = aws_config::defaults(aws_config::BehaviorVersion::latest())
+            .region(aws_config::Region::new("eu-west-1"))
+            .credentials_provider(aws_sdk_ssm::config::Credentials::new(
+                "test", "test", None, None, "test",
+            ))
+            .endpoint_url(url)
+            .load()
+            .await;
+        let aws = Aws {
+            conf,
+            role_arn: "arn:aws:iam::1:role/elrio-install".to_owned(),
+            region: "eu-west-1".to_owned(),
+        };
+        (aws, asked)
+    }
+
+    fn says(action: &str, result: &str) -> Option<String> {
+        Some(format!(
+            "<{action}Response xmlns=\"http://cloudformation.amazonaws.com/doc/2010-05-15/\"><{action}Result>{result}</{action}Result></{action}Response>"
+        ))
+    }
+
+    fn stack_is(status: &str) -> Option<String> {
+        says(
+            "DescribeStacks",
+            &format!(
+                "<Stacks><member><StackName>Elrio</StackName><CreationTime>2026-01-01T00:00:00Z</CreationTime><StackStatus>{status}</StackStatus></member></Stacks>"
+            ),
+        )
+    }
+
+    async fn upgrade_from_0_1(aws: &Aws) -> Result<()> {
+        let setup = Setup {
+            version_parameter: "/elrio/version".to_owned(),
+            ..Setup::default()
+        };
+        aws.change_setup("Elrio", &setup, "arn:change", Some("0.1.0"))
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_lost_connection_does_not_end_an_upgrade_that_aws_carries_on_with() {
+        let (aws, asked) = fake_aws(|action, n| match action {
+            "ExecuteChangeSet" => says(action, ""),
+            // Away for longer than one request is tried again for.
+            "DescribeStacks" if n <= 4 => None,
+            "DescribeStacks" if n == 5 => stack_is("UPDATE_IN_PROGRESS"),
+            "DescribeStacks" => stack_is("UPDATE_COMPLETE"),
+            _ => None,
+        })
+        .await;
+        upgrade_from_0_1(&aws).await.unwrap();
+        let asked = asked.lock().unwrap();
+        assert!(!asked.iter().any(|a| a == "PutParameter"), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn a_change_that_aws_took_without_its_answer_arriving_is_waited_for() {
+        let (aws, _) = fake_aws(|action, _| match action {
+            "DescribeChangeSet" => says(
+                action,
+                "<ExecutionStatus>EXECUTE_IN_PROGRESS</ExecutionStatus>",
+            ),
+            "DescribeStacks" => stack_is("UPDATE_COMPLETE"),
+            _ => None,
+        })
+        .await;
+        upgrade_from_0_1(&aws).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_that_cannot_see_how_it_ends_undoes_nothing() {
+        for gone in [true, false] {
+            let (aws, asked) = fake_aws(move |action, _| match action {
+                "ExecuteChangeSet" => says(action, ""),
+                "DescribeStacks" if !gone => stack_is("UPDATE_IN_PROGRESS"),
+                _ => None,
+            })
+            .await;
+            let e = upgrade_from_0_1(&aws).await.unwrap_err();
+            assert!(still_changing(&e), "{e:#}");
+            assert!(e.to_string().contains("nothing was put back"), "{e:#}");
+            let asked = asked.lock().unwrap();
+            assert!(!asked.iter().any(|a| a == "PutParameter"), "{asked:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_that_aws_put_back_puts_the_version_back_too() {
+        // AWS put the old setup back, or never began the change.
+        for began in [true, false] {
+            let (aws, asked) = fake_aws(move |action, _| match action {
+                "ExecuteChangeSet" if began => says(action, ""),
+                "DescribeChangeSet" => says(action, "<ExecutionStatus>AVAILABLE</ExecutionStatus>"),
+                "DescribeStacks" => stack_is("UPDATE_ROLLBACK_COMPLETE"),
+                "PutParameter" => Some("{\"Version\":2}".to_owned()),
+                _ => None,
+            })
+            .await;
+            let e = upgrade_from_0_1(&aws).await.unwrap_err();
+            assert!(!still_changing(&e), "{e:#}");
+            let asked = asked.lock().unwrap();
+            assert!(asked.iter().any(|a| a == "PutParameter"), "{asked:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")] // `touch -d` as on the server machine
+    #[test]
+    fn a_hold_for_the_change_outlasts_the_laptop_that_asked_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let held_for = |ahead| {
+            let script =
+                hold_script(ahead).replace(crate::machine::RUN_DIR, dir.path().to_str().unwrap());
+            let ok = std::process::Command::new("sh")
+                .args(["-c", &script])
+                .status();
+            assert!(ok.unwrap().success());
+            let made = std::fs::metadata(dir.path().join(crate::machine::HELD)).unwrap();
+            let after = |t| crate::machine::holds(&made, std::time::SystemTime::now() + t);
+            (0..300)
+                .take_while(|m| after(Duration::from_secs(m * 60)))
+                .count()
+        };
+        assert_eq!(held_for(Duration::ZERO), 15);
+        // Longer than this command looks at a change, and AWS's 20 minutes
+        // for a new machine.
+        assert_eq!(held_for(crate::machine::HELD_FOR_THE_CHANGE), 135);
+    }
+}

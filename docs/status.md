@@ -1,0 +1,63 @@
+# Status
+
+elrio is new, and the only install anyone uses is our own test install on AWS. This
+page says what works, what we have only tried in tests, and what is missing. We
+update it whenever one of these changes.
+
+## What works
+
+| | |
+|---|---|
+| Run a pipeline on a laptop, once per sample, lane, tumour and normal pair, or chromosome | Works on Linux. Tested on a Mac from time to time |
+| Build containers from a list of packages | Works |
+| Reuse results from a run you name, and resume a failed one | Works |
+| Trace a file back to its inputs, and compare two runs | Works |
+| Web pages for starting, following and stopping runs | Works |
+| Agents, through Claude Code, Claude Desktop or any other MCP client | Works |
+| Projects, analyses and sign-off | Works |
+| Sign-in through a company's account, and three roles | Works |
+| Files in S3 | Works |
+| Install, upgrade and take down on AWS | Upgrades are used on our own install. Setting up from nothing with `elrio cloud up`, and `elrio cloud down`, have only been tested without AWS |
+| Many machines on AWS | Works. On our own install, on 27 December 2026, a machine that failed was replaced during a run, and a small run ended while a big one was still going. A run also carried on when the database restarted. A machine's limits of 24 hours and 3 days have only been tested without AWS |
+
+"Works" means that automated tests cover it. They run on Linux before every change is
+merged, with real containers, a real Postgres and an imitation of S3.
+
+## How we checked the science
+
+- **RNA-seq at full size.** We compared gene counts for 8 human samples with the ones
+  nf-core publishes. Between 86% and 95% of genes were identical, and 99.9% were within
+  one read. [How we did it](../deploy/aws/runs/rnaseq-nfcore/README.md).
+- **Two small pipelines with known answers.** The
+  [expression](../examples/expression/README.md) example has two genes that change, and
+  the [variants](../examples/variants/README.md) example has three mutations. A test
+  runs each pipeline and checks that it finds those and nothing else.
+- **Whether tools repeat exactly.** [We ran common
+  tools](../examples/determinism-survey/README.md) again on the same machine and on
+  two others, to see which give the same bytes.
+
+## Limits you may run into
+
+- You write the pipeline file yourself, or ask an AI agent to. elrio can't read
+  Nextflow, Snakemake or WDL.
+- A run stops if the computer that started it does. On AWS that is the server machine.
+  Steps that finished are kept, but somebody has to notice and resume the run. [Another
+  machine taking over](https://github.com/elrio-io/elrio/issues/111) is planned.
+- If one input can't be copied, the [whole run
+  stops](https://github.com/elrio-io/elrio/issues/105), including steps that don't need it.
+- A pipeline can't decide while running how many steps to start.
+- AWS is the only cloud, and S3 the only remote storage. Other clouds are
+  [planned](https://github.com/elrio-io/elrio/issues/71).
+- There is no ready-made program for ARM Linux, and nobody has tried Windows.
+- Results are downloaded one file at a time.
+- Old runs are never deleted, so storage keeps growing.
+- `elrio compare` says that two files differ, and not by how much.
+- You can't yet change what a role or an agent is allowed to do.
+- The database's tables and the file formats may still change. An upgrade carries your
+  data over.
+- Nobody outside the project has reviewed its security.
+
+## Not built yet
+
+[Issue 70](https://github.com/elrio-io/elrio/issues/70) lists what we are building next,
+in order. We keep plans there and nowhere else, because two lists soon disagree.

@@ -1,0 +1,330 @@
+// A run's page (ARCHITECTURE.md §15): the header,
+// the failure banner, one row per step, and a step's samples or details
+// when it is opened. Real-size runs of 96 samples come from the fixture.
+import { expect, test } from "@playwright/test";
+import { fixture, noBrowserErrors, runAt, startRun } from "./fixture";
+
+const row = (name: string) => `[data-step="${name}"]`;
+const open = (name: string) => `${row(name)} > button[aria-expanded]`;
+
+test("steps_change_state_on_an_open_page", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = noBrowserErrors(page);
+  const { run, done, release } = await startRun("held");
+  await page.goto(`/runs/${run}`);
+  await expect(page.locator(row("repeat"))).toHaveAttribute("data-tone", "run");
+  release();
+  await done;
+  // The page follows the run: no reload. Every step runs.
+  await expect(page.locator(row("repeat"))).toHaveAttribute("data-tone", "ok", { timeout: 5_000 });
+  await expect(page.locator(row("count"))).toHaveAttribute("data-tone", "ok");
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded");
+  expect(errors).toEqual([]);
+});
+
+test("a_run_is_stopped_from_its_page", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = noBrowserErrors(page);
+  const { run, done } = await startRun("held");
+  await page.goto(`/runs/${run}`);
+  const state = page.locator('[data-field="run-state"]');
+  await expect(state).toHaveText("Running");
+  // It asks first, and changing one's mind stops nothing.
+  await page.getByRole("button", { name: "Stop this run" }).click();
+  await expect(page.locator('[data-field="stop-run"]')).toContainText("What it has finished is kept");
+  await page.getByRole("button", { name: "Let it go on" }).click();
+  await expect(page.locator('[data-field="stop-run"]')).toHaveCount(0);
+  await expect(state).toHaveText("Running");
+  await page.getByRole("button", { name: "Stop this run" }).click();
+  await page.getByRole("button", { name: "Stop the run" }).click();
+  await done;
+  await expect(state).toHaveText("Cancelled");
+  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Stopped by someone on the web page");
+  await expect(page.locator(row("repeat"))).toContainText("cancelled");
+  await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("a_run_that_does_not_stop_says_so", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { run, done, release } = await startRun("held");
+  // As one of an older elrio, which never hears that it should stop.
+  const stop = { by: { type: "operator" }, ts_ms: Date.now() - 5 * 60_000 };
+  await page.route(/\/api\/v1\/runs\/[^/]+$/, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), stop } });
+  });
+  await page.goto(`/runs/${run}`);
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Stopping");
+  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Asked to stop by the operator");
+  await expect(page.locator('[data-field="still-stopping"]')).toContainText("older version of elrio");
+  await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
+  release();
+  await done;
+});
+
+test("a_finished_run_and_a_server_that_only_reads_offer_no_stop", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto(`/runs/${runAt("ok")}`);
+  await expect(page.getByRole("button", { name: "Change the title" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
+  const { run, done, release } = await startRun("held");
+  // Nothing on the page shows that it has heard what this server allows.
+  // One more button, which only that answer brings, says when to look.
+  await page.route("**/api/v1/permissions", async (route) => {
+    const response = await route.fetch();
+    const answer = await response.json();
+    await route.fulfill({ response, json: { ...answer, can: [...(answer.can ?? []), "title-run"] } });
+  });
+  await page.goto(`${fixture().url_no_launch}/runs/${run}`);
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Running");
+  await expect(page.getByRole("button", { name: "Change the title" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
+  release();
+  await done;
+});
+
+test("a_run_that_has_yet_to_start_is_stopped_from_its_page", async ({ page }) => {
+  const run = "01K00000000000000000000000";
+  let stopped = false;
+  const launch = () => ({
+    run_id: run,
+    pipeline: "rnaseq",
+    state: stopped ? "stopped" : "waiting",
+    waiting_for: [],
+    asked_ms: Date.now(),
+    ...(stopped ? { stopped_by: { type: "web_page" } } : {}),
+  });
+  await page.route(`**/api/v1/launches/${run}`, (route) => route.fulfill({ json: launch() }));
+  await page.route(`**/api/v1/runs/${run}/stop`, (route) => {
+    stopped = true;
+    return route.fulfill({ json: { run_id: run, number: null } });
+  });
+  await page.goto(`/runs/${run}`);
+  await expect(page.locator('[data-field="launch-state"]')).toHaveText("Waiting for an upgrade");
+  await page.getByRole("button", { name: "Stop this run" }).click();
+  await expect(page.locator('[data-field="stop-run"]')).toContainText("It has not started, and then never does");
+  await page.getByRole("button", { name: "Stop the run" }).click();
+  await expect(page.locator('[data-field="launch-state"]')).toHaveText("Stopped");
+  await expect(page.locator('[data-field="launch-stopped"]')).toHaveText("Stopped by someone on the web page before it started. Nothing ran.");
+});
+
+test("a_run_of_96_rows_shows_each_step_as_one_row", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const errors = noBrowserErrors(page);
+  await page.goto(`/runs/${fixture().runs.wide_ok}`);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(`${fixture().numbers.wide_ok} · wide 1.0`);
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded");
+  await expect(page.locator("[data-step]")).toHaveCount(3);
+  await expect(page.locator(row("trim"))).toContainText("96 of 96 done");
+  await expect(page.locator(`${row("trim")} [role="progressbar"]`)).toHaveAttribute("aria-valuenow", "96");
+  await expect(page.locator(row("merge"))).toContainText("succeeded");
+  // In the order they ran.
+  const order = await page.locator("[data-step]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-step")));
+  expect(order).toEqual(["trim", "quant", "merge"]);
+  await expect(page.getByText("3 steps · 193 tasks")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("a_failed_run_lists_each_failed_task_with_its_reason", async ({ page }) => {
+  const run = fixture().runs.wide_failed;
+  await page.goto(`/runs/${run}`);
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Failed");
+  const banner = page.locator('[data-field="failures"]');
+  await expect(banner).toContainText("3 tasks failed in quant, so merge did not run");
+  const rows = banner.locator("[data-failed]");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText("exited with code 3");
+  await expect(rows.first().getByRole("link", { name: "SRX1603405_heart_rep2" })).toHaveAttribute(
+    "href",
+    `/runs/${runAt("wide_failed")}/steps/quant/SRX1603405_heart_rep2`,
+  );
+  await expect(page.locator(row("quant"))).toContainText("93 done · 3 failed");
+  await expect(page.locator(row("quant"))).toHaveAttribute("data-tone", "bad");
+  await expect(page.locator(row("merge"))).toContainText("not run");
+});
+
+test("opening_a_step_lists_its_tasks_and_filters_by_state", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`/runs/${fixture().runs.wide_failed}`);
+  // The step with failures is open already.
+  await expect(page.locator(open("quant"))).toHaveAttribute("aria-expanded", "true");
+  const samples = page.locator(`${row("quant")} [data-task]`);
+  await expect(samples).toHaveCount(96);
+  const box = page.locator(`${row("quant")} [role="rowgroup"]`).nth(1);
+  expect(await box.evaluate((el) => el.scrollHeight > el.clientHeight + 10)).toBe(true);
+  await page.locator(row("quant")).getByRole("button", { name: "Failed 3" }).click();
+  await expect(samples).toHaveCount(3);
+  await expect(samples.first()).toContainText("exited with code 3");
+  await page.locator(row("quant")).getByRole("button", { name: "Done 93" }).click();
+  await expect(samples).toHaveCount(93);
+  // Another step opens in its place.
+  await page.locator(open("trim")).click();
+  await expect(page.locator(open("trim"))).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(`${row("trim")} [data-task]`)).toHaveCount(96);
+  await expect(page.locator(open("quant"))).toHaveAttribute("aria-expanded", "false");
+  // A step that did not run cannot be opened.
+  await expect(page.locator(open("merge"))).toBeDisabled();
+});
+
+test("fanned_out_steps_are_grouped", async ({ page }) => {
+  await page.goto(`/runs/${fixture().runs.fanout}`);
+  await expect(page.locator(row("count"))).toContainText("3 of 3 done");
+  await page.locator(open("count")).click();
+  for (const sample of ["alpha", "beta", "gamma"]) {
+    await expect(page.locator(`${row("count")} [data-task="${sample}"]`)).toContainText("succeeded");
+  }
+  // A step run once has no list of tasks.
+  await expect(page.locator(row("report"))).toContainText("once");
+});
+
+test("a_failed_step_shows_why", async ({ page }) => {
+  await page.goto(`/runs/${fixture().runs.failed}`);
+  await expect(page.locator('[data-field="run-reason"]')).toHaveText("a step failed: count");
+  // The failed step is open already, with its details.
+  const count = page.locator(row("count"));
+  await expect(count.locator('[data-field="state"]')).toHaveText("failed");
+  await expect(count.locator('[data-field="reason"]')).toHaveText("exited with code 3");
+  await expect(count.locator('[data-field="stderr"]')).toContainText("could not read the counts");
+});
+test("a_running_steps_memory_is_shown_against_its_request", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { run, done, release } = await startRun("held");
+  // A plain process is measured only when it ends, so the stream is given
+  // the reading a container on a Linux worker sends: 600 MB of 1,000 MB.
+  await page.route("**/api/v1/runs/*/events", async (route) => {
+    const view = (await (await fetch(`${fixture().url}/api/v1/runs/${run}`)).json()) as {
+      steps: Record<string, { attempts: { id: string }[] }>;
+    };
+    const attempt = view.steps["repeat"]?.attempts.at(-1)?.id;
+    const reading = {
+      step: "repeat",
+      reading: {
+        attempt,
+        seq: 99,
+        ts_ms: Date.now(),
+        reading: {
+          elapsed_ms: 5000,
+          memory_bytes: { accuracy: "exact", value: 600 * 2 ** 20 },
+          memory_peak_bytes: { accuracy: "exact", value: 600 * 2 ** 20 },
+        },
+        requested: { cpus: 1, memory_mb: 1000 },
+      },
+    };
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      body: `event: reading\ndata: ${JSON.stringify(reading)}\n\n`,
+    });
+  });
+  await page.goto(`/runs/${run}`);
+  // The running step is open already.
+  const repeat = page.locator(row("repeat"));
+  await expect(repeat.locator('[data-field="state"]')).toHaveText("running");
+  await expect(repeat.locator('[data-field="memory"]')).toHaveText("memory 600 MB of 1,000 MB");
+  // The page asks again and again, so an answer may be on its way.
+  await page.unrouteAll({ behavior: "wait" });
+  release();
+  await done;
+});
+
+test("a_running_steps_memory_leaves_out_file_cache", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { run, done, release } = await startRun("held");
+  // A container on a Linux worker reading a big file: 1,950 MB counted
+  // against it, of which only 210 MB is memory in use.
+  await page.route("**/api/v1/runs/*/events", async (route) => {
+    const view = (await (await fetch(`${fixture().url}/api/v1/runs/${run}`)).json()) as {
+      steps: Record<string, { attempts: { id: string }[] }>;
+    };
+    const attempt = view.steps["repeat"]?.attempts.at(-1)?.id;
+    const reading = {
+      step: "repeat",
+      reading: {
+        attempt,
+        seq: 99,
+        ts_ms: Date.now(),
+        reading: {
+          elapsed_ms: 5000,
+          memory_bytes: { accuracy: "exact", value: 1950 * 2 ** 20 },
+          memory_peak_bytes: { accuracy: "exact", value: 1950 * 2 ** 20 },
+          memory_in_use_bytes: { accuracy: "sampled", value: 210 * 2 ** 20 },
+          memory_in_use_peak_bytes: { accuracy: "sampled", value: 210 * 2 ** 20 },
+        },
+        requested: { cpus: 1, memory_mb: 2000 },
+      },
+    };
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      body: `event: reading\ndata: ${JSON.stringify(reading)}\n\n`,
+    });
+  });
+  await page.goto(`/runs/${run}`);
+  // The running step is open already.
+  const repeat = page.locator(row("repeat"));
+  await expect(repeat.locator('[data-field="state"]')).toHaveText("running");
+  await expect(repeat.locator('[data-field="memory"]')).toHaveText("memory 210 MB of 2,000 MB (1,950 MB with file cache)");
+  // The page asks again and again, so an answer may be on its way.
+  await page.unrouteAll({ behavior: "wait" });
+  release();
+  await done;
+});
+
+test("a_running_step_without_a_reading_says_so", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { run, done, release } = await startRun("held");
+  await page.goto(`/runs/${run}`);
+  // Never "?": a figure, the peak, or what the step asked for.
+  await expect(page.locator(`${row("repeat")} [data-field="memory"]`)).toHaveText(
+    /^(memory \d+ MB of 100 MB|peak memory \d+ MB of 100 MB|memory not measured yet \(asked for 100 MB\))$/,
+    { timeout: 20_000 },
+  );
+  release();
+  await done;
+});
+
+test("a_lost_run_says_where_it_ran", async ({ page }) => {
+  await page.goto(`/runs/${fixture().runs.lost}`);
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Lost");
+  const lost = page.locator('[data-field="lost"]');
+  await expect(lost).toContainText("orchestrator stopped before it finished");
+  await expect(lost).toContainText("orchestrator-1");
+  await expect(lost).toContainText("last seen");
+});
+
+test("a_reused_step_says_where_it_came_from", async ({ page }) => {
+  const { reused, ok } = fixture().runs;
+  await page.goto(`/runs/${reused}`);
+  await page.locator(open("repeat")).click();
+  const repeat = page.locator(row("repeat"));
+  await expect(repeat).toContainText("reused");
+  await expect(repeat).toContainText(`from ${ok.slice(0, 8)}`);
+  await expect(page.locator('[data-field="reuse-from"]')).toHaveText(`Reuses steps from run ${ok}`);
+});
+
+test("a_run_that_no_worker_machine_can_start_for_says_why", async ({ page }) => {
+  // Only AWS refuses a machine; here the answer is the server's.
+  // The page moves on to the run's number, so any run's address.
+  let refused = false;
+  await page.route(/\/api\/v1\/runs\/[^/?]+$/, async (route) => {
+    const res = await route.fetch();
+    const view = await res.json();
+    view.state = "running";
+    view.inputs = { ...view.inputs, total: 2, copied: 0, waiting_for_worker: 2 };
+    if (refused) view.no_workers = "AWS starts no worker machine: this AWS account is not allowed enough processors for one (8).";
+    await route.fulfill({ response: res, json: view });
+  });
+  await page.clock.install();
+  await page.goto(`/runs/${fixture().runs.wide_ok}`);
+  await expect(page.locator('[data-field="inputs-waiting"]')).toContainText("waiting for a worker");
+  // AWS says no a little later, which is nothing in the run's history.
+  refused = true;
+  await page.clock.runFor(31_000);
+  await expect(page.locator('[data-field="no-workers"]')).toContainText("not allowed enough processors");
+  // It no longer says that a machine is starting.
+  await expect(page.locator('[data-field="inputs-waiting"]')).toHaveCount(0);
+  // The page asks again by itself: a request still open must not fail the
+  // next test.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});

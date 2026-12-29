@@ -1,0 +1,9 @@
+sample,fastq_1,fastq_2,strandedness
+SRX1603392_T1,s3://ngi-igenomes/test-data/rnaseq/SRX1603392_T1_1.fastq.gz,s3://ngi-igenomes/test-data/rnaseq/SRX1603392_T1_2.fastq.gz,reverse
+SRX1603393_T1,s3://ngi-igenomes/test-data/rnaseq/SRX1603393_T1_1.fastq.gz,s3://ngi-igenomes/test-data/rnaseq/SRX1603393_T1_2.fastq.gz,reverse
+SRX1603629_T1,s3://ngi-igenomes/test-data/rnaseq/SRX1603629_T1_1.fastq.gz,s3://ngi-igenomes/test-data/rnaseq/SRX1603629_T1_2.fastq.gz,reverse
+SRX1603630_T1,s3://ngi-igenomes/test-data/rnaseq/SRX1603630_T1_1.fastq.gz,s3://ngi-igenomes/test-data/rnaseq/SRX1603630_T1_2.fastq.gz,reverse
+SRX2370468_T1,s3://ngi-igenomes/test-data/rnaseq/SRX2370468_T1_1.fastq.gz,s3://ngi-igenomes/test-data/rnaseq/SRX2370468_T1_2.fastq.gz,reverse
+SRX2370469_T1,s3://ngi-igenomes/test-data/rnaseq/SRX2370469_T1_1.fastq.gz,s3://ngi-igenomes/test-data/rnaseq/SRX2370469_T1_2.fastq.gz,reverse
+SRX2370490_T1,s3://ngi-igenomes/test-data/rnaseq/SRX2370490_T1_1.fastq.gz,s3://ngi-igenomes/test-data/rnaseq/SRX2370490_T1_2.fastq.gz,reverse
+SRX2370491_T1,s3://ngi-igenomes/test-data/rnaseq/SRX2370491_T1_1.fastq.gz,s3://ngi-igenomes/test-data/rnaseq/SRX2370491_T1_2.fastq.gz,reverse

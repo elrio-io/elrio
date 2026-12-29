@@ -1,0 +1,33 @@
+name: macOS
+
+# Not part of per-push CI: production workers run Linux, developers run the
+# suite locally on macOS, and Linux CI already checks the golden hashes that
+# were generated on macOS. Trigger manually from the Actions tab when needed.
+
+on:
+  workflow_dispatch:
+
+# Each job can only read the code, unless it says otherwise.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Postgres
+        run: |
+          brew install postgresql@17
+          brew services start postgresql@17
+          for i in $(seq 1 30); do "$(brew --prefix postgresql@17)/bin/pg_isready" && break; sleep 1; done
+          "$(brew --prefix postgresql@17)/bin/createdb" elrio
+      - run: cargo test --workspace --locked
+        env:
+          ELRIO_TEST_PG_URL: postgres://runner@localhost:5432/elrio

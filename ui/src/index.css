@@ -1,0 +1,128 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter/wght.css";
+@import "@fontsource-variable/jetbrains-mono/wght.css";
+
+/*
+ * Anything that acts on a click shows the pointing hand. Tailwind's reset
+ * gives buttons the arrow; a disabled control keeps its own cursor.
+ */
+@layer base {
+  button:not(:disabled),
+  select:not(:disabled),
+  summary,
+  [role="button"]:not([aria-disabled="true"]),
+  input:is([type="radio"], [type="checkbox"]):not(:disabled),
+  label:has(> input:is([type="radio"], [type="checkbox"]):not(:disabled)) {
+    cursor: pointer;
+  }
+}
+
+/*
+ * The design tokens (ui/STYLE.md): every colour, size and
+ * font the interface uses, light by default and dark when the system asks.
+ * Pages and components use these through Tailwind's classes only.
+ */
+@theme {
+  --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-md: 14px;
+  --text-md--line-height: 20px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  /* Named heights: a scrolling box, a log, a file's text. */
+  --spacing-box: 20rem;
+  --spacing-box-tall: 28rem;
+  --spacing-log: 60vh;
+  --spacing-text: 50vh;
+  --spacing-sidebar: 13.5rem;
+  --spacing-square: 14px;
+  --spacing-wide: 52rem;
+
+  --color-canvas: #f7f8fa;
+  --color-surface: #ffffff;
+  --color-subtle: #f8fafc;
+  --color-ink: #0f172a;
+  --color-ink-2: #334155;
+  --color-muted: #5b6676;
+  --color-line: #e5e7eb;
+  --color-line-strong: #d1d5db;
+  --color-accent: #0f172a;
+  --color-on-accent: #ffffff;
+  --color-link: #1d4ed8;
+  --color-selected: #eef2ff;
+  --color-selected-ink: #1e3a8a;
+
+  --color-ok: #16a34a;
+  --color-ok-ink: #15803d;
+  --color-ok-soft: #f0fdf4;
+  --color-ok-line: #bbf7d0;
+  --color-run: #2563eb;
+  --color-run-ink: #1d4ed8;
+  --color-run-soft: #eff6ff;
+  --color-run-line: #bfdbfe;
+  --color-bad: #dc2626;
+  --color-bad-ink: #b91c1c;
+  --color-bad-soft: #fef2f2;
+  --color-bad-line: #fecaca;
+  --color-warn: #f59e0b;
+  --color-warn-ink: #92400e;
+  --color-warn-soft: #fffbeb;
+  --color-warn-line: #fde68a;
+  --color-wait: #e2e8f0;
+  --color-wait-line: #cbd5e1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-canvas: #121417;
+    --color-surface: #191c21;
+    --color-subtle: #1f2329;
+    --color-ink: #e6e8eb;
+    --color-ink-2: #c6cbd2;
+    --color-muted: #9aa3ad;
+    --color-line: #2c3138;
+    --color-line-strong: #3d434c;
+    --color-accent: #e6e8eb;
+    --color-on-accent: #121417;
+    --color-link: #8ab4ff;
+    --color-selected: #1f2a44;
+    --color-selected-ink: #c3d4ff;
+
+    --color-ok: #22c55e;
+    --color-ok-ink: #6ad59a;
+    --color-ok-soft: #10261a;
+    --color-ok-line: #1f5236;
+    --color-run: #3b82f6;
+    --color-run-ink: #8ab4ff;
+    --color-run-soft: #111d36;
+    --color-run-line: #24427a;
+    --color-bad: #ef4444;
+    --color-bad-ink: #ff958c;
+    --color-bad-soft: #2c1416;
+    --color-bad-line: #6a2a2d;
+    --color-warn: #f59e0b;
+    --color-warn-ink: #f0c060;
+    --color-warn-soft: #2b2210;
+    --color-warn-line: #5f4a19;
+    --color-wait: #2c3138;
+    --color-wait-line: #454c56;
+  }
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  line-height: var(--text-sm--line-height);
+}

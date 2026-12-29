@@ -1,0 +1,675 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lockfile",
+  "description": "The output of resolution: the hashed [`Plan`] plus host-specific bindings\nthat are deliberately excluded from the plan hash.",
+  "type": "object",
+  "properties": {
+    "bindings": {
+      "description": "Host path or `s3://` URL of each source file. Not hashed.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$": {
+          "type": "string"
+        }
+      }
+    },
+    "image_refs": {
+      "description": "Where each container step's image can be pulled from: an immutable\n`repo@sha256:…` when the registry provides one, else the reference it\nwas resolved from. Not hashed.",
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$": {
+          "type": "string"
+        }
+      }
+    },
+    "pipeline": {
+      "description": "The supported pipeline this plan was launched as, if any\n(ARCHITECTURE.md §17). Not hashed.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Name"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pipeline_version": {
+      "description": "Exactly which pipeline this plan came from: its catalogue version or\nsnapshot, and where that was taken from. Not hashed.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PipelineRef"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "plan": {
+      "$ref": "#/$defs/Plan"
+    },
+    "plan_hash": {
+      "$ref": "#/$defs/Digest"
+    },
+    "resources": {
+      "description": "Scheduling resources per step. Not hashed.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$": {
+          "$ref": "#/$defs/Resources"
+        }
+      }
+    },
+    "samplesheets": {
+      "description": "Where each samplesheet was read from: an absolute host path or an\n`s3://` URL. Not hashed.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+          "type": "string"
+        }
+      }
+    },
+    "scheme": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "versions": {
+      "description": "Object version pinned for each S3 source, where the bucket is\nversioned. Not hashed.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "scheme",
+    "plan_hash",
+    "plan",
+    "bindings",
+    "resources"
+  ],
+  "$defs": {
+    "Cell": {
+      "description": "One column's value for one group.",
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "description": "Pinned files, one per row of the group that names one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceId"
+          }
+        }
+      ]
+    },
+    "CommandTemplate": {
+      "description": "The command a task runs, with `{params.X}`, `{inputs.X}` and `{outputs.X}`\nplaceholders. `{{` and `}}` are literal braces.",
+      "oneOf": [
+        {
+          "description": "Executed directly, without a shell.",
+          "type": "object",
+          "properties": {
+            "argv": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "argv"
+          ]
+        },
+        {
+          "description": "Run by `/bin/sh -eu`. The step fails as soon as a command fails,\nincluding any tool in a pipe. Write `|| true` after one that may fail.",
+          "type": "object",
+          "properties": {
+            "script": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "script"
+          ]
+        }
+      ]
+    },
+    "Determinism": {
+      "description": "How an output's reproducibility is judged (ARCHITECTURE.md §8).",
+      "oneOf": [
+        {
+          "description": "Byte-identical across runs.",
+          "type": "string",
+          "const": "bit_exact"
+        },
+        {
+          "description": "Identical after applying the named normaliser.",
+          "type": "object",
+          "properties": {
+            "normalised": {
+              "type": "object",
+              "properties": {
+                "normaliser": {
+                  "$ref": "#/$defs/NormaliserId"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "normaliser"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "normalised"
+          ]
+        }
+      ]
+    },
+    "Digest": {
+      "description": "BLAKE3 digest, lowercase hex.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Name": {
+      "description": "Identifier for a step, input, output or param.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+    },
+    "NormaliserId": {
+      "description": "Normaliser name and version, `<name>@<version>`.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*@[0-9]+$"
+    },
+    "OutputDecl": {
+      "type": "object",
+      "properties": {
+        "determinism": {
+          "$ref": "#/$defs/Determinism",
+          "default": "bit_exact"
+        },
+        "kind": {
+          "$ref": "#/$defs/OutputKind",
+          "default": "file"
+        },
+        "path": {
+          "description": "Path under `out/`.",
+          "$ref": "#/$defs/RelPath"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ]
+    },
+    "OutputKind": {
+      "type": "string",
+      "enum": [
+        "file",
+        "dir"
+      ]
+    },
+    "ParamValue": {
+      "description": "A param value. Floats are deliberately unsupported (ARCHITECTURE.md §3.2):\npass decimals as strings.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer",
+          "format": "int64"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "PipelineRef": {
+      "description": "Which pipeline a run ran: a catalogue version, or a snapshot taken for\nthat run alone.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The pipeline's name, when it came from the catalogue.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/PipelineSource"
+        },
+        "tree": {
+          "description": "The snapshot's fingerprint: a folder tree in the store.",
+          "$ref": "#/$defs/Digest"
+        },
+        "version": {
+          "description": "Its version in the catalogue; absent when it was not in it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tree",
+        "source"
+      ]
+    },
+    "PipelineSource": {
+      "description": "Where a pipeline's snapshot was taken from.",
+      "oneOf": [
+        {
+          "description": "A folder in a git repository, at one commit.",
+          "type": "object",
+          "properties": {
+            "asked_for": {
+              "description": "The tag, branch or commit that was asked for.",
+              "type": "string"
+            },
+            "commit": {
+              "description": "The full commit the revision pointed to.",
+              "type": "string"
+            },
+            "folder": {
+              "description": "The folder in the repository; empty for its top.",
+              "type": "string"
+            },
+            "repository": {
+              "description": "As given, such as `github.com/your-lab/pipelines`.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "git"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "repository",
+            "folder",
+            "commit",
+            "asked_for"
+          ]
+        },
+        {
+          "description": "A folder on the machine that took the snapshot.",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "local"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "path"
+          ]
+        }
+      ]
+    },
+    "Plan": {
+      "description": "A fully pinned pipeline. Its canonical hash is the plan hash.\n\nFan-out is already expanded: every step here is one concrete task. Contains\nno host paths, image tags, timestamps or resources.",
+      "type": "object",
+      "properties": {
+        "scheme": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sources": {
+          "description": "Source files, pinned by content.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$": {
+              "$ref": "#/$defs/SourcePin"
+            }
+          }
+        },
+        "steps": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$": {
+              "$ref": "#/$defs/ResolvedStep"
+            }
+          }
+        },
+        "tables": {
+          "description": "Parsed tables (samplesheets), so the plan hash covers every value.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/ResolvedTable"
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scheme",
+        "sources",
+        "tables",
+        "steps"
+      ]
+    },
+    "PlanRef": {
+      "description": "`inputs.<source>` or `steps.<step-id>.outputs.<name>[/<path>]`.",
+      "type": "string",
+      "pattern": "^(inputs\\..+|steps\\..+\\.outputs\\.[A-Za-z_][A-Za-z0-9_]*(/.+)?)$"
+    },
+    "RelPath": {
+      "description": "Relative path inside the task working directory.",
+      "type": "string",
+      "pattern": "^(?!/)(?!.*(^|/)\\.{1,2}(/|$))(?!.*//)[^\\\\\\x00]+$"
+    },
+    "ResolvedEnv": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "container": {
+              "type": "object",
+              "properties": {
+                "image_digest": {
+                  "description": "The runtime's image ID, e.g. `sha256:…`.",
+                  "type": "string"
+                },
+                "platform": {
+                  "description": "e.g. `linux/amd64`.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "image_digest",
+                "platform"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "container"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "process": {
+              "type": "object",
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "process"
+          ]
+        }
+      ]
+    },
+    "ResolvedGate": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/StepId"
+        },
+        "equals": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "decision",
+        "equals"
+      ]
+    },
+    "ResolvedInput": {
+      "description": "An input: one file (or directory), or a list of them.",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResolvedItem"
+          }
+        },
+        "list": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "list",
+        "items"
+      ]
+    },
+    "ResolvedItem": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/PlanRef"
+        },
+        "stage_as": {
+          "$ref": "#/$defs/RelPath"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "stage_as"
+      ]
+    },
+    "ResolvedStep": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/CommandTemplate"
+        },
+        "env": {
+          "$ref": "#/$defs/ResolvedEnv"
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/ResolvedInput"
+            }
+          }
+        },
+        "kind": {
+          "$ref": "#/$defs/StepKind"
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/OutputDecl"
+            }
+          }
+        },
+        "params": {
+          "description": "Params with defaults applied.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/ParamValue"
+            }
+          }
+        },
+        "when": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResolvedGate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "env",
+        "command",
+        "inputs",
+        "params",
+        "outputs"
+      ]
+    },
+    "ResolvedTable": {
+      "description": "A table after grouping by its key column.",
+      "type": "object",
+      "properties": {
+        "groups": {
+          "description": "Each key's columns that have one value across its rows, its files,\nand its derived columns.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*$": {
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                  "$ref": "#/$defs/Cell"
+                }
+              }
+            }
+          }
+        },
+        "key": {
+          "description": "The key column.",
+          "$ref": "#/$defs/Name"
+        },
+        "rows": {
+          "description": "Every row, by key and then in samplesheet order, when some key's\nrows disagree on a column (such as `lane`), so that the plan hash\ncovers every value. Empty, and absent from the hash, otherwise.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                "$ref": "#/$defs/Cell"
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "groups"
+      ]
+    },
+    "Resources": {
+      "type": "object",
+      "properties": {
+        "cpus": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 1,
+          "minimum": 0
+        },
+        "memory_mb": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 1024,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "SourceId": {
+      "description": "source id",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$"
+    },
+    "SourcePin": {
+      "description": "How a source file is pinned in the plan.",
+      "anyOf": [
+        {
+          "description": "A local file, pinned by its BLAKE3 digest.",
+          "type": "object",
+          "properties": {
+            "digest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "size": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "digest",
+            "size"
+          ]
+        },
+        {
+          "description": "An object in S3, pinned at plan time by metadata only (no download).\nThe ETag changes whenever the content does; the BLAKE3 digest is\ncomputed when the object is first ingested. Location (bucket, key,\nversion) is in the lockfile's unhashed bindings.",
+          "type": "object",
+          "properties": {
+            "etag": {
+              "type": "string"
+            },
+            "size": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "etag",
+            "size"
+          ]
+        }
+      ]
+    },
+    "StepId": {
+      "description": "step id",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$"
+    },
+    "StepKind": {
+      "oneOf": [
+        {
+          "description": "An ordinary task.",
+          "type": "string",
+          "const": "task"
+        },
+        {
+          "description": "A task whose single output is a `DecisionRecord`.",
+          "type": "string",
+          "const": "decision"
+        }
+      ]
+    }
+  }
+}

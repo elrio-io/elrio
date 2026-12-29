@@ -1,0 +1,253 @@
+{
+  "scheme": 1,
+  "pipeline": "survey",
+  "inputs": {
+    "ref": {
+      "path": "data/ref.fa"
+    },
+    "reads_1": {
+      "path": "data/reads_1.fq.gz"
+    },
+    "reads_2": {
+      "path": "data/reads_2.fq.gz"
+    }
+  },
+  "steps": {
+    "fastp": {
+      "env": {
+        "container": {
+          "image": "quay.io/biocontainers/fastp:1.4.0--h43da1c4_0"
+        }
+      },
+      "command": {
+        "script": "fastp -i {inputs.r1} -I {inputs.r2} -o {outputs.r1} -O {outputs.r2} -j {outputs.json} -h {outputs.html} -w {params.threads}"
+      },
+      "inputs": {
+        "r1": {
+          "from": "inputs.reads_1",
+          "stage_as": "reads_1.fq.gz"
+        },
+        "r2": {
+          "from": "inputs.reads_2",
+          "stage_as": "reads_2.fq.gz"
+        }
+      },
+      "params": {
+        "threads": 4
+      },
+      "outputs": {
+        "r1": {
+          "path": "trimmed_1.fq.gz"
+        },
+        "r2": {
+          "path": "trimmed_2.fq.gz"
+        },
+        "json": {
+          "path": "fastp.json"
+        },
+        "html": {
+          "path": "fastp.html"
+        }
+      },
+      "resources": {
+        "cpus": 4,
+        "memory_mb": 3072
+      }
+    },
+    "fastp_t1": {
+      "env": {
+        "container": {
+          "image": "quay.io/biocontainers/fastp:1.4.0--h43da1c4_0"
+        }
+      },
+      "command": {
+        "script": "fastp -i {inputs.r1} -I {inputs.r2} -o {outputs.r1} -O {outputs.r2} -j {outputs.json} -h {outputs.html} -w {params.threads}"
+      },
+      "inputs": {
+        "r1": {
+          "from": "inputs.reads_1",
+          "stage_as": "reads_1.fq.gz"
+        },
+        "r2": {
+          "from": "inputs.reads_2",
+          "stage_as": "reads_2.fq.gz"
+        }
+      },
+      "params": {
+        "threads": 1
+      },
+      "outputs": {
+        "r1": {
+          "path": "trimmed_1.fq.gz"
+        },
+        "r2": {
+          "path": "trimmed_2.fq.gz"
+        },
+        "json": {
+          "path": "fastp.json"
+        },
+        "html": {
+          "path": "fastp.html"
+        }
+      },
+      "resources": {
+        "cpus": 1,
+        "memory_mb": 3072
+      }
+    },
+    "bwa_index": {
+      "env": {
+        "container": {
+          "image": "quay.io/biocontainers/bwa:0.7.19--h577a1d6_1"
+        }
+      },
+      "command": {
+        "script": "mkdir {outputs.index} && cp {inputs.ref} {outputs.index}/ref.fa && bwa index {outputs.index}/ref.fa"
+      },
+      "inputs": {
+        "ref": {
+          "from": "inputs.ref",
+          "stage_as": "ref.fa"
+        }
+      },
+      "outputs": {
+        "index": {
+          "path": "index",
+          "kind": "dir"
+        }
+      }
+    },
+    "bwa_mem": {
+      "env": {
+        "container": {
+          "image": "quay.io/biocontainers/bwa:0.7.19--h577a1d6_1"
+        }
+      },
+      "command": {
+        "script": "bwa mem -t {params.threads} -R '@RG\\tID:s1\\tSM:sample' {inputs.index}/ref.fa {inputs.r1} {inputs.r2} > {outputs.sam}"
+      },
+      "inputs": {
+        "index": {
+          "from": "steps.bwa_index.outputs.index",
+          "stage_as": "index"
+        },
+        "r1": {
+          "from": "steps.fastp.outputs.r1",
+          "stage_as": "r1.fq.gz"
+        },
+        "r2": {
+          "from": "steps.fastp.outputs.r2",
+          "stage_as": "r2.fq.gz"
+        }
+      },
+      "params": {
+        "threads": 4
+      },
+      "outputs": {
+        "sam": {
+          "path": "aln.sam"
+        }
+      },
+      "resources": {
+        "cpus": 4,
+        "memory_mb": 2048
+      }
+    },
+    "bwa_mem_t1": {
+      "env": {
+        "container": {
+          "image": "quay.io/biocontainers/bwa:0.7.19--h577a1d6_1"
+        }
+      },
+      "command": {
+        "script": "bwa mem -t {params.threads} -R '@RG\\tID:s1\\tSM:sample' {inputs.index}/ref.fa {inputs.r1} {inputs.r2} > {outputs.sam}"
+      },
+      "inputs": {
+        "index": {
+          "from": "steps.bwa_index.outputs.index",
+          "stage_as": "index"
+        },
+        "r1": {
+          "from": "steps.fastp.outputs.r1",
+          "stage_as": "r1.fq.gz"
+        },
+        "r2": {
+          "from": "steps.fastp.outputs.r2",
+          "stage_as": "r2.fq.gz"
+        }
+      },
+      "params": {
+        "threads": 1
+      },
+      "outputs": {
+        "sam": {
+          "path": "aln.sam"
+        }
+      },
+      "resources": {
+        "cpus": 1,
+        "memory_mb": 2048
+      }
+    },
+    "sort": {
+      "env": {
+        "container": {
+          "image": "quay.io/biocontainers/samtools:1.24--h9dcdb79_1"
+        }
+      },
+      "command": {
+        "script": "samtools sort -@ {params.threads} -T tmp/sort -o {outputs.bam} {inputs.sam} && samtools index {outputs.bam} {outputs.bai}"
+      },
+      "inputs": {
+        "sam": {
+          "from": "steps.bwa_mem.outputs.sam",
+          "stage_as": "aln.sam"
+        }
+      },
+      "params": {
+        "threads": 4
+      },
+      "outputs": {
+        "bam": {
+          "path": "sorted.bam"
+        },
+        "bai": {
+          "path": "sorted.bam.bai"
+        }
+      },
+      "resources": {
+        "cpus": 4,
+        "memory_mb": 2048
+      }
+    },
+    "call": {
+      "env": {
+        "container": {
+          "image": "quay.io/biocontainers/bcftools:1.24--h118bc1c_4"
+        }
+      },
+      "command": {
+        "script": "cp {inputs.ref} tmp/ref.fa && bcftools mpileup --no-version -f tmp/ref.fa {inputs.bam} | bcftools call --no-version -mv -Ov -o {outputs.vcf}"
+      },
+      "inputs": {
+        "ref": {
+          "from": "inputs.ref",
+          "stage_as": "ref.fa"
+        },
+        "bam": {
+          "from": "steps.sort.outputs.bam",
+          "stage_as": "sorted.bam"
+        },
+        "bai": {
+          "from": "steps.sort.outputs.bai",
+          "stage_as": "sorted.bam.bai"
+        }
+      },
+      "outputs": {
+        "vcf": {
+          "path": "calls.vcf"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+# cargo-nextest (ARCHITECTURE.md §13): CI's proof jobs run the tests with it,
+# because it runs every test binary at once where `cargo test` runs them one
+# after another. Results go to target/nextest/proof/junit.xml, which
+# .github/scripts/proof.mjs reads.
+[profile.proof]
+fail-fast = false
+# Say which tests are slow, so the log shows what to speed up next.
+slow-timeout = "30s"
+# Left out of a pull request's run unless it changes what they cover
+# (.github/scripts/changes.mjs); the scheduled run on main runs them all.
+# `pipeline_a…` takes over 4 minutes, most of it building a 1.4 GB R image:
+# longer than everything else on its machine.
+default-filter = 'not binary(=expression)'
+
+[profile.proof.junit]
+path = "junit.xml"

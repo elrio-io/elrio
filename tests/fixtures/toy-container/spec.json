@@ -1,0 +1,29 @@
+{
+  "scheme": 1,
+  "pipeline": "toy",
+  "inputs": {
+    "words": { "path": "data/words.txt" }
+  },
+  "steps": {
+    "repeat": {
+      "env": { "container": { "image": "alpine:3.20" } },
+      "command": { "script": "for i in $(seq {params.times}); do cat {inputs.src}; done > {outputs.out}" },
+      "inputs": { "src": { "from": "inputs.words", "stage_as": "words.txt" } },
+      "params": { "times": 3 },
+      "outputs": { "out": { "path": "repeated.txt" } }
+    },
+    "transform": {
+      "env": { "container": { "image": "alpine:3.20" } },
+      "command": { "script": "sleep {params.delay_s}; tr {params.from} {params.to} < {inputs.src} > {outputs.out}" },
+      "inputs": { "src": { "from": "steps.repeat.outputs.out" } },
+      "params": { "from": "a-z", "to": "A-Z", "delay_s": 0 },
+      "outputs": { "out": { "path": "transformed.txt" } }
+    },
+    "count": {
+      "env": { "container": { "image": "alpine:3.20" } },
+      "command": { "script": "wc -l < {inputs.src} | tr -d ' ' > {outputs.out}" },
+      "inputs": { "src": { "from": "steps.transform.outputs.out" } },
+      "outputs": { "out": { "path": "counts.txt" } }
+    }
+  }
+}

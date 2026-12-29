@@ -1,0 +1,8 @@
+/target
+*.sqlite-journal
+.DS_Store
+__pycache__/
+node_modules/
+/ui/dist/
+/ui/test-results/
+/ui/playwright-report/

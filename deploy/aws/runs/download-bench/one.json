@@ -1,0 +1,28 @@
+{
+ "scheme": 1,
+ "inputs": {
+  "r2": {
+   "path": "s3://ngi-igenomes/test-data/rnaseq/SRX1603392_T1_2.fastq.gz"
+  }
+ },
+ "steps": {
+  "sizes": {
+   "env": {
+    "process": {}
+   },
+   "command": {
+    "script": "wc -c {inputs.r2} > {outputs.out}"
+   },
+   "inputs": {
+    "r2": {
+     "from": "inputs.r2"
+    }
+   },
+   "outputs": {
+    "out": {
+     "path": "sizes.txt"
+    }
+   }
+  }
+ }
+}

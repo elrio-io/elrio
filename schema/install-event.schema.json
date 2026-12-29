@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "InstallEvent",
+  "description": "One entry in an install's own history (`elrio_install_events`).",
+  "oneOf": [
+    {
+      "description": "The install wrote its ID into a place that had none.",
+      "type": "object",
+      "properties": {
+        "location": {
+          "description": "`s3://bucket/prefix`, or the folder's absolute path.",
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/$defs/Place"
+        },
+        "type": {
+          "type": "string",
+          "const": "store_claimed"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "place",
+        "location"
+      ]
+    },
+    {
+      "description": "A person made a place that belonged to another install, or that held\nfiles from before install IDs, belong to this one.",
+      "type": "object",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "from": {
+          "description": "The install it belonged to; absent for files from before install\nIDs.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstallId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "location": {
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/$defs/Place"
+        },
+        "type": {
+          "type": "string",
+          "const": "store_taken_over"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "place",
+        "location",
+        "by"
+      ]
+    },
+    {
+      "description": "A person moved the install to another elrio version with `elrio\ncloud upgrade` (ARCHITECTURE.md §14.7).",
+      "type": "object",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "from": {
+          "description": "The version before; absent when it was installed without one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "to": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "const": "upgraded"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "to",
+        "by"
+      ]
+    },
+    {
+      "description": "A person took the install's machines down with `elrio cloud down`;\nits data stays (ARCHITECTURE.md §14.7).",
+      "type": "object",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "type": {
+          "type": "string",
+          "const": "down"
+        },
+        "version": {
+          "description": "The version it ran.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "version",
+        "by"
+      ]
+    },
+    {
+      "description": "A person brought the machines of an install that was down back with\n`elrio cloud up`.",
+      "type": "object",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "type": {
+          "type": "string",
+          "const": "up"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "version",
+        "by"
+      ]
+    }
+  ],
+  "$defs": {
+    "AccountNumber": {
+      "description": "An account's number: unique in the install, given in order from 1 and\nnever reused. The history names a person only by it.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "Actor": {
+      "description": "Who proposed, started or approved something.",
+      "oneOf": [
+        {
+          "description": "A person. Without logins, the one at the terminal or the interface.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "operator"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "An agent, by name. On a server with logins, it used the key of the\naccount it acts for (ARCHITECTURE.md §19); absent otherwise, and in\nearlier history.",
+          "type": "object",
+          "properties": {
+            "for_account": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AccountNumber"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "agent"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "name"
+          ]
+        },
+        {
+          "description": "Whoever answered a prompt that an agent's app showed, by the app's\nname. elrio cannot know that a person answered it (ARCHITECTURE.md\n§15.1).",
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "prompt"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "app"
+          ]
+        },
+        {
+          "description": "Whoever pressed Start on the launch form. Before logins, elrio\ncannot say who (ARCHITECTURE.md §15).",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "web_page"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "An account logged in to a server with logins, such as a person, by its number only\n(ARCHITECTURE.md §19).",
+          "type": "object",
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountNumber"
+            },
+            "type": {
+              "type": "string",
+              "const": "account"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "account"
+          ]
+        }
+      ]
+    },
+    "InstallId": {
+      "description": "Identifies one install: a database and the one store it writes to (a ULID). Never hashed.",
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "Place": {
+      "description": "What a claimed place is for.",
+      "oneOf": [
+        {
+          "description": "The install's store: a folder, or an S3 bucket and prefix.",
+          "type": "string",
+          "const": "store"
+        },
+        {
+          "description": "One machine's local copy of a store in S3.",
+          "type": "string",
+          "const": "cache"
+        }
+      ]
+    }
+  }
+}

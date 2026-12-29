@@ -1,0 +1,2229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LoggedEvent",
+  "description": "One row of the event log.",
+  "type": "object",
+  "properties": {
+    "event": {
+      "$ref": "#/$defs/Event"
+    },
+    "run_id": {
+      "$ref": "#/$defs/RunId"
+    },
+    "seq": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "ts_ms": {
+      "description": "Milliseconds since the Unix epoch.",
+      "type": "integer",
+      "format": "int64"
+    }
+  },
+  "required": [
+    "seq",
+    "run_id",
+    "ts_ms",
+    "event"
+  ],
+  "$defs": {
+    "AccountNumber": {
+      "description": "An account's number: unique in the install, given in order from 1 and\nnever reused. The history names a person only by it.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "Accuracy": {
+      "description": "How a figure was obtained.",
+      "oneOf": [
+        {
+          "description": "Counted by the operating system.",
+          "type": "string",
+          "const": "exact"
+        },
+        {
+          "description": "The highest of the readings, or a total estimated from them.",
+          "type": "string",
+          "const": "sampled"
+        },
+        {
+          "description": "The peak of the biggest single program in the step, not their sum.",
+          "type": "string",
+          "const": "largest_process"
+        }
+      ]
+    },
+    "Actor": {
+      "description": "Who proposed, started or approved something.",
+      "oneOf": [
+        {
+          "description": "A person. Without logins, the one at the terminal or the interface.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "operator"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "An agent, by name. On a server with logins, it used the key of the\naccount it acts for (ARCHITECTURE.md §19); absent otherwise, and in\nearlier history.",
+          "type": "object",
+          "properties": {
+            "for_account": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AccountNumber"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "agent"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "name"
+          ]
+        },
+        {
+          "description": "Whoever answered a prompt that an agent's app showed, by the app's\nname. elrio cannot know that a person answered it (ARCHITECTURE.md\n§15.1).",
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "prompt"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "app"
+          ]
+        },
+        {
+          "description": "Whoever pressed Start on the launch form. Before logins, elrio\ncannot say who (ARCHITECTURE.md §15).",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "web_page"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "An account logged in to a server with logins, such as a person, by its number only\n(ARCHITECTURE.md §19).",
+          "type": "object",
+          "properties": {
+            "account": {
+              "$ref": "#/$defs/AccountNumber"
+            },
+            "type": {
+              "type": "string",
+              "const": "account"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "account"
+          ]
+        }
+      ]
+    },
+    "AnalysisNumber": {
+      "description": "An analysis's number: unique in the install, given in order from 1 and\nnever reused (ARCHITECTURE.md §18). Shown as `12`, and on the pages at\n`/analyses/12`.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "AttemptId": {
+      "description": "Identifies one execution attempt of a task (a ULID).",
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "Cloud": {
+      "description": "A cloud elrio can read a reclaim notice from (ARCHITECTURE.md §14.3).",
+      "type": "string",
+      "enum": [
+        "aws"
+      ]
+    },
+    "Digest": {
+      "description": "BLAKE3 digest, lowercase hex.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Doing": {
+      "description": "The part of elrio's own work on a step that a machine failed at.",
+      "oneOf": [
+        {
+          "description": "Putting its inputs in its folder.",
+          "type": "string",
+          "const": "fetching_inputs"
+        },
+        {
+          "description": "Starting its command, or watching it.",
+          "type": "string",
+          "const": "running"
+        },
+        {
+          "description": "Saving its results, after its command had succeeded.",
+          "type": "string",
+          "const": "saving_results"
+        }
+      ]
+    },
+    "Event": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "approved_by": {
+              "description": "Who agreed to a run that an agent asked for: the operator, or a\nprompt in the agent's app (ARCHITECTURE.md §15.1). Absent\notherwise, and in older histories.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Actor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bindings": {
+              "description": "Host path of each source input, for auditing.",
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$": {
+                  "type": "string"
+                }
+              }
+            },
+            "engine_version": {
+              "type": "string"
+            },
+            "executor": {
+              "type": "string"
+            },
+            "pipeline": {
+              "description": "The supported pipeline the run was launched as, if any\n(ARCHITECTURE.md §17). Absent in older histories.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Name"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pipeline_version": {
+              "description": "Exactly which pipeline it ran (ARCHITECTURE.md §17). Absent in\nolder histories and for a spec file run directly.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PipelineRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "plan_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "reuse": {
+              "description": "The run's reuse plan, if it reuses results from an earlier run\n(ARCHITECTURE.md §16.5). Absent in older histories.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReusePlan"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "samplesheets": {
+              "description": "Where each samplesheet was read from. Absent in older histories.",
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                  "type": "string"
+                }
+              }
+            },
+            "started_by": {
+              "description": "Who started the run: a person, or an agent by name\n(ARCHITECTURE.md §15). Absent in older histories.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Actor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "run_started"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "plan_hash",
+            "engine_version",
+            "executor",
+            "bindings"
+          ]
+        },
+        {
+          "description": "A source input is in the store (always mirrored, ARCHITECTURE.md §14.4).",
+          "type": "object",
+          "properties": {
+            "copied": {
+              "description": "True once the run holds its own checked copy of it (ARCHITECTURE.md\n§16.4). False in older histories, where runs shared one copy.",
+              "type": "boolean",
+              "default": false
+            },
+            "digest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "fetched": {
+              "description": "True if it was downloaded or read in for this run; false if the\nstore's imported data already had it.",
+              "type": "boolean"
+            },
+            "size": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "source": {
+              "$ref": "#/$defs/SourceId"
+            },
+            "type": {
+              "type": "string",
+              "const": "source_mirrored"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "source",
+            "digest",
+            "size",
+            "fetched"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_ready"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash"
+          ]
+        },
+        {
+          "description": "A step reused automatically from the shared cache. Written only by\nolder versions; read as reused, with no source run.",
+          "type": "object",
+          "properties": {
+            "manifest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_cache_hit"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "manifest"
+          ]
+        },
+        {
+          "description": "A step's result was copied into this run from the run its reuse plan\nnames, and checked (ARCHITECTURE.md §16.5).",
+          "type": "object",
+          "properties": {
+            "blobs": {
+              "description": "Every blob copied in, including the manifest's and tree entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Digest"
+              }
+            },
+            "from_run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "manifest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_reused"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "manifest",
+            "from_run",
+            "blobs"
+          ]
+        },
+        {
+          "description": "A step was eligible for reuse but its result could not be copied in,\nso it runs instead. Not a state transition.",
+          "type": "object",
+          "properties": {
+            "from_run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "reuse_refused"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "from_run",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_started"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "attempt"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_succeeded"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "attempt"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "attempt": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AttemptId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reason": {
+              "$ref": "#/$defs/FailureReason"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_failed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_cancelled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "attempt"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "blobs": {
+              "description": "Every blob referenced by the manifest, including tree entries.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Digest"
+              }
+            },
+            "manifest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "outputs_committed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "manifest",
+            "blobs"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "manifest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "commit_deduplicated"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "manifest"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "committed": {
+              "$ref": "#/$defs/Digest"
+            },
+            "ours": {
+              "$ref": "#/$defs/Digest"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "determinism_violation"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "ours",
+            "committed"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "decision_recorded"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "value"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/SkipReason"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_skipped"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "reason"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "description": "What ended a failed run (ARCHITECTURE.md §1, invariant 6). Absent\nfor succeeded and cancelled runs, and in older histories.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RunFailure"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "$ref": "#/$defs/RunStatus"
+            },
+            "type": {
+              "type": "string",
+              "const": "run_finished"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "status"
+          ]
+        },
+        {
+          "description": "A run whose orchestrator was not seen for `RUN_LOST_AFTER`, recorded\nby the next orchestrator's sweep. Not a state transition.",
+          "type": "object",
+          "properties": {
+            "host": {
+              "type": "string"
+            },
+            "last_seen_ms": {
+              "description": "When its orchestrator was last seen, in milliseconds since the\nUnix epoch.",
+              "type": "integer",
+              "format": "int64"
+            },
+            "type": {
+              "type": "string",
+              "const": "run_lost"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "host",
+            "last_seen_ms"
+          ]
+        },
+        {
+          "description": "The run's number from its pipeline (ARCHITECTURE.md §18), appended\nonce, right after `RunStarted`. It never changes. Not a state\ntransition.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/RunKind"
+            },
+            "number": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "pipeline": {
+              "$ref": "#/$defs/PipelineCode"
+            },
+            "type": {
+              "type": "string",
+              "const": "run_numbered"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "pipeline",
+            "kind",
+            "number"
+          ]
+        },
+        {
+          "description": "The run was filed in a project, or in none when `project` is absent\n(ARCHITECTURE.md §18). The latest one is the run's project. Not a\nstate transition.",
+          "type": "object",
+          "properties": {
+            "analysis": {
+              "description": "The analysis it is in, if any.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnalysisNumber"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "by": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Actor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "project": {
+              "description": "Its project; for a run in an analysis, the analysis's project at\nthat moment (the analysis's own project is the one that counts).",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProjectKey"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "run_filed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "A person signed the run off within its analysis (ARCHITECTURE.md\n§18). The latest one is its verdict; `Cleared` is none. Not a state\ntransition.",
+          "type": "object",
+          "properties": {
+            "analysis": {
+              "$ref": "#/$defs/AnalysisNumber"
+            },
+            "by": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Actor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "run_signed_off"
+            },
+            "verdict": {
+              "$ref": "#/$defs/Verdict"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "analysis",
+            "verdict"
+          ]
+        },
+        {
+          "description": "The run's title was set, or cleared when `title` is absent\n(ARCHITECTURE.md §18). Not a state transition.",
+          "type": "object",
+          "properties": {
+            "by": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Actor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "run_titled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Someone asked for the run to stop (ARCHITECTURE.md §15.2). Its\norchestrator then cancels it, as Ctrl-C does, and records\n`RunFinished`; the run may still end another way first. Not a state\ntransition.",
+          "type": "object",
+          "properties": {
+            "approved_by": {
+              "description": "Who agreed, when an agent asked.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Actor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "by": {
+              "$ref": "#/$defs/Actor"
+            },
+            "type": {
+              "type": "string",
+              "const": "run_stop_asked"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "by"
+          ]
+        },
+        {
+          "description": "An input copy failed with a retryable cause; another try follows\nafter `retry_in_ms`. `attempt` is the try that failed, from 1.",
+          "type": "object",
+          "properties": {
+            "attempt": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "cause": {
+              "$ref": "#/$defs/SourceFailure"
+            },
+            "retry_in_ms": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "source": {
+              "$ref": "#/$defs/SourceId"
+            },
+            "type": {
+              "type": "string",
+              "const": "source_retried"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "source",
+            "attempt",
+            "cause",
+            "retry_in_ms"
+          ]
+        },
+        {
+          "description": "An input could not be copied, after `attempts` tries.",
+          "type": "object",
+          "properties": {
+            "attempts": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "cause": {
+              "$ref": "#/$defs/SourceFailure"
+            },
+            "source": {
+              "$ref": "#/$defs/SourceId"
+            },
+            "type": {
+              "type": "string",
+              "const": "source_failed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "source",
+            "attempts",
+            "cause"
+          ]
+        },
+        {
+          "description": "What an attempt used, appended just before its `TaskSucceeded`,\n`TaskFailed` or `TaskCancelled`. Not a state transition.",
+          "type": "object",
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "attempt_measured"
+            },
+            "usage": {
+              "$ref": "#/$defs/Usage"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "attempt",
+            "usage"
+          ]
+        },
+        {
+          "description": "Where an attempt's logs and readings were saved (ARCHITECTURE.md\n§5.2), appended just before its `AttemptMeasured`. Not a state\ntransition.",
+          "type": "object",
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "complete": {
+              "description": "False when rebuilt from the database after the machine was lost.",
+              "type": "boolean"
+            },
+            "readings": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SavedLog"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "stderr": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SavedLog"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "stdout": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SavedLog"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "attempt_logged"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "attempt",
+            "complete"
+          ]
+        },
+        {
+          "description": "A worker handed the attempt back to the queue because its machine\nwas shutting down, or could not do elrio's part of the work, such as\nsaving the results (ARCHITECTURE.md §14.3). Appended just before the\nattempt's `AttemptLogged`, one per hand-back, oldest first. Not a\nstate transition.",
+          "type": "object",
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "fault": {
+              "description": "What went wrong on the machine; absent when it was shutting down.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MachineFault"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "notice": {
+              "description": "The cloud's notice that it was taking the machine back, if any.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReclaimNotice"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_handed_back"
+            },
+            "usage": {
+              "description": "The attempt's last reading when it was handed back.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Usage"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "worker": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "attempt",
+            "worker"
+          ]
+        },
+        {
+          "description": "A committed task was re-executed with the cache bypassed and its\noutputs compared with the committed manifest. Not a state transition.",
+          "type": "object",
+          "properties": {
+            "attempt": {
+              "$ref": "#/$defs/AttemptId"
+            },
+            "failure": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FailureReason"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "manifest": {
+              "$ref": "#/$defs/Digest"
+            },
+            "matched": {
+              "type": "boolean"
+            },
+            "outputs": {
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                  "$ref": "#/$defs/VerifiedOutput"
+                }
+              }
+            },
+            "step": {
+              "$ref": "#/$defs/StepId"
+            },
+            "task_hash": {
+              "$ref": "#/$defs/Digest"
+            },
+            "type": {
+              "type": "string",
+              "const": "task_verified"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "step",
+            "task_hash",
+            "manifest",
+            "attempt",
+            "matched",
+            "outputs"
+          ]
+        }
+      ]
+    },
+    "FailureReason": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "last_error": {
+              "description": "The last line of the tool's log that reads like an error\n(ARCHITECTURE.md §6.4).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "exited"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "code"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "signal": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "type": {
+              "type": "string",
+              "const": "signalled"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "signal"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "timed_out"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "A container went over its memory allowance and was killed for it.",
+          "type": "object",
+          "properties": {
+            "limit_mb": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "out_of_memory"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "limit_mb"
+          ]
+        },
+        {
+          "description": "The disk holding its folders filled up: its log says so, or less\nthan 1% of it was free.",
+          "type": "object",
+          "properties": {
+            "free_mb": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "scratch_peak_mb": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "out_of_disk"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "output": {
+              "$ref": "#/$defs/Name"
+            },
+            "type": {
+              "type": "string",
+              "const": "missing_output"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "output"
+          ]
+        },
+        {
+          "description": "The workers running it stopped heartbeating this many times.",
+          "type": "object",
+          "properties": {
+            "claims": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "worker_lost"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "claims"
+          ]
+        },
+        {
+          "description": "Every claim ended with its machine being taken back by its cloud,\nwith notice (ARCHITECTURE.md §14.3).",
+          "type": "object",
+          "properties": {
+            "times": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "machine_reclaimed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "times"
+          ]
+        },
+        {
+          "description": "The machine could not do elrio's part of the work: the step itself\ndid nothing wrong. `times` machines or tries ended this way, and\nthis is what the last one met (ARCHITECTURE.md §14.3).",
+          "type": "object",
+          "properties": {
+            "fault": {
+              "$ref": "#/$defs/MachineFault"
+            },
+            "times": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "machine_fault"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "times",
+            "fault"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "output": {
+              "$ref": "#/$defs/Name"
+            },
+            "type": {
+              "type": "string",
+              "const": "wrong_output_kind"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "output"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "engine"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "message"
+          ]
+        }
+      ]
+    },
+    "Figure": {
+      "description": "One figure and how it was obtained.",
+      "type": "object",
+      "properties": {
+        "accuracy": {
+          "$ref": "#/$defs/Accuracy"
+        },
+        "value": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "accuracy"
+      ]
+    },
+    "Machine": {
+      "description": "The machine an attempt ran on, and whether its image was emulated: built\nfor another processor, as most bioinformatics images are on an Apple\nSilicon Mac (ARCHITECTURE.md §6.4).",
+      "type": "object",
+      "properties": {
+        "emulated": {
+          "description": "True when the image was built for another processor, so it ran under\nemulation: often 2 to 5 times slower.",
+          "type": "boolean"
+        },
+        "image_platform": {
+          "description": "The image's platform, for a container, such as `linux/amd64`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "os": {
+          "description": "The operating system elrio ran on, as Rust names it: `linux` or\n`macos`.",
+          "type": "string"
+        },
+        "platform": {
+          "description": "Where the step ran, in images' terms, such as `linux/arm64`: the\ncontainer runtime's machine for a container, this one for a process.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "os",
+        "platform",
+        "emulated"
+      ]
+    },
+    "MachineFault": {
+      "description": "What a machine could not do for a step, and the error it met.",
+      "type": "object",
+      "properties": {
+        "doing": {
+          "$ref": "#/$defs/Doing"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "doing",
+        "message"
+      ]
+    },
+    "Name": {
+      "description": "Identifier for a step, input, output or param.",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
+    },
+    "PipelineCode": {
+      "description": "A pipeline's code, such as RNASEQ.",
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]{1,9}$"
+    },
+    "PipelineRef": {
+      "description": "Which pipeline a run ran: a catalogue version, or a snapshot taken for\nthat run alone.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The pipeline's name, when it came from the catalogue.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/PipelineSource"
+        },
+        "tree": {
+          "description": "The snapshot's fingerprint: a folder tree in the store.",
+          "$ref": "#/$defs/Digest"
+        },
+        "version": {
+          "description": "Its version in the catalogue; absent when it was not in it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tree",
+        "source"
+      ]
+    },
+    "PipelineSource": {
+      "description": "Where a pipeline's snapshot was taken from.",
+      "oneOf": [
+        {
+          "description": "A folder in a git repository, at one commit.",
+          "type": "object",
+          "properties": {
+            "asked_for": {
+              "description": "The tag, branch or commit that was asked for.",
+              "type": "string"
+            },
+            "commit": {
+              "description": "The full commit the revision pointed to.",
+              "type": "string"
+            },
+            "folder": {
+              "description": "The folder in the repository; empty for its top.",
+              "type": "string"
+            },
+            "repository": {
+              "description": "As given, such as `github.com/your-lab/pipelines`.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "git"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "repository",
+            "folder",
+            "commit",
+            "asked_for"
+          ]
+        },
+        {
+          "description": "A folder on the machine that took the snapshot.",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "local"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "path"
+          ]
+        }
+      ]
+    },
+    "ProjectKey": {
+      "description": "A project's key, such as ATLAS.",
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]{1,9}$"
+    },
+    "ReclaimNotice": {
+      "description": "A cloud's notice that it is taking a machine back, such as AWS's spot\ninterruption notice.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "What the cloud said it would do, such as `terminate` or `stop`.",
+          "type": "string"
+        },
+        "cloud": {
+          "$ref": "#/$defs/Cloud"
+        },
+        "time": {
+          "description": "When, in the cloud's own words (RFC 3339 for AWS).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cloud",
+        "action",
+        "time"
+      ]
+    },
+    "Resources": {
+      "type": "object",
+      "properties": {
+        "cpus": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 1,
+          "minimum": 0
+        },
+        "memory_mb": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 1024,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "ReusePlan": {
+      "description": "A run's choice to reuse results from one earlier run.",
+      "type": "object",
+      "properties": {
+        "approved_by": {
+          "description": "Who approved it. A plan proposed by an agent does not start without\na person here.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from_run": {
+          "description": "The run whose finished steps may be reused.",
+          "$ref": "#/$defs/RunId"
+        },
+        "proposed_by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "resume": {
+          "description": "Made with `--resume`: the source run must not have succeeded.",
+          "type": "boolean"
+        },
+        "select": {
+          "$ref": "#/$defs/Selection"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from_run",
+        "resume",
+        "select",
+        "proposed_by"
+      ]
+    },
+    "RunFailure": {
+      "description": "What ended a failed run.",
+      "oneOf": [
+        {
+          "description": "These steps failed (skipped steps are not listed).",
+          "type": "object",
+          "properties": {
+            "failed": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StepId"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "steps"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "failed"
+          ]
+        },
+        {
+          "description": "This input could not be copied.",
+          "type": "object",
+          "properties": {
+            "cause": {
+              "$ref": "#/$defs/SourceFailure"
+            },
+            "source": {
+              "$ref": "#/$defs/SourceId"
+            },
+            "type": {
+              "type": "string",
+              "const": "source"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "source",
+            "cause"
+          ]
+        },
+        {
+          "description": "elrio itself failed.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "engine"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "message"
+          ]
+        }
+      ]
+    },
+    "RunId": {
+      "description": "Identifies one execution of a plan (a ULID).",
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "RunKind": {
+      "description": "What a run ran, which decides how it is counted (ARCHITECTURE.md §18).",
+      "oneOf": [
+        {
+          "description": "A version from the catalogue: `RNASEQ-14`.",
+          "type": "string",
+          "const": "run"
+        },
+        {
+          "description": "Files that are not a catalogue version, such as a folder being\ndeveloped: `RNASEQ-DRAFT-7`.",
+          "type": "string",
+          "const": "draft"
+        },
+        {
+          "description": "A pipeline's own test: `RNASEQ-TEST-12`. Not made yet.",
+          "type": "string",
+          "const": "test"
+        }
+      ]
+    },
+    "RunStatus": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "SavedLog": {
+      "description": "A saved log or readings file, as recorded in the history.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "description": "Uncompressed size.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "digest": {
+          "description": "blake3 of the uncompressed bytes, as saved.",
+          "$ref": "#/$defs/Digest"
+        },
+        "key": {
+          "description": "Path relative to the store root, e.g. `logs/<run>/count/<attempt>/stderr.log.gz`.",
+          "type": "string"
+        },
+        "left_out_bytes": {
+          "description": "Bytes of the stream left out to keep it under the size limit.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "stored_bytes": {
+          "description": "Compressed size, as stored.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "digest",
+        "bytes",
+        "stored_bytes",
+        "left_out_bytes"
+      ]
+    },
+    "Selection": {
+      "description": "Which eligible steps are reused.",
+      "oneOf": [
+        {
+          "description": "Every eligible step.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "all"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Every eligible step except these (`--rerun`).",
+          "type": "object",
+          "properties": {
+            "steps": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StepSelector"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "rerun"
+            }
+          },
+          "required": [
+            "type",
+            "steps"
+          ]
+        },
+        {
+          "description": "Only these, when eligible (`--reuse-only`).",
+          "type": "object",
+          "properties": {
+            "steps": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/StepSelector"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "only"
+            }
+          },
+          "required": [
+            "type",
+            "steps"
+          ]
+        }
+      ]
+    },
+    "SkipReason": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/StepId"
+            },
+            "recorded": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "decision_gate"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "decision",
+            "recorded"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "upstream_failed"
+            },
+            "upstream": {
+              "$ref": "#/$defs/StepId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "upstream"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "upstream_skipped"
+            },
+            "upstream": {
+              "$ref": "#/$defs/StepId"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "upstream"
+          ]
+        }
+      ]
+    },
+    "SourceFailure": {
+      "description": "Why an input could not be copied into the store. Each message includes\nthe underlying error's whole source chain.",
+      "oneOf": [
+        {
+          "description": "It changed since the plan was made (ETag, version or digest).",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "changed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "message"
+          ]
+        },
+        {
+          "description": "It no longer exists.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "gone"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "message"
+          ]
+        },
+        {
+          "description": "Reading it was not allowed.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "denied"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "message"
+          ]
+        },
+        {
+          "description": "The network broke, timed out or stalled.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "network"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "message"
+          ]
+        },
+        {
+          "description": "The worker copying it was lost.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "lost"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "message"
+          ]
+        },
+        {
+          "description": "It could not be written or stored here.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "local"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "message"
+          ]
+        },
+        {
+          "description": "The run's copy of it did not match its fingerprint.",
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "copy_mismatch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "message"
+          ]
+        }
+      ]
+    },
+    "SourceId": {
+      "description": "source id",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$"
+    },
+    "StepId": {
+      "description": "step id",
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$"
+    },
+    "StepSelector": {
+      "description": "A step name, which covers every sample of it, or one step instance, as\n`salmon_quant` or `salmon_quant[S7]`.",
+      "type": "string"
+    },
+    "Usage": {
+      "description": "What one attempt used, as recorded in the history.",
+      "type": "object",
+      "properties": {
+        "complete": {
+          "description": "False when this is a lost worker's last heartbeat reading rather than\nthe attempt's final one.",
+          "type": "boolean"
+        },
+        "cpu_usec": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Figure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machine": {
+          "description": "The machine it ran on; absent in usage recorded before 2026-12-15.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Machine"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "memory_in_use_peak_bytes": {
+          "description": "Without file cache; absent in usage recorded before 2026-12-06.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Figure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "memory_peak_bytes": {
+          "description": "With file cache.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Figure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requested": {
+          "description": "What the step asked for.",
+          "$ref": "#/$defs/Resources"
+        },
+        "scratch_peak_bytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Figure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "wall_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "requested",
+        "wall_ms",
+        "complete"
+      ]
+    },
+    "Verdict": {
+      "description": "Whether a run's results count, within its analysis (ARCHITECTURE.md §18).",
+      "oneOf": [
+        {
+          "description": "These are the results to use. Only a run that succeeded.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "accepted"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Not to be used, for this reason.",
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "rejected"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "reason"
+          ]
+        },
+        {
+          "description": "Replaced by another run in the same analysis.",
+          "type": "object",
+          "properties": {
+            "by_run": {
+              "$ref": "#/$defs/RunId"
+            },
+            "type": {
+              "type": "string",
+              "const": "superseded"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "by_run"
+          ]
+        },
+        {
+          "description": "Back to no verdict.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "cleared"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "VerifiedOutput": {
+      "type": "object",
+      "properties": {
+        "committed": {
+          "$ref": "#/$defs/Digest"
+        },
+        "rerun": {
+          "$ref": "#/$defs/Digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "committed",
+        "rerun"
+      ]
+    }
+  }
+}

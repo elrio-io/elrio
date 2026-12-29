@@ -1,0 +1,18 @@
+{
+  "run_id": "01M5MYTRR4G9ZEKQPGW38K5PS1",
+  "plan_hash": "3b972d25d2946e2916a2f9897fb419fa2800fa4cc4c52218ac92503903290e0f",
+  "status": "succeeded",
+  "steps": {
+    "sizes": {
+      "state": "committed",
+      "executed": true,
+      "task_hash": "3a744404c2b1e48d0fedfda845f5b855c4d73605cd8ea29f63f992dd7601f80b",
+      "manifest": "369b1d3e15ad7aba06289210a4848d319101ae0f49bf4a0198f725a18d59be92",
+      "outputs": {
+        "out": "8df1d28cc6776c2e0b948cc5f18fff5e913036ff06c294f1bd09ce69994734dc"
+      },
+      "decision": null,
+      "failure": null
+    }
+  }
+}

@@ -1,0 +1,6 @@
+patient,status,sample,lane,reads
+P1,1,T1,L2,data/T1_L2.txt
+P1,0,N1,L1,data/N1_L1.txt
+P1,1,T1,L1,data/T1_L1.txt
+P2,0,N2,L1,data/N2_L1.txt
+P2,1,T2,L1,data/T2_L1.txt

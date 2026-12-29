@@ -1,0 +1,41 @@
+#!/bin/bash
+# Writes the install's settings that can change while the server machine
+# runs, from the machine's own tags, where AWS puts them (lib/elrio-stack.ts):
+#   elrio-max-workers  the most worker machines at once
+#   elrio-logins       true or false
+#   elrio-address      the public address, or none
+# Run at first boot, and by `elrio cloud upgrade` after it changes one. It
+# writes /etc/elrio/pool.json (elrio-pool) and serve.env (elrio-serve.service).
+# Anything missing or odd stops it before it writes, so that a setting it
+# cannot read never turns logins off.
+#   elrio-settings tag NAME   prints one tag
+set -euo pipefail
+etc=${ELRIO_ETC:-/etc/elrio}
+metadata=http://169.254.169.254/latest
+token=$(curl -sf -X PUT "$metadata/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+tag() { curl -sf -H "X-aws-ec2-metadata-token: $token" "$metadata/meta-data/tags/instance/$1"; }
+if [ "${1:-}" = tag ]; then tag "$2"; exit; fi
+
+workers=$(tag elrio-max-workers)
+logins=$(tag elrio-logins)
+address=$(tag elrio-address)
+odd() { echo "elrio-settings: $1; nothing changed" >&2; exit 1; }
+[[ $workers =~ ^[0-9]+$ ]] || odd "the most workers is not a number: $workers"
+[[ $logins == true || $logins == false ]] || odd "logins is neither true nor false: $logins"
+[[ $address =~ ^[A-Za-z0-9.-]+$ ]] || odd "not an address: $address"
+[[ $address == none || $logins == true ]] || odd "a public address needs logins"
+
+listen=127.0.0.1:8080 site=http://localhost:8080
+if [ "$address" != none ]; then listen=0.0.0.0:8080 site=https://$address; fi
+args=
+if [ "$logins" = true ]; then args="$(cat "$etc/sign-in") --address $site"; fi
+python3 - "$etc" "$workers" <<'PY'
+import json, sys
+etc, workers = sys.argv[1:]
+pool = json.load(open(f"{etc}/pool.base.json"))
+pool["max_workers"] = int(workers)
+json.dump(pool, open(f"{etc}/pool.json.new", "w"))
+PY
+printf "ELRIO_SERVE_ARGS='%s'\nELRIO_SERVE_LISTEN='%s'\n" "$args" "$listen" > "$etc/serve.env.new"
+mv "$etc/pool.json.new" "$etc/pool.json"
+mv "$etc/serve.env.new" "$etc/serve.env"

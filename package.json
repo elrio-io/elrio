@@ -1,0 +1,5 @@
+{
+  "name": "elrio-workspace",
+  "private": true,
+  "packageManager": "pnpm@12.14.0"
+}

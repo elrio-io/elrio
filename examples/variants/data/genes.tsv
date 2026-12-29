@@ -1,0 +1,5 @@
+gene	chrom	start	end
+GENE_A	chr1	400	600
+GENE_B	chr2	1100	1300
+GENE_C	chr3	200	400
+GENE_D	chr3	1500	1700

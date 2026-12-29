@@ -1,0 +1,74 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# The operating system's own store for an agent's key (ARCHITECTURE.md §13, §19).
+keyring-core = "=1.1.0"
+apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
+windows-native-keyring-store = "=1.1.0"
+core-types = { path = "crates/core-types" }
+cas = { path = "crates/cas" }
+engine = { path = "crates/engine" }
+executor-local = { path = "crates/executor-local" }
+testkit = { path = "crates/testkit" }
+
+anyhow = "1"
+async-trait = "0.1"
+blake3 = "1.8"
+bytes = "1"
+csv = "1.4"
+flate2 = "1"
+http = "1"
+futures = "0.3"
+getrandom = "0.4"
+axum = "0.8.9"
+# elrio cloud: AWS through the person's own login (ARCHITECTURE.md §13).
+# Pinned to releases at least 7 days old when added.
+aws-config = { version = "=1.14.0", features = ["behavior-version-latest"] }
+aws-sdk-cloudformation = "=1.146.0"
+aws-sdk-s3 = "=1.165.0"
+aws-sdk-ssm = "=1.142.0"
+aws-sdk-route53 = "=1.141.0"
+aws-sdk-sts = "=1.134.0"
+sha2 = "0.11"
+rust-embed = "8.13.0"
+clap = { version = "4.6", features = ["derive", "env", "string"] }
+object_store = { version = "0.14", features = ["aws"] }
+openidconnect = { version = "4.1", default-features = false }
+nix = { version = "0.31", features = ["signal", "process", "user", "fs", "hostname", "time", "resource"] }
+proptest = "1"
+quick-xml = { version = "0.41", features = ["serialize"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+rmcp = { version = "3.8", features = ["server", "transport-io", "macros", "elicitation"] }
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_jcs = "0.2"
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1.54.1", features = ["full"] }  # 1.54.0 has CVE-2026-115567
+tokio-util = "0.7"
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+tokio-postgres-rustls = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ulid = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"

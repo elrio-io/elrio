@@ -1,0 +1,1 @@
+download: s3://ngi-igenomes/test-data/rnaseq/SRX1603392_T1_2.fastq.gz to ../../var/lib/bench.cp

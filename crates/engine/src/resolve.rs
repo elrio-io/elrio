@@ -1,0 +1,1440 @@
+//! Spec → Lockfile resolution (ARCHITECTURE.md §4.2).
+//!
+//! Resolution reads and pins every source file and table, then expands
+//! `for_each` steps into one concrete step per table group. After this, the
+//! plan contains only concrete steps with concrete values: `{key}` and
+//! `{row.<column>}` are substituted, variants are chosen, and list inputs are
+//! enumerated in key order.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+use core_types::exec::{ImageResolveError, ImageResolver, RemoteSources};
+use core_types::plan::{
+    Cell, LOCKFILE_SCHEME, Lockfile, PLAN_SCHEME, Plan, PlanRef, ResolvedEnv, ResolvedGate,
+    ResolvedInput, ResolvedItem, ResolvedStep, ResolvedTable, SourcePin,
+};
+use core_types::spec::{
+    CommandTemplate, Derived, Determinism, InputRef, NormaliserId, OutputKind, OverRows,
+    ParamValue, SPEC_SCHEME, Select, Spec, SpecEnv, SpecStep, StepInput, StepKind, TableSpec,
+};
+use core_types::template::{self, TemplateError};
+use core_types::{Digest, Key, Name, RelPath, SourceId, StepId};
+
+use crate::dag;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ResolveError {
+    #[error("unsupported spec scheme {0}; this engine supports {SPEC_SCHEME}")]
+    UnsupportedScheme(u32),
+    #[error("input {input}: cannot read {path}: {source}")]
+    Source {
+        input: String,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error(
+        "input {input}: {path} is not a regular file (directory sources are not supported yet)"
+    )]
+    SourceNotFile { input: String, path: PathBuf },
+    #[error("table {table}: {message}")]
+    Table { table: Name, message: String },
+    /// The launch left something without a location, or named something
+    /// the spec does not have (ARCHITECTURE.md §17).
+    #[error("{}. The spec has {has}", problems.join("; "))]
+    Launch { problems: Vec<String>, has: String },
+    #[error("step {step}: input {input} refers to unknown {reference}")]
+    UnknownReference {
+        step: StepId,
+        input: Name,
+        reference: Box<InputRef>,
+    },
+    #[error("step {step}: {message}")]
+    Invalid { step: StepId, message: String },
+    #[error("steps form a cycle: {0:?}")]
+    Cycle(Vec<StepId>),
+    #[error("step {step}: paths {a:?} and {b:?} overlap")]
+    Overlap {
+        step: StepId,
+        a: RelPath,
+        b: RelPath,
+    },
+    #[error("step {step}: {source}")]
+    Template {
+        step: StepId,
+        #[source]
+        source: TemplateError,
+    },
+    #[error("step {step}: {message}")]
+    Decision { step: StepId, message: String },
+    #[error("step {step}: output {output} uses unknown normaliser {id:?}")]
+    UnknownNormaliser {
+        step: StepId,
+        output: Name,
+        id: String,
+    },
+    #[error("step {step}: must declare at least one output")]
+    NoOutputs { step: StepId },
+    #[error("step {step}: {source}")]
+    Image {
+        step: StepId,
+        #[source]
+        source: ImageResolveError,
+    },
+    #[error(transparent)]
+    Canonical(#[from] core_types::canonical::CanonicalError),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResolveOptions<'a> {
+    /// Directory that relative source and table paths are resolved against.
+    pub spec_dir: &'a Path,
+    pub images: &'a dyn ImageResolver,
+    /// Normalisers this engine knows. Empty in Phase 1.
+    pub normalisers: &'a [NormaliserId],
+    /// Looks up `s3://` sources (metadata only).
+    pub remote: &'a dyn RemoteSources,
+}
+
+/// Locations given when a run starts, which replace or supply the spec's
+/// own (ARCHITECTURE.md §17).
+#[derive(Debug, Clone, Default)]
+pub struct Launch {
+    pub inputs: BTreeMap<Name, String>,
+    /// Samplesheet locations, by table name.
+    pub tables: BTreeMap<Name, String>,
+    /// The folder relative launch locations are resolved against: where the
+    /// launch was made, not the spec's folder.
+    pub base: PathBuf,
+    /// Takes files only from S3, and from the pipeline's own folder: set on
+    /// a server with logins (ARCHITECTURE.md §19), whose disk is not the
+    /// launching person's to read.
+    pub s3_only: bool,
+    /// S3 folders whoever launches it may not read, which the caller's
+    /// `RemoteSources` refuses (ARCHITECTURE.md §18).
+    pub closed: Vec<String>,
+}
+
+/// Why a location is refused with [`Launch::s3_only`].
+pub(crate) fn not_from_s3(location: &str) -> String {
+    format!("{location}: only s3:// files can be used on this server, not files on its own disk")
+}
+
+/// The largest samplesheet read from S3.
+pub const MAX_SAMPLESHEET_BYTES: u64 = 64 << 20;
+
+/// Checks a launch against the spec before any file is looked at.
+fn check_launch(spec: &Spec, launch: &Launch) -> Result<(), ResolveError> {
+    let mut problems = Vec::new();
+    for name in launch.inputs.keys() {
+        if !spec.inputs.contains_key(name) {
+            problems.push(format!("there is no input {name}"));
+        }
+    }
+    for name in launch.tables.keys() {
+        if !spec.tables.contains_key(name) {
+            problems.push(format!("there is no samplesheet {name}"));
+        }
+    }
+    for (name, input) in &spec.inputs {
+        if input.path.is_none() && !launch.inputs.contains_key(name) {
+            problems.push(format!("input {name} must be given"));
+        }
+    }
+    for (name, table) in &spec.tables {
+        if table.path.is_none() && !launch.tables.contains_key(name) {
+            problems.push(format!("samplesheet {name} must be given"));
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let describe = |name: &Name, path: &Option<String>| match path {
+        Some(p) => format!("{name} (default {p})"),
+        None => format!("{name} (must be given)"),
+    };
+    let inputs: Vec<String> = spec
+        .inputs
+        .iter()
+        .map(|(n, i)| describe(n, &i.path))
+        .collect();
+    let tables: Vec<String> = spec
+        .tables
+        .iter()
+        .map(|(n, t)| describe(n, &t.path))
+        .collect();
+    let list = |v: &[String]| {
+        if v.is_empty() {
+            "none".to_owned()
+        } else {
+            v.join(", ")
+        }
+    };
+    Err(ResolveError::Launch {
+        problems,
+        has: format!("inputs: {}; samplesheets: {}", list(&inputs), list(&tables)),
+    })
+}
+
+/// Where pinned sources are bound; not part of the plan hash.
+struct Bindings<'a> {
+    paths: &'a mut BTreeMap<SourceId, String>,
+    versions: &'a mut BTreeMap<SourceId, String>,
+    remote: &'a dyn RemoteSources,
+}
+
+impl Bindings<'_> {
+    /// Pins a local path (relative to `base`) or an `s3://` URL.
+    fn pin(
+        &mut self,
+        id: &SourceId,
+        location: &str,
+        base: &Path,
+    ) -> Result<SourcePin, ResolveError> {
+        if location.starts_with("s3://") {
+            let obj = self
+                .remote
+                .head(location)
+                .map_err(|message| ResolveError::Source {
+                    input: id.to_string(),
+                    path: PathBuf::from(location),
+                    source: std::io::Error::other(message),
+                })?;
+            self.paths.insert(id.clone(), location.to_owned());
+            if let Some(v) = obj.version {
+                self.versions.insert(id.clone(), v);
+            }
+            return Ok(SourcePin::Remote {
+                etag: obj.etag,
+                size: obj.size,
+            });
+        }
+        if location.contains("://") {
+            return Err(ResolveError::Source {
+                input: id.to_string(),
+                path: PathBuf::from(location),
+                source: std::io::Error::other(
+                    "only local paths and s3:// URLs are supported; download it or copy it to S3",
+                ),
+            });
+        }
+        let (pin, abs) = pin_source(id.as_str(), &base.join(location))?;
+        self.paths.insert(id.clone(), abs.display().to_string());
+        Ok(pin)
+    }
+}
+
+type Row = BTreeMap<Name, Cell>;
+
+/// A samplesheet as read: its rows by key, in samplesheet order within a
+/// key, and every column it has, derived ones included.
+struct Sheet<'a> {
+    spec: &'a TableSpec,
+    records: Vec<(Key, Row)>,
+    columns: BTreeSet<Name>,
+}
+
+/// What one task of a `for_each` step sees of its rows.
+#[derive(Debug, Clone, Default)]
+struct TaskRow {
+    /// Columns with one value across the task's rows, its files, and its
+    /// derived columns.
+    cells: Row,
+    /// Columns whose value differs between the task's rows: the key that
+    /// names those rows, and the values.
+    varying: BTreeMap<Name, (Key, Vec<String>)>,
+    /// The table each column comes from.
+    origin: BTreeMap<Name, Name>,
+}
+
+/// One expansion of a spec step: the step itself, or one `for_each` task.
+struct Instance<'a> {
+    id: StepId,
+    base: &'a Name,
+    key: Option<Key>,
+    row: Option<TaskRow>,
+    /// The step after choosing a variant and substituting row values.
+    step: SpecStep,
+}
+
+pub fn resolve(spec: &Spec, opts: ResolveOptions<'_>) -> Result<Lockfile, ResolveError> {
+    resolve_launch(spec, opts, &Launch::default())
+}
+
+/// Resolves a spec with locations given at launch. The launch is checked
+/// before any file or S3 object is looked at.
+pub fn resolve_launch(
+    spec: &Spec,
+    opts: ResolveOptions<'_>,
+    launch: &Launch,
+) -> Result<Lockfile, ResolveError> {
+    if spec.scheme != SPEC_SCHEME {
+        return Err(ResolveError::UnsupportedScheme(spec.scheme));
+    }
+    check_launch(spec, launch)?;
+    if launch.s3_only
+        && let Some((name, l)) = launch.inputs.iter().find(|(_, l)| !l.starts_with("s3://"))
+    {
+        return Err(ResolveError::Launch {
+            problems: vec![format!("input {name}: {}", not_from_s3(l))],
+            has: "inputs, which are s3:// addresses".to_owned(),
+        });
+    }
+    // A launch location, relative to where the launch was made, else the
+    // spec's own, relative to the spec. `check_launch` proved one exists.
+    let locate = |given: Option<&String>, own: &Option<String>| -> (String, PathBuf) {
+        match (given, own) {
+            (Some(l), _) => (l.clone(), launch.base.clone()),
+            (None, Some(p)) => (p.clone(), opts.spec_dir.to_owned()),
+            (None, None) => (String::new(), opts.spec_dir.to_owned()),
+        }
+    };
+
+    let mut sources = BTreeMap::new();
+    let mut paths = BTreeMap::new();
+    let mut versions = BTreeMap::new();
+    let mut bindings = Bindings {
+        paths: &mut paths,
+        versions: &mut versions,
+        remote: opts.remote,
+    };
+    for (name, input) in &spec.inputs {
+        let id = SourceId::from(name.clone());
+        let (location, base) = locate(launch.inputs.get(name), &input.path);
+        let pin = bindings.pin(&id, &location, &base)?;
+        sources.insert(id, pin);
+    }
+
+    let mut tables = BTreeMap::new();
+    let mut sheets = BTreeMap::new();
+    let mut samplesheets = BTreeMap::new();
+    for (name, table) in &spec.tables {
+        let (location, base) = locate(launch.tables.get(name), &table.path);
+        // The files a pipeline's own table names are the pipeline's.
+        let s3_only =
+            launch.s3_only && (launch.tables.contains_key(name) || location.starts_with("s3://"));
+        let (resolved, sheet, read_from) = read_table(
+            name,
+            table,
+            &location,
+            &base,
+            s3_only,
+            &mut sources,
+            &mut bindings,
+        )?;
+        tables.insert(name.clone(), resolved);
+        sheets.insert(name.clone(), sheet);
+        samplesheets.insert(name.clone(), read_from);
+    }
+
+    // Pass 1: expand every step into instances.
+    let mut instances: Vec<Instance<'_>> = Vec::new();
+    for (name, step) in &spec.steps {
+        match &step.for_each {
+            None => {
+                let id = StepId::from(name.clone());
+                let step = expand(&id, step, None, None)?;
+                instances.push(Instance {
+                    id,
+                    base: name,
+                    key: None,
+                    row: None,
+                    step,
+                });
+            }
+            Some(for_each) => {
+                let invalid = |message: String| ResolveError::Invalid {
+                    step: StepId::from(name.clone()),
+                    message,
+                };
+                for (key, row) in tasks(&for_each.levels(), &sheets).map_err(invalid)? {
+                    let id = StepId::new(name, Some(&key));
+                    let step = expand(&id, step, Some(&key), Some(&row))?;
+                    instances.push(Instance {
+                        id,
+                        base: name,
+                        key: Some(key),
+                        row: Some(row),
+                        step,
+                    });
+                }
+            }
+        }
+    }
+    let by_id: BTreeMap<&StepId, &Instance<'_>> = instances.iter().map(|i| (&i.id, i)).collect();
+
+    // Pass 2: resolve each instance.
+    let mut steps = BTreeMap::new();
+    let mut resources = BTreeMap::new();
+    let mut image_refs = BTreeMap::new();
+    // image reference -> (environment, where to pull it from)
+    let mut pinned_images: BTreeMap<String, (ResolvedEnv, String)> = BTreeMap::new();
+    for inst in &instances {
+        let resolved = resolve_instance(spec, inst, &instances, &by_id, opts.normalisers)?;
+        // A pixi folder is built into an image named by its recipe; after
+        // that, it is pinned like any image.
+        let image = match &inst.step.env {
+            SpecEnv::Process {} => None,
+            SpecEnv::Container { image } => Some((image.clone(), None)),
+            SpecEnv::Pixi(folder) => {
+                let recipe = crate::pixi::recipe(opts.spec_dir, folder).map_err(|message| {
+                    ResolveError::Invalid {
+                        step: inst.id.clone(),
+                        message,
+                    }
+                })?;
+                Some((recipe.tag.clone(), Some(recipe)))
+            }
+        };
+        let env = match image {
+            None => ResolvedEnv::Process {},
+            Some((image, recipe)) => {
+                if !pinned_images.contains_key(&image) {
+                    let pinned = match &recipe {
+                        Some(recipe) => opts.images.build(recipe),
+                        None => opts.images.resolve(&image),
+                    }
+                    .map_err(|source| ResolveError::Image {
+                        step: inst.id.clone(),
+                        source,
+                    })?;
+                    let pull = pinned.pull_ref.unwrap_or_else(|| image.clone());
+                    let env = ResolvedEnv::Container {
+                        image_digest: pinned.digest,
+                        platform: pinned.platform,
+                    };
+                    pinned_images.insert(image.clone(), (env, pull));
+                }
+                let (env, pull) = pinned_images[&image].clone();
+                image_refs.insert(inst.id.clone(), pull);
+                env
+            }
+        };
+        steps.insert(inst.id.clone(), ResolvedStep { env, ..resolved });
+        resources.insert(inst.id.clone(), inst.step.resources.clone());
+    }
+
+    dag::topo_order(&steps).map_err(ResolveError::Cycle)?;
+
+    let plan = Plan {
+        scheme: PLAN_SCHEME,
+        sources,
+        tables,
+        steps,
+    };
+    Ok(Lockfile {
+        scheme: LOCKFILE_SCHEME,
+        plan_hash: plan.hash()?,
+        plan,
+        bindings: paths,
+        versions,
+        resources,
+        image_refs,
+        pipeline: spec.pipeline.clone(),
+        samplesheets,
+        pipeline_version: None,
+    })
+}
+
+fn pin_source(id: &str, path: &Path) -> Result<(SourcePin, PathBuf), ResolveError> {
+    let io = |source| ResolveError::Source {
+        input: id.to_owned(),
+        path: path.to_owned(),
+        source,
+    };
+    let abs = std::fs::canonicalize(path).map_err(io)?;
+    let meta = std::fs::metadata(&abs).map_err(io)?;
+    if !meta.is_file() {
+        return Err(ResolveError::SourceNotFile {
+            input: id.to_owned(),
+            path: abs,
+        });
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher
+        .update_reader(File::open(&abs).map_err(io)?)
+        .map_err(io)?;
+    Ok((
+        SourcePin::Content {
+            digest: Digest::from(hasher.finalize()),
+            size: meta.len(),
+        },
+        abs,
+    ))
+}
+
+/// Where a samplesheet's relative file paths are found.
+enum SheetDir {
+    Local(PathBuf),
+    /// An `s3://bucket/prefix/` URL, ending in `/`.
+    S3(String),
+}
+
+/// Reads a samplesheet from a local path (relative to `base`) or an `s3://`
+/// URL, and returns it with where it was read from.
+fn read_table<'a>(
+    name: &Name,
+    spec: &'a TableSpec,
+    location: &str,
+    base: &Path,
+    s3_only: bool,
+    sources: &mut BTreeMap<SourceId, SourcePin>,
+    bindings: &mut Bindings<'_>,
+) -> Result<(ResolvedTable, Sheet<'a>, String), ResolveError> {
+    let err = |message: String| ResolveError::Table {
+        table: name.clone(),
+        message,
+    };
+    let (bytes, dir, read_from) = if location.starts_with("s3://") {
+        let bytes = bindings
+            .remote
+            .get(location, MAX_SAMPLESHEET_BYTES)
+            .map_err(|m| err(format!("cannot read {location}: {m}")))?;
+        let cut = location.rfind('/').map_or(location.len(), |i| i + 1);
+        (
+            bytes,
+            SheetDir::S3(location[..cut].to_owned()),
+            location.to_owned(),
+        )
+    } else if location.contains("://") {
+        return Err(err(format!(
+            "cannot read {location}: only local paths and s3:// URLs are supported"
+        )));
+    } else {
+        let path = base.join(location);
+        let read = || -> std::io::Result<(Vec<u8>, PathBuf)> {
+            let abs = std::fs::canonicalize(&path)?;
+            Ok((std::fs::read(&abs)?, abs))
+        };
+        let (bytes, abs) =
+            read().map_err(|e| err(format!("cannot read {}: {e}", path.display())))?;
+        let dir = abs.parent().unwrap_or(base).to_owned();
+        (bytes, SheetDir::Local(dir), abs.display().to_string())
+    };
+    let mut reader = csv::ReaderBuilder::new()
+        .trim(csv::Trim::All)
+        .from_reader(bytes.as_slice());
+    let headers: Vec<Name> = reader
+        .headers()
+        .map_err(|e| err(e.to_string()))?
+        .iter()
+        .map(|h| {
+            h.parse()
+                .map_err(|_| err(format!("column {h:?} is not an identifier")))
+        })
+        .collect::<Result<_, _>>()?;
+    let key_idx = headers
+        .iter()
+        .position(|h| *h == spec.key)
+        .ok_or_else(|| err(format!("no key column {}", spec.key)))?;
+    for f in &spec.files {
+        if !headers.contains(f) {
+            return Err(err(format!("no file column {f}")));
+        }
+    }
+    if let Some(m) = crate::sheets::accepts_problem(spec) {
+        return Err(err(m));
+    }
+    if let Some(col) = spec.accepts.keys().find(|c| !headers.contains(c)) {
+        return Err(err(format!("no column {col}")));
+    }
+
+    let mut grouped: BTreeMap<Key, Vec<csv::StringRecord>> = BTreeMap::new();
+    for record in reader.records() {
+        let record = record.map_err(|e| err(e.to_string()))?;
+        let raw = record.get(key_idx).unwrap_or_default();
+        let key = Key::part(raw).map_err(|e| err(format!("bad key {raw:?}: {e}")))?;
+        let line = record.position().map_or(0, csv::Position::line);
+        for (idx, col) in headers.iter().enumerate() {
+            let value = record.get(idx).unwrap_or_default();
+            if let Some(m) = crate::sheets::not_accepted(spec, raw, col, value, line) {
+                return Err(err(m));
+            }
+        }
+        grouped.entry(key).or_default().push(record);
+    }
+    if grouped.is_empty() {
+        return Err(err("has no rows".into()));
+    }
+
+    // Each row as read, its files pinned, numbered within its key as before.
+    let mut records: Vec<(Key, Row)> = Vec::new();
+    for (key, group) in grouped {
+        let mut counts: BTreeMap<&Name, usize> = BTreeMap::new();
+        for record in group {
+            let mut row: Row = BTreeMap::new();
+            for (idx, col) in headers.iter().enumerate() {
+                let v = record.get(idx).unwrap_or_default();
+                if !spec.files.contains(col) {
+                    row.insert(col.clone(), Cell::Value(v.to_owned()));
+                    continue;
+                }
+                let mut files = Vec::new();
+                if !v.is_empty() {
+                    if v.contains("://") && !v.starts_with("s3://") {
+                        return Err(err(format!(
+                            "{key}.{col}: only local paths and s3:// URLs are supported; download {v:?} first"
+                        )));
+                    }
+                    let relative_to_s3 =
+                        matches!(dir, SheetDir::S3(_)) && !Path::new(v).is_absolute();
+                    if s3_only && !v.starts_with("s3://") && !relative_to_s3 {
+                        return Err(err(format!("{key}.{col}: {}", not_from_s3(v))));
+                    }
+                    let n = counts.entry(col).or_default();
+                    let id = SourceId::table_file(name, &key, col, *n);
+                    *n += 1;
+                    let pin = match &dir {
+                        SheetDir::S3(prefix)
+                            if !v.starts_with("s3://") && !Path::new(v).is_absolute() =>
+                        {
+                            let rel = v.strip_prefix("./").unwrap_or(v);
+                            bindings.pin(&id, &format!("{prefix}{rel}"), base)?
+                        }
+                        SheetDir::S3(_) => bindings.pin(&id, v, base)?,
+                        SheetDir::Local(d) => bindings.pin(&id, v, d)?,
+                    };
+                    sources.insert(id.clone(), pin);
+                    files.push(id);
+                }
+                row.insert(col.clone(), Cell::Files(files));
+            }
+            records.push((key.clone(), row));
+        }
+    }
+    let mut columns: BTreeSet<Name> = headers.iter().cloned().collect();
+    for col in spec.columns.keys() {
+        if !columns.insert(col.clone()) {
+            return Err(err(format!("derived column {col} shadows a CSV column")));
+        }
+    }
+
+    let mut groups = BTreeMap::new();
+    let mut disagree = false;
+    let mut start = 0;
+    while start < records.len() {
+        let key = &records[start].0;
+        let end = start
+            + records[start..]
+                .iter()
+                .take_while(|(k, _)| k == key)
+                .count();
+        let rows: Vec<&Row> = records[start..end].iter().map(|(_, r)| r).collect();
+        let row =
+            group_row(name, spec, key, &rows).map_err(|m| err(format!("group {key}, {m}")))?;
+        disagree |= !row.varying.is_empty();
+        groups.insert(key.clone(), row.cells);
+        start = end;
+    }
+    let rows = if disagree {
+        records.iter().map(|(_, r)| r.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    Ok((
+        ResolvedTable {
+            key: spec.key.clone(),
+            groups,
+            rows,
+        },
+        Sheet {
+            spec,
+            records,
+            columns,
+        },
+        read_from,
+    ))
+}
+
+/// What a task over `rows` (named by `key` in messages) sees: the columns
+/// with one value across them, every row's files, and derived columns. A
+/// derived column that reads a column which differs is left out too.
+fn group_row(table: &Name, spec: &TableSpec, key: &Key, rows: &[&Row]) -> Result<TaskRow, String> {
+    let mut out = TaskRow::default();
+    let Some(first) = rows.first() else {
+        return Ok(out);
+    };
+    for col in first.keys() {
+        let cells: Vec<&Cell> = rows.iter().filter_map(|r| r.get(col)).collect();
+        out.origin.insert(col.clone(), table.clone());
+        if spec.files.contains(col) {
+            let files = cells
+                .iter()
+                .flat_map(|c| match c {
+                    Cell::Files(f) => f.clone(),
+                    Cell::Value(_) => Vec::new(),
+                })
+                .collect();
+            out.cells.insert(col.clone(), Cell::Files(files));
+            continue;
+        }
+        let mut values: Vec<String> = Vec::new();
+        for c in cells {
+            if let Cell::Value(v) = c
+                && !values.contains(v)
+            {
+                values.push(v.clone());
+            }
+        }
+        match values.as_slice() {
+            [one] => {
+                out.cells.insert(col.clone(), Cell::Value(one.clone()));
+            }
+            _ => {
+                out.varying.insert(col.clone(), (key.clone(), values));
+            }
+        }
+    }
+    for (col, derived) in &spec.columns {
+        out.origin.insert(col.clone(), table.clone());
+        let reads: Vec<&Name> = match derived {
+            Derived::IfPresent { column, .. } | Derived::Count { column } => vec![column],
+            Derived::Lookup { columns, .. } => columns.iter().collect(),
+        };
+        if let Some(c) = reads.iter().find(|c| out.varying.contains_key(**c)) {
+            let (k, values) = out.varying[*c].clone();
+            out.varying.insert(col.clone(), (k, values));
+            continue;
+        }
+        let value = derive(derived, &out.cells).map_err(|m| format!("column {col}: {m}"))?;
+        out.cells.insert(col.clone(), Cell::Value(value));
+    }
+    Ok(out)
+}
+
+/// The tasks of a step that runs over `levels`: one per distinct value of
+/// each level's `per` columns among the rows its `where` keeps, or one per
+/// combination when there are several levels.
+fn tasks(
+    levels: &[OverRows],
+    sheets: &BTreeMap<Name, Sheet<'_>>,
+) -> Result<Vec<(Key, TaskRow)>, String> {
+    let mut combined: Vec<(Vec<Key>, TaskRow)> = vec![(Vec::new(), TaskRow::default())];
+    let mut seen: Vec<&Name> = Vec::new();
+    for level in levels {
+        let sheet = sheets
+            .get(&level.table)
+            .ok_or_else(|| format!("for_each refers to unknown table {}", level.table))?;
+        for earlier in &seen {
+            let other = &sheets[*earlier];
+            if let Some(col) = sheet.columns.intersection(&other.columns).next() {
+                return Err(format!(
+                    "{col} is a column of both {earlier} and {}; rename one to combine them",
+                    level.table
+                ));
+            }
+        }
+        seen.push(&level.table);
+        let mine = level_tasks(level, sheet)?;
+        let mut next = Vec::new();
+        for (keys, row) in &combined {
+            for (key, more) in &mine {
+                let mut row = row.clone();
+                row.cells.extend(more.cells.clone());
+                row.varying.extend(more.varying.clone());
+                row.origin.extend(more.origin.clone());
+                let mut keys = keys.clone();
+                keys.push(key.clone());
+                next.push((keys, row));
+            }
+        }
+        combined = next;
+    }
+    let mut out = combined
+        .into_iter()
+        .map(|(keys, row)| {
+            Key::join(&keys)
+                .map(|k| (k, row))
+                .map_err(|e| format!("task name {:?}: {e}", keys))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+/// One level's tasks, by key.
+fn level_tasks(level: &OverRows, sheet: &Sheet<'_>) -> Result<Vec<(Key, TaskRow)>, String> {
+    let table = &level.table;
+    let per: Vec<Name> = if level.per.is_empty() {
+        vec![sheet.spec.key.clone()]
+    } else {
+        level.per.clone()
+    };
+    for col in &per {
+        if sheet.spec.files.contains(col) || sheet.spec.columns.contains_key(col) {
+            return Err(format!(
+                "per: {col} must be a column of {table}'s samplesheet that is not a file"
+            ));
+        }
+        if !sheet.columns.contains(col) {
+            return Err(format!("per: {table} has no column {col}"));
+        }
+    }
+    for col in level.only.keys() {
+        if !sheet.columns.contains(col) {
+            return Err(format!("where: {table} has no column {col}"));
+        }
+    }
+    let mut grouped: BTreeMap<Key, Vec<&Row>> = BTreeMap::new();
+    for (_, row) in &sheet.records {
+        let parts = per
+            .iter()
+            .map(|col| match row.get(col) {
+                Some(Cell::Value(v)) => Key::part(v)
+                    .map_err(|e| format!("value {v:?} of column {col} cannot name a task: {e}")),
+                _ => Err(format!("per: {table} has no column {col}")),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let key = Key::join(&parts).map_err(|e| format!("task name {parts:?}: {e}"))?;
+        grouped.entry(key).or_default().push(row);
+    }
+    let mut out = Vec::new();
+    for (key, rows) in grouped {
+        let row =
+            group_row(table, sheet.spec, &key, &rows).map_err(|m| format!("{table} {key}, {m}"))?;
+        let mut keep = true;
+        for (col, want) in &level.only {
+            keep &= value_of(&row, col)? == *want;
+        }
+        if keep {
+            out.push((key, row));
+        }
+    }
+    Ok(out)
+}
+
+/// A column's one value for a task.
+fn value_of(row: &TaskRow, col: &Name) -> Result<String, String> {
+    match (row.cells.get(col), row.varying.get(col)) {
+        (Some(Cell::Value(v)), _) => Ok(v.clone()),
+        (Some(Cell::Files(_)), _) => Err(format!("row.{col} is a file column; use it as an input")),
+        (None, Some((key, values))) => Err(format!(
+            "column {col} differs between the rows of {key} ({}), so a task for all of {key} cannot read it",
+            values
+                .iter()
+                .map(|v| format!("{v:?}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        (None, None) => Err(format!("unknown column row.{col}")),
+    }
+}
+
+fn derive(d: &Derived, row: &Row) -> Result<String, String> {
+    let cell = |c: &Name| row.get(c).ok_or_else(|| format!("unknown column {c}"));
+    let present = |c: &Name| -> Result<bool, String> {
+        Ok(match cell(c)? {
+            Cell::Value(v) => !v.is_empty(),
+            Cell::Files(f) => !f.is_empty(),
+        })
+    };
+    match d {
+        Derived::IfPresent {
+            column,
+            then,
+            otherwise,
+        } => Ok(if present(column)? {
+            then.clone()
+        } else {
+            otherwise.clone()
+        }),
+        Derived::Count { column } => match cell(column)? {
+            Cell::Files(f) => Ok(f.len().to_string()),
+            Cell::Value(_) => Err(format!("count needs a file column, {column} is not one")),
+        },
+        Derived::Lookup { columns, map } => {
+            let parts = columns
+                .iter()
+                .map(|c| match cell(c)? {
+                    Cell::Value(v) => Ok(v.clone()),
+                    Cell::Files(_) => Err(format!("lookup cannot use file column {c}")),
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let joined = parts.join("|");
+            map.get(&joined)
+                .cloned()
+                .ok_or_else(|| format!("no lookup entry for {joined:?}"))
+        }
+    }
+}
+
+/// Applies the chosen variant and substitutes `{key}` / `{row.<column>}`.
+fn expand(
+    id: &StepId,
+    step: &SpecStep,
+    key: Option<&Key>,
+    row: Option<&TaskRow>,
+) -> Result<SpecStep, ResolveError> {
+    let invalid = |message: String| ResolveError::Invalid {
+        step: id.clone(),
+        message,
+    };
+    let mut out = step.clone();
+    if let Some(variants) = &step.variants {
+        let col = variants.by.strip_prefix("row.").ok_or_else(|| {
+            invalid(format!(
+                "variants.by must be `row.<column>`, got {:?}",
+                variants.by
+            ))
+        })?;
+        let value = row_value(row, col).map_err(invalid)?;
+        let case = variants.cases.get(&value).ok_or_else(|| {
+            let known: Vec<&String> = variants.cases.keys().collect();
+            invalid(format!(
+                "no variant for {} = {value:?} (cases: {known:?})",
+                variants.by
+            ))
+        })?;
+        if let Some(cmd) = &case.command {
+            out.command = Some(cmd.clone());
+        }
+        out.inputs.extend(case.inputs.clone());
+        out.outputs.extend(case.outputs.clone());
+        out.params.extend(case.params.clone());
+        out.variants = None;
+    }
+
+    let sub = |s: &str, escape: bool| substitute(s, key, row, escape).map_err(invalid);
+    out.command = match out.command.take() {
+        Some(CommandTemplate::Argv(v)) => Some(CommandTemplate::Argv(
+            v.iter().map(|a| sub(a, true)).collect::<Result<_, _>>()?,
+        )),
+        Some(CommandTemplate::Script(s)) => Some(CommandTemplate::Script(sub(&s, true)?)),
+        None => {
+            return Err(invalid(
+                "has no command (and no variant supplied one)".into(),
+            ));
+        }
+    };
+    for v in out.params.values_mut() {
+        if let ParamValue::Str(s) = v {
+            *s = sub(s, false)?;
+        }
+    }
+    for o in out.outputs.values_mut() {
+        let path = sub(o.path.as_str(), false)?;
+        o.path = path
+            .parse()
+            .map_err(|e| invalid(format!("output path {path:?}: {e}")))?;
+    }
+    for i in out.inputs.values_mut() {
+        if let Some(s) = &i.stage_as {
+            // `{i}` and `{key}` in list stage_as are per item; resolved later.
+            i.stage_as = Some(substitute_keep_items(s, key, row).map_err(invalid)?);
+        }
+    }
+    Ok(out)
+}
+
+fn row_value(row: Option<&TaskRow>, col: &str) -> Result<String, String> {
+    let row = row.ok_or("uses row values but has no for_each")?;
+    let col: Name = col
+        .parse()
+        .map_err(|_| format!("bad column name {col:?}"))?;
+    value_of(row, &col)
+}
+
+/// Replaces `{key}` and `{row.<column>}`. In command templates (`escape`),
+/// existing `{{`/`}}` escapes and other placeholders are kept, and
+/// substituted values have their braces escaped.
+fn substitute(
+    s: &str,
+    key: Option<&Key>,
+    row: Option<&TaskRow>,
+    escape: bool,
+) -> Result<String, String> {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        if escape && after.starts_with("{{") {
+            out.push_str("{{");
+            rest = &after[2..];
+            continue;
+        }
+        let Some(end) = after.find('}') else {
+            out.push_str(after);
+            return Ok(out);
+        };
+        let inner = &after[1..end];
+        let value = if inner == "key" {
+            Some(key.ok_or("uses {key} but has no for_each")?.to_string())
+        } else if let Some(col) = inner.strip_prefix("row.") {
+            Some(row_value(row, col)?)
+        } else {
+            None
+        };
+        match value {
+            Some(v) if escape => out.push_str(&v.replace('{', "{{").replace('}', "}}")),
+            Some(v) => out.push_str(&v),
+            None => out.push_str(&after[..=end]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// Like [`substitute`], but leaves `{i}` and `{key}` for per-item expansion.
+fn substitute_keep_items(
+    s: &str,
+    key: Option<&Key>,
+    row: Option<&TaskRow>,
+) -> Result<String, String> {
+    let protected = s
+        .replace("{i}", "\u{0}i\u{0}")
+        .replace("{key}", "\u{0}key\u{0}");
+    let done = substitute(&protected, key, row, false)?;
+    Ok(done
+        .replace("\u{0}i\u{0}", "{i}")
+        .replace("\u{0}key\u{0}", "{key}"))
+}
+
+fn resolve_instance(
+    spec: &Spec,
+    inst: &Instance<'_>,
+    instances: &[Instance<'_>],
+    by_id: &BTreeMap<&StepId, &Instance<'_>>,
+    normalisers: &[NormaliserId],
+) -> Result<ResolvedStep, ResolveError> {
+    let id = &inst.id;
+    let step = &inst.step;
+    let invalid = |message: String| ResolveError::Invalid {
+        step: id.clone(),
+        message,
+    };
+    if step.outputs.is_empty() {
+        return Err(ResolveError::NoOutputs { step: id.clone() });
+    }
+
+    let mut inputs = BTreeMap::new();
+    for (name, input) in &step.inputs {
+        let unknown = || ResolveError::UnknownReference {
+            step: id.clone(),
+            input: name.clone(),
+            reference: Box::new(input.from.clone()),
+        };
+        // (reference, key for `{key}` in stage_as) per item
+        let (items, list): (Vec<(PlanRef, Option<String>)>, bool) = match &input.from {
+            InputRef::Source(s) => {
+                if !spec.inputs.contains_key(s) {
+                    return Err(unknown());
+                }
+                (vec![(PlanRef::Source(s.clone().into()), None)], false)
+            }
+            InputRef::Row(col) => {
+                let row = inst.row.as_ref().map(|r| &r.cells).ok_or_else(|| {
+                    invalid(format!(
+                        "input {name} uses row.{col} but the step has no for_each"
+                    ))
+                })?;
+                match row.get(col) {
+                    Some(Cell::Files(files)) => {
+                        if files.is_empty() {
+                            if input.optional {
+                                continue;
+                            }
+                            return Err(invalid(format!(
+                                "input {name}: row.{col} names no files for this group (mark it optional?)"
+                            )));
+                        }
+                        (
+                            files
+                                .iter()
+                                .map(|f| (PlanRef::Source(f.clone()), None))
+                                .collect(),
+                            true,
+                        )
+                    }
+                    Some(Cell::Value(_)) => {
+                        return Err(invalid(format!(
+                            "input {name}: row.{col} is not a file column"
+                        )));
+                    }
+                    None => return Err(unknown()),
+                }
+            }
+            InputRef::StepOutput {
+                step: target,
+                select,
+                output,
+                path,
+            } => {
+                let target_spec = spec.steps.get(target).ok_or_else(unknown)?;
+                if target == inst.base {
+                    return Err(unknown());
+                }
+                let targets =
+                    select_tasks(spec, inst, instances, target, target_spec, select, input)
+                        .map_err(|m| invalid(format!("input {name}: {m}")))?;
+                if targets.is_empty() {
+                    if input.optional {
+                        continue;
+                    }
+                    return Err(invalid(format!(
+                        "input {name}: no task of {target} matches{}",
+                        described(
+                            &wanted(inst, target_spec, spec, select, input).unwrap_or_default()
+                        )
+                    )));
+                }
+                let mut items = Vec::new();
+                for t in targets {
+                    if t == *id {
+                        return Err(unknown());
+                    }
+                    let target_inst = by_id.get(&t).ok_or_else(unknown)?;
+                    let decl = target_inst.step.outputs.get(output).ok_or_else(unknown)?;
+                    if path.is_some() && decl.kind != OutputKind::Dir {
+                        return Err(invalid(format!(
+                            "input {name}: a /path needs a directory output, {t}.{output} is a file"
+                        )));
+                    }
+                    let item_key = t.key().map(str::to_owned);
+                    items.push((
+                        PlanRef::StepOutput {
+                            step: t,
+                            output: output.clone(),
+                            path: path.clone(),
+                        },
+                        item_key,
+                    ));
+                }
+                (items, matches!(select, Select::All))
+            }
+        };
+
+        let template = input
+            .stage_as
+            .clone()
+            .unwrap_or_else(|| match (&input.from, list) {
+                (_, false) => name.to_string(),
+                (InputRef::Row(_), true) => format!("{name}/{{i}}"),
+                (_, true) => format!("{name}/{{key}}"),
+            });
+        if list && !template.contains("{i}") && !template.contains("{key}") {
+            return Err(invalid(format!(
+                "input {name} is a list; its stage_as must contain {{i}} or {{key}}"
+            )));
+        }
+        let mut resolved_items = Vec::new();
+        for (i, (from, item_key)) in items.into_iter().enumerate() {
+            let k = item_key
+                .or_else(|| inst.key.as_ref().map(ToString::to_string))
+                .unwrap_or_default();
+            let s = template.replace("{i}", &i.to_string()).replace("{key}", &k);
+            if list && s.chars().any(char::is_whitespace) {
+                return Err(invalid(format!(
+                    "input {name}: list paths may not contain whitespace ({s:?})"
+                )));
+            }
+            let stage_as: RelPath = s
+                .parse()
+                .map_err(|e| invalid(format!("input {name}: stage_as {s:?}: {e}")))?;
+            resolved_items.push(ResolvedItem { from, stage_as });
+        }
+        inputs.insert(
+            name.clone(),
+            ResolvedInput {
+                list,
+                items: resolved_items,
+            },
+        );
+    }
+
+    let command = step
+        .command
+        .clone()
+        .ok_or_else(|| invalid("has no command".into()))?;
+    template::validate(
+        &command,
+        &step.params,
+        |n| inputs.contains_key(n),
+        |n| step.outputs.contains_key(n),
+    )
+    .map_err(|source| ResolveError::Template {
+        step: id.clone(),
+        source,
+    })?;
+    check_overlaps(
+        id,
+        inputs
+            .values()
+            .flat_map(|i| i.items.iter().map(|it| &it.stage_as)),
+    )?;
+    check_overlaps(id, step.outputs.values().map(|o| &o.path))?;
+
+    for (output, decl) in &step.outputs {
+        if let Determinism::Normalised { normaliser } = &decl.determinism
+            && !normalisers.contains(normaliser)
+        {
+            return Err(ResolveError::UnknownNormaliser {
+                step: id.clone(),
+                output: output.clone(),
+                id: String::from(normaliser.clone()),
+            });
+        }
+    }
+
+    let decision_err = |message: &str| ResolveError::Decision {
+        step: id.clone(),
+        message: message.into(),
+    };
+    if step.kind == StepKind::Decision {
+        let single_file =
+            step.outputs.len() == 1 && step.outputs.values().all(|o| o.kind == OutputKind::File);
+        if !single_file {
+            return Err(decision_err(
+                "a decision step must declare exactly one file output",
+            ));
+        }
+    }
+    let when = match &step.when {
+        None => None,
+        Some(gate) => {
+            let target = spec
+                .steps
+                .get(&gate.decision)
+                .filter(|d| d.kind == StepKind::Decision && gate.decision != *inst.base);
+            let target = target.ok_or_else(|| {
+                decision_err("`when.decision` must name another step of kind `decision`")
+            })?;
+            let same = StepInput {
+                from: InputRef::StepOutput {
+                    step: gate.decision.clone(),
+                    select: Select::Same,
+                    output: "decision".parse().map_err(|_| decision_err("bad name"))?,
+                    path: None,
+                },
+                stage_as: None,
+                optional: false,
+                matching: Vec::new(),
+                only: BTreeMap::new(),
+            };
+            let decision = select_tasks(
+                spec,
+                inst,
+                instances,
+                &gate.decision,
+                target,
+                &Select::Same,
+                &same,
+            )
+            .map_err(|m| decision_err(&format!("`when.decision`: {m}")))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| decision_err("`when.decision` matches no task"))?;
+            Some(ResolvedGate {
+                decision,
+                equals: gate.equals.clone(),
+            })
+        }
+    };
+
+    Ok(ResolvedStep {
+        kind: step.kind,
+        env: ResolvedEnv::Process {},
+        command,
+        inputs,
+        params: step.params.clone(),
+        outputs: step.outputs.clone(),
+        when,
+    })
+}
+
+/// The columns a step runs once per: each level's `per`, or its table's key.
+fn per_columns(spec: &Spec, step: &SpecStep) -> Vec<Name> {
+    let Some(for_each) = &step.for_each else {
+        return Vec::new();
+    };
+    for_each
+        .levels()
+        .into_iter()
+        .flat_map(|l| {
+            if l.per.is_empty() {
+                spec.tables
+                    .get(&l.table)
+                    .map(|t| vec![t.key.clone()])
+                    .unwrap_or_default()
+            } else {
+                l.per
+            }
+        })
+        .collect()
+}
+
+/// The values a task of the target must have, for an input of `inst`: the
+/// consumer's values of the columns matched, then the input's `where`.
+fn wanted(
+    inst: &Instance<'_>,
+    target_spec: &SpecStep,
+    spec: &Spec,
+    select: &Select,
+    input: &StepInput,
+) -> Result<Vec<(Name, String)>, String> {
+    let InputRef::StepOutput { step: target, .. } = &input.from else {
+        return Ok(Vec::new());
+    };
+    let explicit = !input.matching.is_empty();
+    let columns = match select {
+        _ if explicit => input.matching.clone(),
+        Select::Same => per_columns(spec, target_spec),
+        Select::All | Select::Key(_) => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for col in columns {
+        let row = inst.row.as_ref();
+        let has = row.is_some_and(|r| r.cells.contains_key(&col) || r.varying.contains_key(&col));
+        if !has {
+            let per = per_columns(spec, target_spec)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" and ");
+            return Err(if explicit {
+                format!("match: this step has no column {col}")
+            } else {
+                format!(
+                    "step {target} runs once per {per}, and this step does not; use steps.{target}[*] or steps.{target}[<key>]"
+                )
+            });
+        }
+        let row = row.ok_or_else(|| format!("match: this step has no column {col}"))?;
+        out.push((col.clone(), value_of(row, &col)?));
+    }
+    out.extend(input.only.iter().map(|(c, v)| (c.clone(), v.clone())));
+    Ok(out)
+}
+
+/// `patient = P2, status = 0`, after a space; empty for no values.
+fn described(values: &[(Name, String)]) -> String {
+    if values.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = values.iter().map(|(c, v)| format!("{c} = {v}")).collect();
+    format!(" {}", parts.join(", "))
+}
+
+/// The tasks of `target` an input of `inst` takes (ARCHITECTURE.md §4.2):
+/// without a selector exactly one, the one whose values match; with `[*]`
+/// every task, or every matching one; with `[<key>]` that task.
+fn select_tasks(
+    spec: &Spec,
+    inst: &Instance<'_>,
+    instances: &[Instance<'_>],
+    target: &Name,
+    target_spec: &SpecStep,
+    select: &Select,
+    input: &StepInput,
+) -> Result<Vec<StepId>, String> {
+    let filtered = !input.matching.is_empty() || !input.only.is_empty();
+    if target_spec.for_each.is_none() {
+        if !matches!(select, Select::Same) {
+            return Err(format!(
+                "step {target} does not fan out; drop the [..] selector"
+            ));
+        }
+        if filtered {
+            return Err(format!("step {target} runs once; drop match and where"));
+        }
+        return Ok(vec![StepId::from(target.clone())]);
+    }
+    if let Select::Key(k) = select {
+        if filtered {
+            return Err(format!(
+                "match and where apply to steps.{target} or steps.{target}[*], not to one key"
+            ));
+        }
+        return Ok(vec![StepId::new(target, Some(k))]);
+    }
+    let want = wanted(inst, target_spec, spec, select, input)?;
+    let mine = inst.row.as_ref();
+    let mut found = Vec::new();
+    for t in instances.iter().filter(|i| i.base == target) {
+        let Some(row) = &t.row else { continue };
+        let mut keep = true;
+        for (col, value) in &want {
+            if !(row.cells.contains_key(col) || row.varying.contains_key(col)) {
+                return Err(format!("step {target} has no column {col}"));
+            }
+            // A column matched by name must come from the same samplesheet.
+            if let (Some(a), Some(b)) = (mine.and_then(|m| m.origin.get(col)), row.origin.get(col))
+                && a != b
+                && !input.only.contains_key(col)
+            {
+                return Err(format!(
+                    "column {col} comes from {a} here and from {b} in step {target}"
+                ));
+            }
+            keep &= value_of(row, col)? == *value;
+        }
+        if keep {
+            found.push(t.id.clone());
+        }
+    }
+    if matches!(select, Select::Same) && found.len() > 1 {
+        let names: Vec<String> = found.iter().map(ToString::to_string).collect();
+        return Err(format!(
+            "{} tasks of {target} match{} ({}); exactly one must, or take them all with steps.{target}[*]",
+            found.len(),
+            described(&want),
+            names.join(", ")
+        ));
+    }
+    Ok(found)
+}
+
+/// Rejects equal paths and paths nested inside one another.
+fn check_overlaps<'a>(
+    step: &StepId,
+    paths: impl Iterator<Item = &'a RelPath>,
+) -> Result<(), ResolveError> {
+    let mut seen: BTreeSet<&RelPath> = BTreeSet::new();
+    for p in paths {
+        for q in &seen {
+            let (a, b) = (p.as_str(), q.as_str());
+            let nested = |x: &str, y: &str| {
+                x.len() > y.len() && x.starts_with(y) && x.as_bytes()[y.len()] == b'/'
+            };
+            if a == b || nested(a, b) || nested(b, a) {
+                return Err(ResolveError::Overlap {
+                    step: step.clone(),
+                    a: p.clone(),
+                    b: (*q).clone(),
+                });
+            }
+        }
+        seen.insert(p);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn substitution_escapes_command_values_and_keeps_placeholders() {
+        let key: Key = "S1".parse().unwrap();
+        let row = TaskRow {
+            cells: [("mode".parse().unwrap(), Cell::Value("a{b}".into()))].into(),
+            ..TaskRow::default()
+        };
+        let got = substitute(
+            "x {key} {row.mode} {inputs.r1} {{lit}}",
+            Some(&key),
+            Some(&row),
+            true,
+        )
+        .unwrap();
+        assert_eq!(got, "x S1 a{{b}} {inputs.r1} {{lit}}");
+        assert!(substitute("{row.mode}", None, None, false).is_err());
+        assert_eq!(
+            substitute_keep_items("p/{key}/{i}_{row.mode}", Some(&key), Some(&row)).unwrap(),
+            "p/{key}/{i}_a{b}"
+        );
+    }
+}

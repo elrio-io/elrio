@@ -1,0 +1,265 @@
+// The launch wizard (ARCHITECTURE.md §15): its steps
+// come from the pipeline; Next waits until a step is complete; Review
+// checks everything and links problems back to their step; Start starts
+// the reviewed run. Over the fixture's pipelines and its batches in
+// LocalStack: `good/`, `bad/` (a missing file and an empty prefix),
+// `fastq/` and `wide-batch/`.
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import { fixture, noBrowserErrors } from "./fixture";
+
+const field = (page: Page, option: string) => page.locator(`[data-option="${option}"]`);
+const current = (page: Page) => page.locator('[data-field="steps"] [aria-current="step"]');
+const next = (page: Page) => page.locator('[data-field="wizard-buttons"]').getByRole("button", { name: /^(Next|Check)/ });
+
+async function steps(page: Page): Promise<string[]> {
+  return page.locator('[data-field="steps"] li').evaluateAll((li) => li.map((l) => l.getAttribute("data-step-name") ?? ""));
+}
+
+async function useFile(page: Page, option: string, value: string) {
+  await field(page, option).getByRole("radio", { name: "Use a CSV file" }).check();
+  await field(page, option).getByRole("textbox").fill(value);
+}
+
+async function build(page: Page, folder: string) {
+  const sheet = field(page, "samplesheet");
+  await sheet.getByRole("radio", { name: "Build it from a folder of FASTQ files" }).check();
+  await sheet.getByLabel("Folder", { exact: true }).fill(folder);
+  await sheet.getByRole("button", { name: "Build rows" }).click();
+}
+
+test("a_launch_form_has_a_step_for_each_kind_of_input", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  await page.goto("/pipelines/fanout/1.0");
+  await page.getByRole("link", { name: "Start a run" }).click();
+  await expect(page).toHaveURL(/\/pipelines\/fanout\/1\.0\/start$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Start fanout 1.0");
+  // Polled: the steps appear once the pipeline has loaded.
+  await expect.poll(() => steps(page)).toEqual(["samplesheet", "Inputs", "Review", "Start"]);
+  await expect(current(page)).toHaveAttribute("data-step-name", "samplesheet");
+  // Not every pipeline takes a table: this one starts from its inputs.
+  await page.goto("/pipelines/gated/1.0/start");
+  // Polled: the steps appear once the pipeline has loaded.
+  await expect.poll(() => steps(page)).toEqual(["Inputs", "Review", "Start"]);
+  await expect(field(page, "data")).toContainText("Required.");
+  expect(errors).toEqual([]);
+});
+
+test("only_s3_locations_are_accepted", async ({ page }) => {
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", "/data/samples.csv");
+  await next(page).click();
+  await expect(field(page, "samplesheet").getByRole("alert")).toHaveText(
+    "Give an s3:// location, such as s3://lab-data/2026-11-10/samples.csv",
+  );
+  await expect(current(page)).toHaveAttribute("data-step-name", "samplesheet");
+});
+
+test("a_file_can_be_chosen_by_browsing_s3", async ({ page }) => {
+  const s3 = fixture().s3;
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${s3}good/`);
+  await field(page, "samplesheet").getByRole("button", { name: "Browse" }).click();
+  const list = field(page, "samplesheet").getByRole("list", { name: "Files" });
+  await expect(list).toContainText("data/");
+  await list.getByRole("button", { name: /^samples\.csv/ }).click();
+  await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue(`${s3}good/samples.csv`);
+});
+
+test("browsing_says_how_many_files_are_not_shown", async ({ page }) => {
+  await page.route("**/api/v1/folders?*", (route) =>
+    route.fulfill({
+      json: {
+        location: "s3://lab/big/",
+        folders: [],
+        files: [{ name: "A_1.fastq.gz", location: "s3://lab/big/A_1.fastq.gz", size: 4 }],
+        not_listed: 1203,
+      },
+    }),
+  );
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", "s3://lab/big/");
+  await field(page, "samplesheet").getByRole("button", { name: "Browse" }).click();
+  await expect(field(page, "samplesheet")).toContainText("1,203 more not shown. Type the address instead.");
+});
+
+test("review_lists_each_problem_with_a_link_to_fix_it", async ({ page }) => {
+  const s3 = fixture().s3;
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${s3}bad/samples.csv`);
+  await next(page).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Inputs");
+  await field(page, "prefix").getByRole("textbox").fill(`${s3}bad/prefix.txt`);
+  await next(page).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Review");
+  const problems = page.locator('[data-field="problems"] li');
+  await expect(problems).toHaveCount(2);
+  await expect(problems.filter({ hasText: "gone.txt" })).toContainText(`gamma's reads file ${s3}bad/data/gone.txt cannot be found`);
+  await expect(page.getByRole("button", { name: "Start the run" })).toHaveCount(0);
+  // The link leads to the field, which shows the problem.
+  await problems.filter({ hasText: "is empty" }).getByRole("button", { name: "Fix in Inputs" }).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Inputs");
+  await expect(field(page, "prefix").getByRole("alert")).toHaveText(`${s3}bad/prefix.txt is empty`);
+});
+
+test("the_form_shows_the_preview_and_starts_that_run", async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = noBrowserErrors(page);
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
+  await next(page).click();
+  // The prefix is left as the pipeline's own.
+  await next(page).click();
+  const preview = page.locator('[data-field="preview"]');
+  await expect(preview).toContainText("samplesheet: 3 rows: alpha, beta, gamma");
+  await expect(preview.locator('[data-step="transform"]')).toContainText("3 times");
+  await expect(preview.locator('[data-step="report"]')).toContainText("once");
+  await next(page).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Start");
+  await expect(page.locator('[data-field="start-line"]')).toContainText("Start fanout 1.0 over 3 rows");
+  // Filed in a project, with a title (ARCHITECTURE.md §18).
+  // No project unless one is chosen.
+  await expect(page.getByLabel("Project")).toHaveValue("");
+  await page.getByLabel("Project").selectOption("ATLAS");
+  await page.getByLabel("Title").fill("From the form");
+  await page.getByRole("button", { name: "Start the run" }).click();
+  await expect(page).toHaveURL(/\/runs\/fanout-\d+$/, { timeout: 45_000 });
+  await expect(page.locator('[data-field="run-state"]')).toHaveText(/Running|Succeeded/);
+  await expect(page.locator('[data-field="run-title"]')).toHaveText("From the form");
+  // The form remembers the project last chosen.
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
+  await next(page).click();
+  await next(page).click();
+  await expect(page.locator('[data-field="preview"]')).toContainText("3 rows");
+  await next(page).click();
+  await expect(page.getByLabel("Project")).toHaveValue("ATLAS");
+  expect(errors).toEqual([]);
+});
+
+test("a_step_that_asks_for_more_memory_than_docker_has_is_warned_about_before_starting", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  // As a laptop's elrio serve answers when Docker has 7,839 MB
+  // (crates/cli/tests/docker_memory.rs covers the server itself).
+  const warning =
+    "transform asks for 16,000 MB of memory, but Docker has 7,839 MB, so it would be stopped if it used more. Give Docker more memory in Docker Desktop's Settings, under Resources, or run it on the team's install.";
+  await page.route("**/api/v1/launches/preview", async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, json: { ...(await res.json()), warnings: [warning] } });
+  });
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
+  await next(page).click();
+  await next(page).click();
+  await expect(page.locator('[data-field="preview"]')).toContainText("3 rows");
+  await next(page).click();
+  const warned = page.locator('[data-field="launch-warnings"]');
+  await expect(warned).toContainText(warning);
+  // A warning, not a refusal: the run can still be started.
+  await expect(page.getByRole("button", { name: "Start the run" })).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
+test("starting_is_off_without_allow_launch_but_the_form_still_checks", async ({ page }) => {
+  const f = fixture();
+  await page.goto(`${f.url_no_launch}/pipelines/fanout/1.0/start`);
+  await useFile(page, "samplesheet", `${f.s3}good/samples.csv`);
+  await next(page).click();
+  await next(page).click();
+  await expect(page.locator('[data-field="preview"]')).toContainText("3 rows");
+  await next(page).click();
+  await expect(page.getByRole("button", { name: "Start the run" })).toBeDisabled();
+  await expect(page.getByText("Starting runs is switched off")).toBeVisible();
+});
+
+test("the_form_builds_a_samplesheet_from_a_folder", async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = noBrowserErrors(page);
+  await page.goto("/pipelines/fanout/1.0/start");
+  await build(page, `${fixture().s3}fastq/`);
+  const sheet = field(page, "samplesheet");
+  const rows = sheet.locator("[data-row]");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0).getByLabel("sample", { exact: true })).toHaveValue("alpha");
+  await expect(rows.nth(0)).toContainText("alpha.fastq.gz");
+  const a11y = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+  expect(a11y.violations.map((v) => v.id)).toEqual([]);
+  await rows.nth(0).getByLabel("mode", { exact: true }).selectOption("upper");
+  await rows.nth(1).getByLabel("mode", { exact: true }).selectOption("lower");
+  await rows.nth(1).getByLabel("sample", { exact: true }).fill("beta2");
+  await rows.nth(0).getByRole("button", { name: "Remove" }).click();
+  await next(page).click();
+  await next(page).click();
+  await expect(page.locator('[data-field="preview"]')).toContainText("samplesheet: 1 row: beta2");
+  await next(page).click();
+  await page.getByRole("button", { name: "Start the run" }).click();
+  await expect(page).toHaveURL(/\/runs\/fanout-\d+$/, { timeout: 45_000 });
+  expect(errors).toEqual([]);
+});
+
+test("one_control_sets_a_column_for_every_sample", async ({ page }) => {
+  await page.goto("/pipelines/wide/1.0/start");
+  await build(page, `${fixture().s3}wide-batch/`);
+  const sheet = field(page, "samplesheet");
+  await expect(sheet.locator('[data-field="found"]')).toHaveText("104 rows from 209 FASTQ files; 8 sample values have two lanes");
+  await expect(sheet.getByText("SRX1609999_liver_rep1_S97_L001_R1_001.fastq.gz")).toBeVisible();
+  const rows = sheet.locator("[data-row]");
+  await expect(rows).toHaveCount(104);
+  await expect(sheet.locator('[data-field="missing"]')).toHaveText("104 rows need a strandedness");
+  await sheet.getByLabel("Set strandedness for every row").selectOption("reverse");
+  await expect(sheet.locator('[data-field="missing"]')).toHaveText("Every row has a strandedness");
+  await expect(rows.nth(0).getByLabel("strandedness", { exact: true })).toHaveValue("reverse");
+  await expect(rows.nth(103).getByLabel("strandedness", { exact: true })).toHaveValue("reverse");
+  await rows.nth(5).getByLabel("strandedness", { exact: true }).selectOption("forward");
+  await expect(rows.nth(5).getByLabel("strandedness", { exact: true })).toHaveValue("forward");
+  await expect(rows.nth(4).getByLabel("strandedness", { exact: true })).toHaveValue("reverse");
+});
+
+test("next_waits_until_nothing_is_missing", async ({ page }) => {
+  await page.goto("/pipelines/fanout/1.0/start");
+  await build(page, `${fixture().s3}fastq/`);
+  const sheet = field(page, "samplesheet");
+  await expect(sheet.locator("[data-row]")).toHaveCount(2);
+  await next(page).click();
+  await expect(sheet.getByRole("alert")).toHaveText("2 rows need a mode");
+  await expect(current(page)).toHaveAttribute("data-step-name", "samplesheet");
+  await sheet.getByLabel("Set mode for every row").selectOption("upper");
+  await next(page).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Inputs");
+  // A finished step can be gone back to.
+  await page.locator('[data-field="steps"]').getByRole("button", { name: /samplesheet/ }).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "samplesheet");
+  await expect(sheet.locator("[data-row]")).toHaveCount(2);
+});
+
+test("the_buttons_stay_in_view_with_96_rows", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/pipelines/wide/1.0/start");
+  await build(page, `${fixture().s3}wide-batch/`);
+  await expect(field(page, "samplesheet").locator("[data-row]")).toHaveCount(104);
+  await expect(next(page)).toBeInViewport();
+  await expect(page.locator('[data-field="steps"]')).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeLessThanOrEqual(800);
+});
+
+test("a_pipeline_without_tables_starts_from_its_inputs", async ({ page }) => {
+  await page.goto("/pipelines/gated/1.0/start");
+  // A required input cannot be left empty.
+  await next(page).click();
+  await expect(field(page, "data").getByRole("alert")).toHaveText("data must be given");
+  await field(page, "data").getByRole("textbox").fill(`${fixture().s3}good/data/alpha_1.txt`);
+  await next(page).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Review");
+  await expect(page.locator('[data-field="preview"]')).toContainText("choose runs once");
+  await expect(page.locator('[data-field="preview"]')).not.toContainText(" rows");
+});
+
+test("a_table_is_built_from_a_folder_only_where_its_pipeline_allows", async ({ page }) => {
+  // fanout 1.0 says its table can be built from FASTQ files; 2.0 does not.
+  await page.goto("/pipelines/fanout/1.0/start");
+  await expect(field(page, "samplesheet").getByRole("radio")).toHaveCount(2);
+  await page.goto("/pipelines/fanout/2.0/start");
+  await expect(field(page, "samplesheet").getByRole("radio")).toHaveCount(0);
+  await expect(field(page, "samplesheet").getByRole("textbox")).toBeVisible();
+  await expect(page.getByText("FASTQ")).toHaveCount(0);
+});

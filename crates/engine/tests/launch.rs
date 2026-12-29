@@ -1,0 +1,442 @@
+//! Launch inputs: locations given when a run starts (ARCHITECTURE.md §17).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use core_types::event::Event;
+use core_types::exec::{NoImages, NoRemote, RemoteObject, RemoteSources};
+use core_types::plan::Lockfile;
+use core_types::spec::Spec;
+use engine::resolve::{Launch, ResolveError, ResolveOptions, resolve, resolve_launch};
+use serde_json::{Value, json};
+
+fn toy_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/toy")
+}
+
+/// A spec whose `words` input and `samples` samplesheet are left to the
+/// launch, and whose `extra` input has its own location.
+fn launch_spec() -> Value {
+    json!({
+        "scheme": 1,
+        "inputs": { "words": {}, "extra": { "path": "extra.txt" } },
+        "tables": { "samples": { "key": "sample", "files": ["text"] } },
+        "steps": {
+            "count": {
+                "for_each": "samples",
+                "env": { "process": {} },
+                "command": { "script": "toytool concat {outputs.out} {inputs.words} {inputs.extra} {inputs.src}" },
+                "inputs": {
+                    "src": { "from": "row.text" },
+                    "words": { "from": "inputs.words" },
+                    "extra": { "from": "inputs.extra" }
+                },
+                "outputs": { "out": { "path": "count.txt" } }
+            }
+        }
+    })
+}
+
+/// Writes the spec's own files and a launch folder holding the launch's.
+fn write_files(dir: &Path) {
+    std::fs::create_dir_all(dir.join("pipeline")).unwrap();
+    std::fs::create_dir_all(dir.join("batch/reads")).unwrap();
+    std::fs::write(dir.join("pipeline/extra.txt"), "extra\n").unwrap();
+    std::fs::write(dir.join("pipeline/other.txt"), "other\n").unwrap();
+    std::fs::write(dir.join("batch/words.txt"), "alpha beta\n").unwrap();
+    std::fs::write(dir.join("batch/reads/a.txt"), "a\n").unwrap();
+    std::fs::write(dir.join("batch/reads/b.txt"), "b\n").unwrap();
+    std::fs::write(
+        dir.join("batch/samples.csv"),
+        "sample,text\nA,reads/a.txt\nB,reads/b.txt\n",
+    )
+    .unwrap();
+}
+
+fn launch(base: &Path, inputs: &[(&str, &str)], tables: &[(&str, &str)]) -> Launch {
+    let map = |kv: &[(&str, &str)]| -> BTreeMap<_, _> {
+        kv.iter()
+            .map(|(k, v)| (k.parse().unwrap(), (*v).to_owned()))
+            .collect()
+    };
+    Launch {
+        inputs: map(inputs),
+        tables: map(tables),
+        base: base.to_owned(),
+        ..Launch::default()
+    }
+}
+
+fn resolve_with(
+    spec: &Value,
+    spec_dir: &Path,
+    launch: &Launch,
+    remote: &dyn RemoteSources,
+) -> Result<Lockfile, ResolveError> {
+    let spec: Spec = serde_json::from_value(spec.clone()).unwrap();
+    resolve_launch(
+        &spec,
+        ResolveOptions {
+            spec_dir,
+            images: &NoImages,
+            normalisers: &[],
+            remote,
+        },
+        launch,
+    )
+}
+
+/// Fails the test if any S3 lookup is made.
+#[derive(Debug)]
+struct NoLookups;
+
+impl RemoteSources for NoLookups {
+    fn head(&self, url: &str) -> Result<RemoteObject, String> {
+        panic!("looked up {url} before the launch was checked")
+    }
+}
+
+#[test]
+fn existing_specs_plan_the_same() {
+    // The toy spec gives every location: it still reads, writes and plans
+    // exactly as before launch inputs existed.
+    let text = std::fs::read_to_string(toy_dir().join("spec.json")).unwrap();
+    let spec: Spec = serde_json::from_str(&text).unwrap();
+    let original: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        serde_json::to_value(&spec).unwrap()["inputs"],
+        original["inputs"]
+    );
+
+    let toy = toy_dir();
+    let opts = || ResolveOptions {
+        spec_dir: &toy,
+        images: &NoImages,
+        normalisers: &[],
+        remote: &NoRemote,
+    };
+    let plain = resolve(&spec, opts()).unwrap();
+    let golden = std::fs::read_to_string(toy_dir().join("plan_hash.txt")).unwrap();
+    assert_eq!(plain.plan_hash.to_string(), golden.trim());
+    let launched = resolve_launch(&spec, opts(), &Launch::default()).unwrap();
+    assert_eq!(launched.plan_hash, plain.plan_hash);
+    // The spec names its pipeline, which is not part of the plan.
+    assert_eq!(launched.pipeline, Some("toy".parse().unwrap()));
+
+    let fanout = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/fanout");
+    let spec: Spec =
+        serde_json::from_slice(&std::fs::read(fanout.join("spec.json")).unwrap()).unwrap();
+    let lock = resolve(
+        &spec,
+        ResolveOptions {
+            spec_dir: &fanout,
+            ..opts()
+        },
+    )
+    .unwrap();
+    let golden = std::fs::read_to_string(fanout.join("plan_hash.txt")).unwrap();
+    assert_eq!(lock.plan_hash.to_string(), golden.trim());
+}
+
+#[test]
+fn a_missing_launch_input_is_refused_before_any_file_is_looked_at() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(tmp.path());
+    let mut spec = launch_spec();
+    // An S3 input that must not be looked up when the launch is incomplete.
+    spec["inputs"]["extra"]["path"] = json!("s3://bucket/extra.txt");
+    let l = launch(tmp.path(), &[], &[("samples", "batch/samples.csv")]);
+    let err = resolve_with(&spec, &tmp.path().join("pipeline"), &l, &NoLookups).unwrap_err();
+    let msg = err.to_string();
+    assert!(matches!(err, ResolveError::Launch { .. }), "{msg}");
+    assert!(msg.contains("words must be given"), "{msg}");
+    assert!(msg.contains("extra"), "lists every input: {msg}");
+}
+
+#[test]
+fn an_input_the_pipeline_does_not_have_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(tmp.path());
+    let l = launch(
+        tmp.path(),
+        &[("words", "batch/words.txt"), ("wrods", "batch/words.txt")],
+        &[("samples", "batch/samples.csv"), ("sample", "x.csv")],
+    );
+    let err =
+        resolve_with(&launch_spec(), &tmp.path().join("pipeline"), &l, &NoLookups).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("no input wrods"), "{msg}");
+    assert!(msg.contains("no samplesheet sample"), "{msg}");
+    assert!(msg.contains("words") && msg.contains("extra"), "{msg}");
+}
+
+#[test]
+fn a_launch_input_replaces_the_specs_own_location() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(tmp.path());
+    let spec_dir = tmp.path().join("pipeline");
+    let own = resolve_with(
+        &launch_spec(),
+        &spec_dir,
+        &launch(
+            tmp.path(),
+            &[("words", "batch/words.txt")],
+            &[("samples", "batch/samples.csv")],
+        ),
+        &NoRemote,
+    )
+    .unwrap();
+    let replaced = resolve_with(
+        &launch_spec(),
+        &spec_dir,
+        &launch(
+            tmp.path(),
+            &[
+                ("words", "batch/words.txt"),
+                ("extra", "pipeline/other.txt"),
+            ],
+            &[("samples", "batch/samples.csv")],
+        ),
+        &NoRemote,
+    )
+    .unwrap();
+    let extra = "extra".parse().unwrap();
+    assert!(own.bindings[&extra].ends_with("pipeline/extra.txt"));
+    assert!(replaced.bindings[&extra].ends_with("pipeline/other.txt"));
+    assert_ne!(own.plan.sources[&extra], replaced.plan.sources[&extra]);
+}
+
+#[test]
+fn the_same_files_at_another_location_make_the_same_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a");
+    let b = tmp.path().join("elsewhere/b");
+    write_files(&a);
+    write_files(&b);
+    let lock_at = |root: &Path, cwd: &Path, prefix: &str| {
+        resolve_with(
+            &launch_spec(),
+            &root.join("pipeline"),
+            &launch(
+                cwd,
+                &[("words", &format!("{prefix}batch/words.txt"))],
+                &[("samples", &format!("{prefix}batch/samples.csv"))],
+            ),
+            &NoRemote,
+        )
+        .unwrap()
+    };
+    let la = lock_at(&a, &a, "");
+    // Launched from another folder, with the paths written differently.
+    let lb = lock_at(&b, tmp.path(), "elsewhere/b/");
+    assert_eq!(la.plan_hash, lb.plan_hash);
+    assert_ne!(la.bindings, lb.bindings);
+    // Relative launch locations are taken from where the launch was made,
+    // and the samplesheet's files from beside the samplesheet.
+    let sheets = &la.samplesheets[&"samples".parse().unwrap()];
+    assert_eq!(
+        Path::new(sheets),
+        std::fs::canonicalize(a.join("batch/samples.csv")).unwrap()
+    );
+}
+
+#[test]
+fn a_history_from_before_launches_still_reads() {
+    let old = json!({
+        "type": "run_started",
+        "plan_hash": "0".repeat(64),
+        "engine_version": "0.1.0",
+        "executor": "local",
+        "bindings": { "words": "/data/words.txt" }
+    });
+    let e: Event = serde_json::from_value(old.clone()).unwrap();
+    let Event::RunStarted {
+        pipeline,
+        samplesheets,
+        ..
+    } = &e
+    else {
+        panic!("{e:?}")
+    };
+    assert_eq!(*pipeline, None);
+    assert!(samplesheets.is_empty());
+    // Written back without the new fields, as before.
+    assert_eq!(serde_json::to_value(&e).unwrap(), old);
+
+    // An older lockfile reads too.
+    let spec: Spec =
+        serde_json::from_slice(&std::fs::read(toy_dir().join("spec.json")).unwrap()).unwrap();
+    let lock = resolve(
+        &spec,
+        ResolveOptions {
+            spec_dir: &toy_dir(),
+            images: &NoImages,
+            normalisers: &[],
+            remote: &NoRemote,
+        },
+    )
+    .unwrap();
+    // One written before plans named their pipeline.
+    let mut lock = lock;
+    lock.pipeline = None;
+    let mut v = serde_json::to_value(&lock).unwrap();
+    assert!(v.get("pipeline").is_none() && v.get("samplesheets").is_none());
+    v.as_object_mut().unwrap().remove("samplesheets");
+    let back: Lockfile = serde_json::from_value(v).unwrap();
+    assert_eq!(back.plan_hash, lock.plan_hash);
+}
+
+/// Pins every image to one made-up digest, so container pipelines plan
+/// without a container runtime.
+#[derive(Debug)]
+struct FakeImages;
+
+impl core_types::exec::ImageResolver for FakeImages {
+    fn resolve(
+        &self,
+        _image: &str,
+    ) -> Result<core_types::exec::PinnedImage, core_types::exec::ImageResolveError> {
+        Ok(core_types::exec::PinnedImage {
+            digest: format!("sha256:{}", "1".repeat(64)),
+            platform: "linux/amd64".into(),
+            pull_ref: None,
+        })
+    }
+}
+
+/// Small stand-ins for a reference and two paired-end samples.
+fn write_rnaseq_batch(dir: &Path) {
+    std::fs::create_dir_all(dir.join("reads")).unwrap();
+    std::fs::write(dir.join("genome.fa"), ">1\nACGT\n").unwrap();
+    std::fs::write(
+        dir.join("genes.gtf"),
+        "1\tx\tgene\t1\t4\t.\t+\t.\tgene_id \"g\";\n",
+    )
+    .unwrap();
+    for f in ["S1_1", "S1_2", "S2_1", "S2_2"] {
+        std::fs::write(dir.join(format!("reads/{f}.fastq.gz")), f).unwrap();
+    }
+    std::fs::write(
+        dir.join("samplesheet.csv"),
+        "sample,fastq_1,fastq_2,strandedness\n\
+         S1,reads/S1_1.fastq.gz,reads/S1_2.fastq.gz,reverse\n\
+         S2,reads/S2_1.fastq.gz,reads/S2_2.fastq.gz,unstranded\n",
+    )
+    .unwrap();
+}
+
+/// A copy of the RNA-seq pipeline (version 1.0, as it ran on AWS) and its spec.
+fn rnaseq() -> (PathBuf, Spec) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/rnaseq");
+    let spec = engine::pipelines::load_spec(&dir.join("pipeline.json")).unwrap();
+    (dir, spec)
+}
+
+fn rnaseq_launch(batch: &Path) -> Launch {
+    launch(
+        batch,
+        &[("genome", "genome.fa"), ("gtf", "genes.gtf")],
+        &[("samples", "samplesheet.csv")],
+    )
+}
+
+#[test]
+fn the_rnaseq_pipeline_plans_with_its_launch_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_rnaseq_batch(tmp.path());
+    let (dir, spec) = rnaseq();
+    let lock = resolve_launch(
+        &spec,
+        ResolveOptions {
+            spec_dir: &dir,
+            images: &FakeImages,
+            normalisers: &engine::determinism::known(),
+            remote: &NoLookups,
+        },
+        &rnaseq_launch(tmp.path()),
+    )
+    .unwrap();
+    let steps: Vec<String> = lock.plan.steps.keys().map(|s| s.to_string()).collect();
+    for want in [
+        "salmon[S1]",
+        "salmon[S2]",
+        "trimgalore[S1]",
+        "salmon_index",
+        "merge_counts",
+    ] {
+        assert!(steps.contains(&want.to_owned()), "{want} not in {steps:?}");
+    }
+    // The samplesheet's strandedness chose each sample's library type.
+    let table = &lock.plan.tables[&"samples".parse().unwrap()];
+    let libtype = |s: &str| table.groups[&s.parse().unwrap()][&"libtype".parse().unwrap()].clone();
+    assert_eq!(libtype("S1"), core_types::plan::Cell::Value("ISR".into()));
+    assert_eq!(libtype("S2"), core_types::plan::Cell::Value("IU".into()));
+}
+
+#[test]
+fn the_rnaseq_pipeline_plans_as_its_record_did() {
+    // The pipeline is the recorded spec of 2026-10-21 with its reference and
+    // samplesheet taken out: given the same files, both make the same plan.
+    let tmp = tempfile::tempdir().unwrap();
+    write_rnaseq_batch(tmp.path());
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let normalisers = engine::determinism::known();
+
+    let (dir, spec) = rnaseq();
+    let launched = resolve_launch(
+        &spec,
+        ResolveOptions {
+            spec_dir: &dir,
+            images: &FakeImages,
+            normalisers: &normalisers,
+            remote: &NoLookups,
+        },
+        &rnaseq_launch(tmp.path()),
+    )
+    .unwrap();
+
+    let record = root.join("deploy/aws/runs/rnaseq-nfcore");
+    let mut spec: Value =
+        serde_json::from_slice(&std::fs::read(record.join("spec.json")).unwrap()).unwrap();
+    let at = |f: &str| json!(tmp.path().join(f).to_str().unwrap());
+    spec["inputs"]["genome"]["path"] = at("genome.fa");
+    spec["inputs"]["gtf"]["path"] = at("genes.gtf");
+    spec["tables"]["samples"]["path"] = at("samplesheet.csv");
+    let spec: Spec = serde_json::from_value(spec).unwrap();
+    let recorded = resolve(
+        &spec,
+        ResolveOptions {
+            spec_dir: &record,
+            images: &FakeImages,
+            normalisers: &normalisers,
+            remote: &NoLookups,
+        },
+    )
+    .unwrap();
+    assert_eq!(launched.plan_hash, recorded.plan_hash);
+}
+
+#[test]
+fn a_launch_limited_to_s3_names_no_file_on_this_machine() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(tmp.path());
+    let pipeline = tmp.path().join("pipeline");
+    let mut own_words = launch_spec();
+    own_words["inputs"]["words"]["path"] = json!("other.txt");
+    let sheet = [("samples", "batch/samples.csv")];
+    // As an input; and in a samplesheet, with only the pipeline's own inputs.
+    for (spec, l) in [
+        (
+            launch_spec(),
+            launch(tmp.path(), &[("words", "batch/words.txt")], &sheet),
+        ),
+        (own_words, launch(tmp.path(), &[], &sheet)),
+    ] {
+        resolve_with(&spec, &pipeline, &l, &NoLookups).unwrap();
+        let limited = Launch { s3_only: true, ..l };
+        let err = resolve_with(&spec, &pipeline, &limited, &NoLookups).unwrap_err();
+        assert!(err.to_string().contains("only s3:// files"), "{err}");
+    }
+}

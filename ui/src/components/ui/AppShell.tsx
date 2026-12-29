@@ -1,0 +1,173 @@
+// The sidebar and the page beside it. On a phone the sidebar becomes a
+// menu button above the page. On a server with logins, the sidebar names
+// who is logged in, with a Sign out button (ARCHITECTURE.md §19).
+import { useState, type ReactNode } from "react";
+import { NavLink } from "react-router";
+import { getPermissions, signOut, type Account } from "../../api/client";
+import { useFetch } from "../../api/useFetch";
+import { cx } from "../../lib/cx";
+
+const LINKS: { to: string; label: string; end?: boolean; icon: ReactNode }[] = [
+  {
+    to: "/",
+    label: "Runs",
+    end: true,
+    icon: <path d="M2 4h12M2 8h12M2 12h8" />,
+  },
+  {
+    to: "/projects",
+    label: "Projects",
+    icon: <path d="M2 5h4l1.5 1.5H14V13H2z" />,
+  },
+  {
+    to: "/analyses",
+    label: "Analyses",
+    icon: <path d="M3 13V8M8 13V3M13 13V6" />,
+  },
+  {
+    to: "/pipelines",
+    label: "Pipelines",
+    icon: (
+      <>
+        <circle cx="4" cy="4" r="2" />
+        <circle cx="12" cy="8" r="2" />
+        <circle cx="4" cy="12" r="2" />
+        <path d="M6 4.5l4 2.5M6 11.5l4-2.5" />
+      </>
+    ),
+  },
+  {
+    to: "/builds",
+    label: "Builds",
+    icon: <path d="M8 1.5l5.5 3v7L8 14.5l-5.5-3v-7zM2.5 4.5L8 7.5l5.5-3M8 7.5v7" />,
+  },
+];
+
+/** On a server with logins, Accounts joins the links, after Requests and
+ * Agents. */
+const ACCOUNTS: (typeof LINKS)[number] = {
+  to: "/accounts",
+  label: "Accounts",
+  icon: (
+    <>
+      <circle cx="6" cy="5" r="2.5" />
+      <path d="M1.5 13.5c0-2.5 2-4 4.5-4s4.5 1.5 4.5 4M11 3a2.5 2.5 0 010 5M12.5 9.5c1.5.5 2.5 1.8 2.5 4" />
+    </>
+  ),
+};
+
+/** On a server with logins, a person's agents' keys. */
+const AGENTS: (typeof LINKS)[number] = {
+  to: "/agents",
+  label: "Agents",
+  icon: (
+    <>
+      <rect x="3" y="5" width="10" height="8" rx="2" />
+      <path d="M8 2v3M6 9h.01M10 9h.01" />
+    </>
+  ),
+};
+
+/** On a server with logins, agents' requests, which a person answers. */
+const REQUESTS: (typeof LINKS)[number] = {
+  to: "/requests",
+  label: "Requests",
+  icon: <path d="M3 8l3 3 7-7M3 13h10" />,
+};
+
+function Nav({ onPick, accounts }: { onPick?: () => void; accounts: boolean }) {
+  return (
+    <ul className="grid gap-0.5">
+      {(accounts ? [...LINKS, REQUESTS, AGENTS, ACCOUNTS] : LINKS).map((l) => (
+        <li key={l.to}>
+          <NavLink
+            to={l.to}
+            end={l.end}
+            onClick={onPick}
+            className={({ isActive }) =>
+              cx(
+                "flex items-center gap-2 rounded-md px-2 py-1.5",
+                isActive ? "bg-selected font-semibold text-selected-ink" : "text-ink-2 hover:bg-subtle",
+              )
+            }
+          >
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+              {l.icon}
+            </svg>
+            {l.label}
+          </NavLink>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Logo() {
+  return (
+    <NavLink to="/" className="flex items-center gap-2 px-2 text-ink">
+      <span aria-hidden="true" className="flex size-5 items-center justify-center rounded-md bg-accent text-xs font-bold text-on-accent">
+        e
+      </span>
+      <span className="text-md font-semibold">elrio</span>
+    </NavLink>
+  );
+}
+
+/** Who is logged in, and Sign out; nothing on a server without logins. */
+function Who({ account }: { account: Account | null | undefined }) {
+  if (!account) return <p className="px-2 text-xs text-muted">elrio serve</p>;
+  return (
+    <div data-field="signed-in" className="grid gap-1 px-2">
+      <p className="text-sm">
+        <span data-field="signed-in-name" className="font-semibold text-ink">
+          {account.name}
+        </span>
+        <span className="block text-xs text-muted">{account.role === "admin" ? "Admin" : `Role: ${account.role}`}</span>
+      </p>
+      <button type="button" onClick={() => void signOut()} className="justify-self-start text-xs text-link hover:underline">
+        Sign out
+      </button>
+    </div>
+  );
+}
+
+export function AppShell({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const permissions = useFetch("permissions", (signal) => getPermissions(signal));
+  const account = permissions.data?.account;
+  return (
+    <div data-component="AppShell" className="flex min-h-screen flex-col bg-canvas text-ink md:h-screen md:flex-row md:overflow-hidden">
+      <header className="flex items-center justify-between border-b border-line bg-surface px-3 py-2 md:hidden">
+        <Logo />
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls="menu"
+          onClick={() => setOpen((o) => !o)}
+          className="rounded-md border border-line-strong px-2 py-1 text-ink-2"
+        >
+          Menu
+        </button>
+      </header>
+      {open && (
+        <nav id="menu" aria-label="Main" className="border-b border-line bg-surface p-2 md:hidden">
+          <Nav onPick={() => setOpen(false)} accounts={!!account} />
+          <div className="mt-2 border-t border-line pt-2">
+            <Who account={account} />
+          </div>
+        </nav>
+      )}
+      <nav aria-label="Main" className="hidden w-sidebar shrink-0 flex-col gap-4 border-r border-line bg-surface px-3 py-4 md:flex">
+        <Logo />
+        <Nav accounts={!!account} />
+        <div className="mt-auto">
+          <Who account={account} />
+        </div>
+      </nav>
+      <main className="min-w-0 flex-1 px-4 md:overflow-y-auto md:px-7">
+        {/* Space at the end inside the scrolling area, so a pinned footer has nothing under it. */}
+        <div className="pb-5">{children}</div>
+      </main>
+    </div>
+  );
+}

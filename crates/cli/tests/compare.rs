@@ -1,0 +1,417 @@
+//! `elrio compare`, `elrio runs`, and reuse options, driven through the
+//! `elrio` binary (ARCHITECTURE.md §16).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+
+struct Sandbox {
+    dir: tempfile::TempDir,
+    db: String,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/toy");
+        std::fs::create_dir_all(dir.path().join("data")).unwrap();
+        for f in ["spec.json", "data/words.txt"] {
+            std::fs::copy(fixture.join(f), dir.path().join(f)).unwrap();
+        }
+        let sb = Self {
+            dir,
+            db: testkit::fresh_db(),
+        };
+        let out = sb.elrio(&["pipelines", "new", "toy"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        sb
+    }
+
+    fn spec(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.dir.path().join("spec.json")).unwrap()).unwrap()
+    }
+
+    fn set_spec(&self, spec: &Value) {
+        std::fs::write(
+            self.dir.path().join("spec.json"),
+            serde_json::to_vec_pretty(spec).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn elrio(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_elrio"))
+            .args([
+                "--store",
+                self.dir.path().join("store").to_str().unwrap(),
+                "--db",
+                &self.db,
+            ])
+            .args(args)
+            .current_dir(self.dir.path())
+            .env(
+                "PATH",
+                format!("{}:/bin:/usr/bin", testkit::toytool_path_var()),
+            )
+            .output()
+            .unwrap()
+    }
+
+    /// Runs the spec, with extra options; returns the run's id.
+    fn run(&self, extra: &[&str]) -> String {
+        let mut args = vec!["--json", "run", "spec.json"];
+        args.extend_from_slice(extra);
+        let out = self.elrio(&args);
+        let report: Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        report["run_id"].as_str().unwrap().to_owned()
+    }
+
+    fn compare(&self, a: &str, b: &str) -> (Option<i32>, Value) {
+        let out = self.elrio(&["--json", "compare", a, b]);
+        let json = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        (out.status.code(), json)
+    }
+
+    fn run_count(&self) -> usize {
+        let out = self.elrio(&["--json", "runs"]);
+        serde_json::from_slice::<Value>(&out.stdout)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len()
+    }
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+#[test]
+fn two_runs_that_reproduce_compare_the_same() {
+    let sb = Sandbox::new();
+    let (a, b) = (sb.run(&[]), sb.run(&[]));
+    let (code, c) = sb.compare(&a, &b);
+    assert_eq!(code, Some(0));
+    for step in ["repeat", "transform", "count"] {
+        assert_eq!(c["steps"][step]["status"], "same", "{step}");
+    }
+    let out = sb.elrio(&["compare", &a, &b]);
+    assert!(
+        text(&out.stdout).contains("count                same"),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+fn a_step_in_only_one_run() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    let mut spec = sb.spec();
+    spec["steps"]["again"] = spec["steps"]["count"].clone();
+    spec["steps"]["again"]["outputs"]["out"]["path"] = json!("again.txt");
+    sb.set_spec(&spec);
+    let b = sb.run(&[]);
+    let (code, c) = sb.compare(&a, &b);
+    assert_eq!(c["steps"]["again"]["status"], "only_in_b");
+    assert_eq!(code, Some(1), "a step in only one run is a difference");
+    let out = sb.elrio(&["compare", &a, &b]);
+    assert!(
+        text(&out.stdout).contains(&format!("again                only in {b}")),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+fn compare_changes_nothing() {
+    let sb = Sandbox::new();
+    let (a, b) = (sb.run(&[]), sb.run(&[]));
+    let client_events = |sb: &Sandbox| {
+        let out = sb.elrio(&["--json", "status", "--run", &a]);
+        text(&out.stdout)
+    };
+    let before = client_events(&sb);
+    let store_before = walk(&sb.dir.path().join("store"));
+    sb.compare(&a, &b);
+    assert_eq!(client_events(&sb), before);
+    assert_eq!(walk(&sb.dir.path().join("store")), store_before);
+    assert_eq!(sb.run_count(), 2);
+}
+
+fn walk(p: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+        let path = e.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else {
+            out.push(path.display().to_string());
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn a_changed_param_is_named() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    let mut spec = sb.spec();
+    spec["steps"]["transform"]["params"]["mode"] = json!("lower");
+    sb.set_spec(&spec);
+    let b = sb.run(&[]);
+    let (_, c) = sb.compare(&a, &b);
+    assert_eq!(c["steps"]["transform"]["status"], "differs");
+    assert_eq!(
+        c["steps"]["transform"]["changes"],
+        json!([{"type": "param", "name": "mode", "a": "upper", "b": "lower"}])
+    );
+    assert_eq!(
+        c["steps"]["count"]["changes"],
+        json!([{"type": "input", "name": "src"}])
+    );
+    let out = sb.elrio(&["compare", &a, &b]);
+    assert!(
+        text(&out.stdout).contains("differs: its param mode changed (upper → lower)"),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+/// The toy pipeline with a step whose output differs every time, and
+/// contains the date of its run.
+fn with_unreproducible_step(sb: &Sandbox) {
+    let mut spec = sb.spec();
+    spec["steps"]["stamp"] = json!({
+        "env": {"process": {}},
+        "command": {"script": "toytool nondet n.txt && date -u +%Y-%m-%d | cat - n.txt > {outputs.out}"},
+        "outputs": {"out": {"path": "stamp.txt"}}
+    });
+    sb.set_spec(&spec);
+}
+
+#[test]
+fn a_step_that_does_not_reproduce() {
+    let sb = Sandbox::new();
+    with_unreproducible_step(&sb);
+    let (a, b) = (sb.run(&[]), sb.run(&[]));
+    let (_, c) = sb.compare(&a, &b);
+    assert_eq!(
+        c["steps"]["stamp"]["status"],
+        "differs_though_nothing_changed"
+    );
+    assert_eq!(c["steps"]["stamp"]["changes"], json!([]));
+    assert_eq!(c["steps"]["count"]["status"], "same");
+    let out = sb.elrio(&["compare", &a, &b]);
+    assert!(text(&out.stdout).contains("stamp                differs though nothing changed"));
+}
+
+#[test]
+fn a_report_with_a_date_is_warned_about() {
+    let sb = Sandbox::new();
+    with_unreproducible_step(&sb);
+    let (a, b) = (sb.run(&[]), sb.run(&[]));
+    let (_, c) = sb.compare(&a, &b);
+    let warnings = &c["steps"]["stamp"]["outputs"]["out"]["warnings"];
+    assert!(
+        warnings
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("the date of its run")),
+        "{warnings}"
+    );
+}
+
+#[test]
+fn a_reused_step_is_marked_reused() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    let b = sb.run(&["--reuse-from", &a]);
+    let (code, c) = sb.compare(&a, &b);
+    assert_eq!(code, Some(0));
+    assert_eq!(c["steps"]["repeat"]["status"], "reused");
+    assert_eq!(c["steps"]["repeat"]["b_from"], a.as_str());
+}
+
+#[test]
+fn different_memory_is_shown_outside_the_fingerprint() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    let mut spec = sb.spec();
+    spec["steps"]["count"]["resources"] = json!({"cpus": 1, "memory_mb": 2048});
+    sb.set_spec(&spec);
+    let b = sb.run(&[]);
+    let (code, c) = sb.compare(&a, &b);
+    assert_eq!(c["steps"]["count"]["status"], "same");
+    assert_eq!(c["steps"]["count"]["outside"]["memory_mb"][1], 2048);
+    assert_eq!(code, Some(0));
+    let out = sb.elrio(&["compare", &a, &b]);
+    assert!(
+        text(&out.stdout).contains("not part of the fingerprint: memory"),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+fn differences_give_a_non_zero_exit() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    let mut spec = sb.spec();
+    spec["steps"]["transform"]["params"]["mode"] = json!("lower");
+    sb.set_spec(&spec);
+    let b = sb.run(&[]);
+    assert_eq!(sb.compare(&a, &b).0, Some(1));
+}
+
+#[test]
+fn a_missing_run_exits_with_code_2() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    let missing = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    let out = sb.elrio(&["compare", &a, missing]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains(&format!("run {missing} not found")));
+}
+
+#[test]
+fn reuse_only_and_rerun_together_are_refused() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    let out = sb.elrio(&[
+        "run",
+        "spec.json",
+        "--reuse-from",
+        &a,
+        "--rerun",
+        "transform",
+        "--reuse-only",
+        "repeat",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).contains("use one or the other"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(sb.run_count(), 1, "no run starts");
+}
+
+/// Runs elrio with its output closed before it writes, as `| head` does
+/// once it has read enough.
+fn cut_short(sb: &Sandbox, args: &[&str]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_elrio"))
+        .args([
+            "--store",
+            sb.dir.path().join("store").to_str().unwrap(),
+            "--db",
+            &sb.db,
+        ])
+        .args(args)
+        .current_dir(sb.dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn output_cut_short_ends_quietly() {
+    let sb = Sandbox::new();
+    // A step with a log to print.
+    let mut spec = sb.spec();
+    spec["steps"]["repeat"]["command"] = json!({
+        "script": "toytool say stdout one two three && toytool repeat {inputs.src} {params.times} {outputs.out}"
+    });
+    sb.set_spec(&spec);
+    let out = sb.elrio(&["--json", "run", "spec.json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let run = report["run_id"].as_str().unwrap();
+    let blob = report["steps"]["count"]["outputs"]["out"].as_str().unwrap();
+    let commands: &[&[&str]] = &[
+        &["status"],
+        &["--json", "status"],
+        &["runs"],
+        &["compare", run, run],
+        &["provenance", "--recursive", blob],
+        &["plan", "spec.json"],
+        &["logs", "repeat"],
+        &["pipelines"],
+    ];
+    for args in commands {
+        let out = cut_short(&sb, args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(text(&out.stderr), "", "{args:?} says nothing");
+    }
+}
+
+#[test]
+fn status_names_a_reused_steps_source_run() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    sb.run(&["--reuse-from", &a]);
+    let out = sb.elrio(&["status"]);
+    assert!(
+        text(&out.stdout).contains(&format!("repeat               reused from {a}")),
+        "{}",
+        text(&out.stdout)
+    );
+    let json: Value = serde_json::from_slice(&sb.elrio(&["--json", "status"]).stdout).unwrap();
+    assert_eq!(json["steps"]["repeat"], "reused");
+    assert_eq!(json["reused_from"]["repeat"], a.as_str());
+}
+
+#[test]
+fn runs_lists_runs_newest_first() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    let mut spec = sb.spec();
+    spec["steps"]["count"]["command"] = json!({"argv": ["toytool", "fail", "3"]});
+    sb.set_spec(&spec);
+    let out = sb.elrio(&["--json", "run", "spec.json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let b: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let list: Value = serde_json::from_slice(&sb.elrio(&["--json", "runs"]).stdout).unwrap();
+    assert_eq!(list[0]["run_id"], b["run_id"]);
+    assert_eq!(list[0]["state"], "failed");
+    assert_eq!(list[1]["run_id"], a.as_str());
+    assert_eq!(list[1]["state"], "succeeded");
+    let text_out = text(&sb.elrio(&["runs"]).stdout);
+    let lines: Vec<&str> = text_out.lines().collect();
+    assert!(lines[0].starts_with("TOY-DRAFT-2 ") && lines[0].contains("failed"));
+    assert!(lines[1].starts_with("TOY-DRAFT-1 ") && lines[1].contains("succeeded"));
+    let limited: Value =
+        serde_json::from_slice(&sb.elrio(&["--json", "runs", "--limit", "1"]).stdout).unwrap();
+    assert_eq!(limited.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn runs_says_what_a_run_reused() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    let mut spec = sb.spec();
+    spec["steps"]["transform"]["params"]["mode"] = json!("lower");
+    sb.set_spec(&spec);
+    sb.run(&["--reuse-from", &a]);
+    let out = text(&sb.elrio(&["runs"]).stdout);
+    assert!(
+        out.lines()
+            .next()
+            .unwrap()
+            .ends_with("1 reused from TOY-DRAFT-1"),
+        "{out}"
+    );
+}

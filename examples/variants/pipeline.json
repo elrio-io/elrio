@@ -1,0 +1,74 @@
+{
+  "scheme": 1,
+  "pipeline": "variants",
+  "inputs": {
+    "genome": { "path": "data/genome.fa" },
+    "genes": { "path": "data/genes.tsv" },
+    "align": { "path": "scripts/align.py" },
+    "merge_lanes": { "path": "scripts/merge_lanes.py" },
+    "call_variants": { "path": "scripts/call_variants.py" },
+    "merge_calls": { "path": "scripts/merge_calls.py" },
+    "vcf_to_maf": { "path": "scripts/vcf_to_maf.py" }
+  },
+  "tables": {
+    "samples": { "path": "data/samples.csv", "key": "sample", "files": ["fastq"], "accepts": { "status": ["0", "1"] } },
+    "chromosomes": { "path": "data/chromosomes.csv", "key": "chrom" }
+  },
+  "steps": {
+    "align": {
+      "for_each": { "table": "samples", "per": ["sample", "lane"] },
+      "env": { "pixi": "envs/python" },
+      "command": { "script": "python {inputs.script} {inputs.genome} {outputs.aligned} {inputs.reads}" },
+      "inputs": {
+        "script": { "from": "inputs.align" },
+        "genome": { "from": "inputs.genome" },
+        "reads": { "from": "row.fastq", "stage_as": "reads/{i}.fastq.gz" }
+      },
+      "outputs": { "aligned": { "path": "{row.sample}_{row.lane}.tsv" } }
+    },
+    "merge_lanes": {
+      "for_each": "samples",
+      "env": { "pixi": "envs/python" },
+      "command": { "script": "python {inputs.script} {params.sample} {outputs.aligned} {inputs.lanes}" },
+      "inputs": {
+        "script": { "from": "inputs.merge_lanes" },
+        "lanes": { "from": "steps.align[*].outputs.aligned", "match": ["sample"], "stage_as": "lanes/{i}.tsv" }
+      },
+      "params": { "sample": "{key}" },
+      "outputs": { "aligned": { "path": "{key}.tsv" } }
+    },
+    "call": {
+      "for_each": [{ "table": "samples", "where": { "status": "1" } }, "chromosomes"],
+      "env": { "pixi": "envs/python" },
+      "command": { "script": "python {inputs.script} {inputs.genome} {params.chrom} {inputs.tumour} {inputs.normal} {outputs.vcf}" },
+      "inputs": {
+        "script": { "from": "inputs.call_variants" },
+        "genome": { "from": "inputs.genome" },
+        "tumour": { "from": "steps.merge_lanes.outputs.aligned" },
+        "normal": { "from": "steps.merge_lanes.outputs.aligned", "match": ["patient"], "where": { "status": "0" } }
+      },
+      "params": { "chrom": "{row.chrom}" },
+      "outputs": { "vcf": { "path": "{row.sample}.{row.chrom}.vcf" } }
+    },
+    "merge_calls": {
+      "for_each": { "table": "samples", "where": { "status": "1" } },
+      "env": { "pixi": "envs/python" },
+      "command": { "script": "python {inputs.script} {outputs.vcf} {inputs.parts}" },
+      "inputs": {
+        "script": { "from": "inputs.merge_calls" },
+        "parts": { "from": "steps.call[*].outputs.vcf", "match": ["sample"], "stage_as": "parts/{i}.vcf" }
+      },
+      "outputs": { "vcf": { "path": "{key}.vcf" } }
+    },
+    "to_maf": {
+      "env": { "pixi": "envs/python" },
+      "command": { "script": "python {inputs.script} {inputs.genes} {outputs.maf} {inputs.vcfs}" },
+      "inputs": {
+        "script": { "from": "inputs.vcf_to_maf" },
+        "genes": { "from": "inputs.genes" },
+        "vcfs": { "from": "steps.merge_calls[*].outputs.vcf", "stage_as": "calls/{key}.vcf" }
+      },
+      "outputs": { "maf": { "path": "somatic.maf" } }
+    }
+  }
+}

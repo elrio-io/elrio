@@ -1,0 +1,1197 @@
+//! One read model of runs (ARCHITECTURE.md §15): a run's history entries,
+//! liveness and live readings folded into views. `elrio status`,
+//! `elrio watch`, `elrio logs` and the API all read runs through it.
+
+use std::collections::BTreeMap;
+
+use core_types::Digest;
+use core_types::event::{
+    Event, FailureReason, LoggedEvent, MachineFault, ReclaimNotice, RunFailure, RunStatus,
+    SkipReason, SourceFailure,
+};
+use core_types::ids::{AttemptId, RunId};
+use core_types::logs::SavedLog;
+use core_types::manifest::{Tree, TreeEntry};
+use core_types::spec::{OutputKind, Resources};
+use core_types::usage::{Reading, Usage};
+use futures::{StreamExt, TryStreamExt};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::live::LiveReading;
+use crate::run::{EngineError, RUN_LOST_AFTER};
+use crate::task::{TaskState, apply, event_step};
+
+/// A step's state, as its label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Pending,
+    Ready,
+    /// Asked for, and waiting for a worker machine to take it. It is not in
+    /// the history, which says that the step started ([`RunFold::apply_waiting`]).
+    Queued,
+    Running,
+    Succeeded,
+    Committed,
+    /// Copied in from another run (ARCHITECTURE.md §16.5).
+    Reused,
+    Failed,
+    Skipped,
+    Cancelled,
+}
+
+impl StepState {
+    pub fn of(s: &TaskState) -> Self {
+        match s {
+            TaskState::Pending => Self::Pending,
+            TaskState::Ready { .. } => Self::Ready,
+            TaskState::Running { .. } => Self::Running,
+            TaskState::Succeeded { .. } => Self::Succeeded,
+            TaskState::Committed { .. } => Self::Committed,
+            TaskState::Reused { .. } => Self::Reused,
+            TaskState::Failed => Self::Failed,
+            TaskState::Skipped => Self::Skipped,
+            TaskState::Cancelled => Self::Cancelled,
+        }
+    }
+
+    /// The label `elrio status` prints.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Ready => "ready",
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Committed => "committed",
+            Self::Reused => "reused",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// Where a run stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    /// Its orchestrator stopped without finishing it.
+    Lost,
+}
+
+/// How an attempt ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AttemptOutcome {
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+/// One attempt of a step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AttemptView {
+    pub id: AttemptId,
+    pub started_ms: i64,
+    pub ended_ms: Option<i64>,
+    pub outcome: Option<AttemptOutcome>,
+    /// Why it failed.
+    pub reason: Option<FailureReason>,
+    /// Its final figures, once it has ended.
+    pub usage: Option<Usage>,
+    pub stdout: Option<SavedLog>,
+    pub stderr: Option<SavedLog>,
+    pub readings: Option<SavedLog>,
+    /// False when its logs were rebuilt after its machine was lost.
+    pub logs_complete: Option<bool>,
+    /// Each time its machine went away while running it, and it went back
+    /// on the queue, oldest first.
+    pub handed_back: Vec<HandBackView>,
+}
+
+/// A machine that went away while running an attempt (ARCHITECTURE.md
+/// §14.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HandBackView {
+    /// When the hand-back was recorded, which is when the attempt ended.
+    pub ts_ms: i64,
+    pub worker: String,
+    /// The cloud's notice that it was taking the machine back, if any:
+    /// "its machine was reclaimed" rather than "its machine shut down".
+    pub notice: Option<ReclaimNotice>,
+    /// The attempt's last reading then.
+    pub usage: Option<Usage>,
+    /// What the machine could not do; absent when it was shutting down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fault: Option<MachineFault>,
+}
+
+/// A running attempt's latest reading.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReadingView {
+    pub attempt: AttemptId,
+    /// Order within the attempt, from 1.
+    pub seq: i32,
+    pub ts_ms: i64,
+    pub reading: Reading,
+    /// What the step asked for.
+    pub requested: Resources,
+}
+
+impl From<LiveReading> for ReadingView {
+    fn from(r: LiveReading) -> Self {
+        Self {
+            attempt: r.attempt,
+            seq: r.seq,
+            ts_ms: r.ts_ms,
+            reading: r.reading,
+            requested: r.requested,
+        }
+    }
+}
+
+/// One step of a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StepView {
+    /// The step's name, such as `count[alpha]`.
+    pub name: String,
+    /// The name before `[sample]`, such as `count`.
+    pub group: String,
+    /// The row's key, for a step run once per row of a table.
+    pub key: Option<String>,
+    pub state: StepState,
+    pub task_hash: Option<Digest>,
+    /// Its output manifest, once committed or reused.
+    pub manifest: Option<Digest>,
+    /// The run it was reused from, when it was reused from a named run.
+    pub reused_from: Option<RunId>,
+    /// Its outputs, read from the manifest by [`load_outputs`]; empty until
+    /// then.
+    pub outputs: Vec<OutputView>,
+    pub attempts: Vec<AttemptView>,
+    /// When its latest attempt, or a failure without one, ended.
+    pub ended_ms: Option<i64>,
+    /// Since when it has waited for a worker machine, while it does.
+    #[serde(default)]
+    pub waiting_since_ms: Option<i64>,
+    /// The latest reading of its current attempt.
+    pub reading: Option<ReadingView>,
+    /// Why it last failed, including failures with no attempt.
+    pub failure: Option<FailureReason>,
+    pub skipped: Option<SkipReason>,
+    pub decision: Option<String>,
+}
+
+impl StepView {
+    fn new(name: &str) -> Self {
+        let (group, key) = split_name(name);
+        Self {
+            name: name.to_owned(),
+            group,
+            key,
+            state: StepState::Pending,
+            task_hash: None,
+            manifest: None,
+            reused_from: None,
+            outputs: Vec::new(),
+            attempts: Vec::new(),
+            ended_ms: None,
+            waiting_since_ms: None,
+            reading: None,
+            failure: None,
+            skipped: None,
+            decision: None,
+        }
+    }
+
+    /// The latest attempt.
+    pub fn current(&self) -> Option<&AttemptView> {
+        self.attempts.last()
+    }
+
+    fn attempt_mut(&mut self, id: AttemptId) -> Option<&mut AttemptView> {
+        self.attempts.iter_mut().rev().find(|a| a.id == id)
+    }
+}
+
+/// How long an attempt's command has run, or ran, by its machine's own
+/// readings: without its wait for a machine, or the time its files took to
+/// arrive. `None` when nothing was measured, as before the first reading.
+/// When another machine takes a step over, a reading of 0 ms says that none
+/// of the time before counts ([`crate::queue::PgQueue::claim`]).
+pub fn ran_ms(
+    ended: bool,
+    usage: Option<&Usage>,
+    reading: Option<&ReadingView>,
+    now_ms: i64,
+) -> Option<i64> {
+    let ms = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    if ended {
+        return usage.map(|u| ms(u.wall_ms));
+    }
+    let r = reading.filter(|r| r.reading.elapsed_ms > 0)?;
+    Some(ms(r.reading.elapsed_ms).saturating_add((now_ms - r.ts_ms).max(0)))
+}
+
+/// One output of a step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OutputView {
+    pub name: String,
+    pub digest: Digest,
+    pub size: u64,
+    pub kind: OutputKind,
+}
+
+/// A folder output's entries, as the API lists them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FolderListing {
+    pub digest: Digest,
+    pub entries: Vec<TreeEntry>,
+}
+
+/// What the store's manifests say about a file: whether it is a folder,
+/// and its size when recorded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileKind {
+    pub kind: OutputKind,
+    pub size: Option<u64>,
+}
+
+/// `count[alpha]` -> (`count`, `alpha`); `report` -> (`report`, none).
+pub fn split_name(name: &str) -> (String, Option<String>) {
+    match name.split_once('[') {
+        Some((group, rest)) if rest.ends_with(']') => {
+            (group.to_owned(), Some(rest[..rest.len() - 1].to_owned()))
+        }
+        _ => (name.to_owned(), None),
+    }
+}
+
+/// An input copy being retried.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InputRetry {
+    /// The try that failed.
+    pub attempt: u32,
+    pub cause: SourceFailure,
+    pub retry_in_ms: u64,
+}
+
+/// How far copying a run's inputs has got.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InputProgress {
+    pub total: usize,
+    pub copied: usize,
+    /// Bytes of the copied inputs, and of those copied in this run.
+    pub copied_bytes: u64,
+    pub fetched_bytes: u64,
+    pub retrying: BTreeMap<String, InputRetry>,
+    pub failed: BTreeMap<String, SourceFailure>,
+    /// Copies queued for a worker that no worker has taken yet, as while a
+    /// worker machine starts on AWS.
+    #[serde(default)]
+    pub waiting_for_worker: usize,
+}
+
+/// A loss the history records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LostRecord {
+    pub host: String,
+    pub last_seen_ms: i64,
+}
+
+/// How many steps are in each state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StepCounts {
+    pub total: usize,
+    pub pending: usize,
+    /// Waiting for a worker machine.
+    #[serde(default)]
+    pub queued: usize,
+    pub running: usize,
+    /// Succeeded or committed.
+    pub done: usize,
+    pub reused: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub cancelled: usize,
+}
+
+/// A run in the list of runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunSummary {
+    pub run_id: RunId,
+    /// The project it is in now: its analysis's, if it has one
+    /// (ARCHITECTURE.md §18).
+    pub project: Option<core_types::project::ProjectKey>,
+    /// The analysis it is in now, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<core_types::project::AnalysisNumber>,
+    pub number: Option<core_types::project::RunNumber>,
+    /// What it is for, if someone said.
+    pub title: Option<String>,
+    /// Its verdict within its analysis, if a person signed it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<VerdictView>,
+    pub plan_hash: Option<Digest>,
+    pub started_ms: Option<i64>,
+    pub ended_ms: Option<i64>,
+    pub state: RunState,
+    pub steps: StepCounts,
+    /// The run it reused steps from, if it has a reuse plan.
+    pub reuse_from: Option<RunId>,
+    /// The supported pipeline it was launched as, if any.
+    pub pipeline: Option<String>,
+    /// Who started it, where the history says.
+    pub started_by: Option<core_types::reuse::Actor>,
+    /// Who agreed to it, when an agent asked (ARCHITECTURE.md §15.1).
+    pub approved_by: Option<core_types::reuse::Actor>,
+    /// Exactly which pipeline it ran, where the history says.
+    pub pipeline_version: Option<core_types::catalogue::PipelineRef>,
+}
+
+/// A run's verdict within its analysis, with who gave it and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VerdictView {
+    pub verdict: core_types::event::Verdict,
+    pub by: Option<core_types::reuse::Actor>,
+    /// Milliseconds since the Unix epoch.
+    pub ts_ms: i64,
+}
+
+/// Someone's asking for a run to stop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StopView {
+    pub by: core_types::reuse::Actor,
+    /// Who agreed, when an agent asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<core_types::reuse::Actor>,
+    /// Milliseconds since the Unix epoch.
+    pub ts_ms: i64,
+}
+
+impl StopView {
+    /// "stopped by agent claude-code, approved by account 2", for a run
+    /// whose end is `status`. One that has not ended, or that ended another
+    /// way first, was only asked to.
+    pub fn words(&self, status: Option<RunStatus>) -> String {
+        let stopped = match status {
+            Some(RunStatus::Cancelled) => "stopped",
+            _ => "asked to stop",
+        };
+        let approved = match &self.approved_by {
+            Some(a) => format!(", approved by {a}"),
+            None => String::new(),
+        };
+        format!("{stopped} by {}{approved}", self.by)
+    }
+}
+
+/// A whole run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RunView {
+    pub run_id: RunId,
+    /// The project it is in now: its analysis's, if it has one
+    /// (ARCHITECTURE.md §18).
+    pub project: Option<core_types::project::ProjectKey>,
+    /// The analysis it is in now, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<core_types::project::AnalysisNumber>,
+    pub number: Option<core_types::project::RunNumber>,
+    /// What it is for, if someone said.
+    pub title: Option<String>,
+    /// Its verdict within its analysis, if a person signed it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<VerdictView>,
+    pub plan_hash: Option<Digest>,
+    pub started_ms: Option<i64>,
+    pub ended_ms: Option<i64>,
+    /// Where it stands, once settled with its liveness.
+    pub state: RunState,
+    /// How it finished, if it did.
+    pub status: Option<RunStatus>,
+    /// What ended a failed run.
+    pub reason: Option<RunFailure>,
+    /// Who asked for it to stop, if anyone did (ARCHITECTURE.md §15.2). It
+    /// is stopping until it has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<StopView>,
+    pub lost: Option<LostRecord>,
+    /// Where its orchestrator runs, and how long ago it was seen, while
+    /// unfinished.
+    pub host: Option<String>,
+    pub last_seen_s: Option<f64>,
+    /// Why no worker machine can start for its waiting work, as when an AWS
+    /// account is not allowed one. `elrio serve` on the machine that asks
+    /// for them fills it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_workers: Option<String>,
+    pub inputs: InputProgress,
+    pub steps: BTreeMap<String, StepView>,
+    /// The run it may reuse steps from, if it has a reuse plan.
+    pub reuse_from: Option<RunId>,
+    /// The supported pipeline it was launched as, if any.
+    pub pipeline: Option<String>,
+    /// Who started it, where the history says.
+    pub started_by: Option<core_types::reuse::Actor>,
+    /// Who agreed to it, when an agent asked (ARCHITECTURE.md §15.1).
+    pub approved_by: Option<core_types::reuse::Actor>,
+    /// Exactly which pipeline it ran, where the history says.
+    pub pipeline_version: Option<core_types::catalogue::PipelineRef>,
+    /// Where each samplesheet was read from, by samplesheet.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub samplesheets: BTreeMap<String, String>,
+}
+
+impl RunView {
+    /// How many steps are in each state.
+    pub fn counts(&self) -> StepCounts {
+        let mut steps = StepCounts {
+            total: self.steps.len(),
+            ..StepCounts::default()
+        };
+        for s in self.steps.values() {
+            match s.state {
+                StepState::Pending | StepState::Ready => steps.pending += 1,
+                StepState::Queued => steps.queued += 1,
+                StepState::Running => steps.running += 1,
+                StepState::Succeeded | StepState::Committed => steps.done += 1,
+                StepState::Reused => steps.reused += 1,
+                StepState::Failed => steps.failed += 1,
+                StepState::Skipped => steps.skipped += 1,
+                StepState::Cancelled => steps.cancelled += 1,
+            }
+        }
+        steps
+    }
+
+    pub fn summary(&self) -> RunSummary {
+        let steps = self.counts();
+        RunSummary {
+            run_id: self.run_id,
+            project: self.project.clone(),
+            analysis: self.analysis,
+            number: self.number.clone(),
+            title: self.title.clone(),
+            verdict: self.verdict.clone(),
+            plan_hash: self.plan_hash,
+            started_ms: self.started_ms,
+            ended_ms: self.ended_ms,
+            state: self.state,
+            steps,
+            reuse_from: self.reuse_from,
+            pipeline: self.pipeline.clone(),
+            started_by: self.started_by.clone(),
+            approved_by: self.approved_by.clone(),
+            pipeline_version: self.pipeline_version.clone(),
+        }
+    }
+}
+
+/// An error answer from the API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApiError {
+    pub error: String,
+}
+
+/// One line of a step's log, as the API sends it: the same lines as
+/// `elrio logs --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LogLine {
+    Output {
+        stream: core_types::logs::Stream,
+        /// When it left the machine, for output read while the step ran.
+        ts_ms: Option<i64>,
+        text: String,
+    },
+    End {
+        complete: bool,
+        left_out_bytes: u64,
+    },
+    /// The step has no log to show in this run, and why.
+    None {
+        why: String,
+    },
+}
+
+/// A reading with when it was taken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TimedReadingView {
+    pub ts_ms: i64,
+    pub reading: Reading,
+}
+
+/// An attempt's readings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Readings {
+    pub step: String,
+    pub attempt: AttemptId,
+    /// What the step asked for, when known.
+    pub requested: Option<Resources>,
+    pub readings: Vec<TimedReadingView>,
+}
+
+/// A reading of a running step, as a run's stream sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamReading {
+    pub step: String,
+    pub reading: ReadingView,
+}
+
+/// The steps of a run that wait for a worker machine, as its stream sends
+/// them each time that changes: the history has no entry for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamWaiting {
+    pub steps: Vec<String>,
+}
+
+/// Every shape the API answers with. Only its schema is used, to publish
+/// `schema/api.schema.json`; it is never built.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ApiTypes {
+    pub runs: Vec<RunSummary>,
+    pub run: RunView,
+    pub projects: Vec<crate::projects::ProjectView>,
+    /// An `entry` message of a run's stream.
+    pub entry: LoggedEvent,
+    /// A `reading` message of a run's stream.
+    pub reading: StreamReading,
+    /// A `waiting` message of a run's stream.
+    pub waiting: StreamWaiting,
+    /// One line of a step's log.
+    pub log_line: LogLine,
+    pub readings: Readings,
+    pub folder: FolderListing,
+    pub provenance: crate::provenance::Provenance,
+    pub error: ApiError,
+    pub pipelines: Vec<crate::pipelines::PipelineListing>,
+    pub pipeline: crate::pipelines::PipelineVersionView,
+    pub s3_folder: cas::S3Folder,
+    pub launch_request: crate::launch::LaunchRequest,
+    pub launch_preview: crate::launch::LaunchPreview,
+    pub launch_problems: crate::checks::LaunchProblems,
+    pub built_table: crate::sheets::BuiltTable,
+    pub launch_start: crate::launch::LaunchStart,
+    pub launch_started: crate::launch::LaunchStarted,
+    pub launch_waiting: crate::launch::LaunchWaiting,
+    pub permissions: crate::launch::Permissions,
+    pub request: crate::requests::RequestView,
+    pub builds: Vec<crate::builds::BuildView>,
+    pub launch_view: crate::launch::LaunchView,
+    pub images_building: crate::launch::ImagesBuilding,
+    pub build: crate::builds::BuildDetail,
+    pub request_answer: crate::launch::RequestAnswer,
+    pub request_answered: crate::launch::RequestAnswered,
+    pub add_pipeline: crate::launch::AddPipeline,
+    pub new_project: crate::launch::NewProject,
+    pub run_title: crate::launch::RunTitle,
+    pub run_filing: crate::launch::RunFiling,
+    pub run_analysis: crate::launch::RunAnalysis,
+    pub new_analysis: crate::launch::NewAnalysis,
+    pub analysis_name: crate::launch::AnalysisName,
+    pub analysis_filing: crate::launch::AnalysisFiling,
+    pub analysis: crate::launch::AnalysisView,
+    pub analyses: Vec<crate::analyses::AnalysisSummary>,
+    pub run_changed: crate::launch::RunChanged,
+    pub pipeline_added: crate::launch::PipelineAdded,
+    pub accounts: Vec<crate::accounts::Account>,
+    pub signed_out: crate::launch::SignedOut,
+    pub new_account: crate::launch::NewAccount,
+    pub new_upgrade: crate::launch::NewUpgrade,
+    pub upgrade: crate::install::Upgrade,
+    pub new_install_change: crate::launch::NewInstallChange,
+    pub install_change: crate::install::InstallChange,
+    pub account_role: crate::launch::AccountRole,
+    pub new_key: crate::launch::NewKey,
+    pub made_key: crate::launch::MadeKey,
+    pub key_hand_off: crate::launch::KeyHandOff,
+    pub handed_off: crate::launch::HandedOff,
+    pub collect_key: crate::launch::CollectKey,
+    pub agent_keys: Vec<crate::accounts::AgentKey>,
+    pub directory: crate::launch::Directory,
+    pub sign_off: crate::launch::SignOff,
+    pub stop_run: crate::launch::StopRun,
+    pub run_stopping: crate::launch::RunStopping,
+    pub project_member: crate::launch::ProjectMember,
+    pub project_folders: Vec<crate::projects::ProjectFolder>,
+    pub folder_of_project: crate::launch::FolderOfProject,
+    pub open_directory: crate::launch::OpenDirectory,
+}
+
+/// `(file name, pretty JSON)` of the API's schema, for `schema/`.
+pub fn api_schema() -> (&'static str, String) {
+    let mut out =
+        serde_json::to_string_pretty(&schemars::schema_for!(ApiTypes)).unwrap_or_default();
+    out.push('\n');
+    ("api.schema.json", out)
+}
+
+/// Builds a [`RunView`] from history entries and readings, in order.
+#[derive(Debug, Clone)]
+pub struct RunFold {
+    view: RunView,
+    states: BTreeMap<String, TaskState>,
+    step_of: BTreeMap<AttemptId, String>,
+    last_seq: i64,
+}
+
+impl RunFold {
+    pub fn new(run_id: RunId) -> Self {
+        Self {
+            view: RunView {
+                run_id,
+                project: None,
+                analysis: None,
+                number: None,
+                title: None,
+                verdict: None,
+                plan_hash: None,
+                started_ms: None,
+                ended_ms: None,
+                state: RunState::Running,
+                status: None,
+                reason: None,
+                stop: None,
+                lost: None,
+                no_workers: None,
+                host: None,
+                last_seen_s: None,
+                inputs: InputProgress::default(),
+                steps: BTreeMap::new(),
+                reuse_from: None,
+                pipeline: None,
+                started_by: None,
+                approved_by: None,
+                pipeline_version: None,
+                samplesheets: BTreeMap::new(),
+            },
+            states: BTreeMap::new(),
+            step_of: BTreeMap::new(),
+            last_seq: 0,
+        }
+    }
+
+    pub fn view(&self) -> &RunView {
+        &self.view
+    }
+
+    /// The last history entry applied.
+    pub fn last_seq(&self) -> i64 {
+        self.last_seq
+    }
+
+    /// The step an attempt belongs to.
+    pub fn step_of(&self, attempt: AttemptId) -> Option<&str> {
+        self.step_of.get(&attempt).map(String::as_str)
+    }
+
+    /// The engine's own state of a step.
+    pub fn task_state(&self, step: &str) -> Option<&TaskState> {
+        self.states.get(step)
+    }
+
+    /// Applies one history entry. Fails if the history is inconsistent.
+    pub fn apply(&mut self, e: &LoggedEvent) -> Result<(), EngineError> {
+        self.last_seq = self.last_seq.max(e.seq);
+        let v = &mut self.view;
+        match &e.event {
+            Event::RunStarted {
+                plan_hash,
+                bindings,
+                reuse,
+                pipeline,
+                started_by,
+                approved_by,
+                pipeline_version,
+                samplesheets,
+                ..
+            } => {
+                v.samplesheets = samplesheets
+                    .iter()
+                    .map(|(k, l)| (k.to_string(), l.clone()))
+                    .collect();
+                v.approved_by = approved_by.clone();
+                v.pipeline_version = pipeline_version.clone();
+                v.reuse_from = reuse.as_ref().map(|r| r.from_run);
+                v.pipeline = pipeline.as_ref().map(|p| p.to_string());
+                v.started_by = started_by.clone();
+                v.plan_hash = Some(*plan_hash);
+                v.started_ms = Some(e.ts_ms);
+                v.inputs.total = bindings.len();
+            }
+            Event::SourceMirrored {
+                source,
+                size,
+                fetched,
+                ..
+            } => {
+                v.inputs.copied += 1;
+                v.inputs.copied_bytes += size;
+                if *fetched {
+                    v.inputs.fetched_bytes += size;
+                }
+                v.inputs.retrying.remove(source.as_str());
+            }
+            Event::SourceRetried {
+                source,
+                attempt,
+                cause,
+                retry_in_ms,
+            } => {
+                v.inputs.retrying.insert(
+                    source.to_string(),
+                    InputRetry {
+                        attempt: *attempt,
+                        cause: cause.clone(),
+                        retry_in_ms: *retry_in_ms,
+                    },
+                );
+            }
+            Event::SourceFailed { source, cause, .. } => {
+                v.inputs.retrying.remove(source.as_str());
+                v.inputs.failed.insert(source.to_string(), cause.clone());
+            }
+            Event::RunFinished { status, reason } => {
+                v.status = Some(*status);
+                v.reason = reason.clone();
+                v.ended_ms = Some(e.ts_ms);
+                v.state = match status {
+                    RunStatus::Succeeded => RunState::Succeeded,
+                    RunStatus::Failed => RunState::Failed,
+                    RunStatus::Cancelled => RunState::Cancelled,
+                };
+            }
+            Event::RunNumbered {
+                pipeline,
+                kind,
+                number,
+            } => {
+                v.number = Some(core_types::project::RunNumber {
+                    pipeline: pipeline.clone(),
+                    kind: *kind,
+                    number: *number,
+                });
+            }
+            Event::RunFiled {
+                project, analysis, ..
+            } => {
+                v.project = project.clone();
+                v.analysis = *analysis;
+            }
+            Event::RunTitled { title, .. } => v.title = title.clone(),
+            Event::RunSignedOff { verdict, by, .. } => {
+                v.verdict =
+                    (*verdict != core_types::event::Verdict::Cleared).then(|| VerdictView {
+                        verdict: verdict.clone(),
+                        by: by.clone(),
+                        ts_ms: e.ts_ms,
+                    });
+            }
+            // The first counts: the run is stopping from then on.
+            Event::RunStopAsked { by, approved_by } if v.stop.is_none() => {
+                v.stop = Some(StopView {
+                    by: by.clone(),
+                    approved_by: approved_by.clone(),
+                    ts_ms: e.ts_ms,
+                });
+            }
+            Event::RunLost { host, last_seen_ms } => {
+                v.lost = Some(LostRecord {
+                    host: host.clone(),
+                    last_seen_ms: *last_seen_ms,
+                });
+            }
+            _ => {}
+        }
+        // Usage, logs and hand-backs belong to an attempt, and change no state.
+        match &e.event {
+            Event::TaskHandedBack {
+                step,
+                attempt,
+                worker,
+                notice,
+                usage,
+                fault,
+                ..
+            } => {
+                if let Some(a) = v
+                    .steps
+                    .get_mut(step.as_str())
+                    .and_then(|s| s.attempt_mut(*attempt))
+                {
+                    a.handed_back.push(HandBackView {
+                        ts_ms: e.ts_ms,
+                        worker: worker.clone(),
+                        notice: notice.clone(),
+                        usage: usage.clone(),
+                        fault: fault.clone(),
+                    });
+                }
+                return Ok(());
+            }
+            Event::AttemptMeasured {
+                step,
+                attempt,
+                usage,
+                ..
+            } => {
+                if let Some(a) = v
+                    .steps
+                    .get_mut(step.as_str())
+                    .and_then(|s| s.attempt_mut(*attempt))
+                {
+                    a.usage = Some(usage.clone());
+                }
+                return Ok(());
+            }
+            Event::AttemptLogged {
+                step,
+                attempt,
+                stdout,
+                stderr,
+                readings,
+                complete,
+                ..
+            } => {
+                if let Some(a) = v
+                    .steps
+                    .get_mut(step.as_str())
+                    .and_then(|s| s.attempt_mut(*attempt))
+                {
+                    a.stdout = stdout.clone();
+                    a.stderr = stderr.clone();
+                    a.readings = readings.clone();
+                    a.logs_complete = Some(*complete);
+                }
+                return Ok(());
+            }
+            _ => {}
+        }
+        let Some(step) = event_step(&e.event) else {
+            return Ok(());
+        };
+        let name = step.to_string();
+        let cur = self
+            .states
+            .get(&name)
+            .cloned()
+            .unwrap_or(TaskState::Pending);
+        let next = apply(&cur, &e.event)
+            .map_err(|source| EngineError::InconsistentLog { seq: e.seq, source })?;
+        let s = self
+            .view
+            .steps
+            .entry(name.clone())
+            .or_insert_with(|| StepView::new(&name));
+        s.state = StepState::of(&next);
+        if let Some(h) = next.task_hash() {
+            s.task_hash = Some(h);
+        }
+        if let Some(m) = next.manifest() {
+            s.manifest = Some(m);
+        }
+        if let TaskState::Reused { from_run, .. } = &next {
+            s.reused_from = *from_run;
+        }
+        self.states.insert(name.clone(), next);
+        match &e.event {
+            Event::TaskStarted { attempt, .. } => {
+                self.step_of.insert(*attempt, name);
+                s.reading = None;
+                s.ended_ms = None;
+                s.attempts.push(AttemptView {
+                    id: *attempt,
+                    started_ms: e.ts_ms,
+                    ended_ms: None,
+                    outcome: None,
+                    reason: None,
+                    usage: None,
+                    stdout: None,
+                    stderr: None,
+                    readings: None,
+                    logs_complete: None,
+                    handed_back: Vec::new(),
+                });
+            }
+            Event::TaskSucceeded { attempt, .. } => {
+                end(s, *attempt, e.ts_ms, AttemptOutcome::Succeeded)
+            }
+            Event::TaskCancelled { attempt, .. } => {
+                end(s, *attempt, e.ts_ms, AttemptOutcome::Cancelled)
+            }
+            Event::TaskFailed {
+                attempt, reason, ..
+            } => {
+                s.failure = Some(reason.clone());
+                s.ended_ms = Some(e.ts_ms);
+                if let Some(a) = attempt {
+                    end(s, *a, e.ts_ms, AttemptOutcome::Failed);
+                    if let Some(a) = s.attempt_mut(*a) {
+                        a.reason = Some(reason.clone());
+                    }
+                }
+            }
+            Event::TaskSkipped { reason, .. } => s.skipped = Some(reason.clone()),
+            Event::DecisionRecorded { value, .. } => s.decision = Some(value.clone()),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The attempts under way, by the history: the current one of each step
+    /// that has started and not ended.
+    pub fn under_way(&self) -> Vec<AttemptId> {
+        self.view
+            .steps
+            .values()
+            .filter(|s| matches!(s.state, StepState::Queued | StepState::Running))
+            .filter_map(|s| s.current().map(|a| a.id))
+            .collect()
+    }
+
+    /// Tells the steps that wait for a worker machine from those that run,
+    /// which the history does not: `waiting` holds every attempt that waits
+    /// and since when (`EventLog::waiting_attempts`). A lost run's steps wait
+    /// for nothing: what is left of them in the queue is soon tidied away.
+    pub fn apply_waiting(&mut self, waiting: &BTreeMap<AttemptId, i64>) {
+        let lost = self.view.lost.is_some();
+        for s in self.view.steps.values_mut() {
+            if matches!(s.state, StepState::Queued | StepState::Running) {
+                let since = s.attempts.last().and_then(|a| waiting.get(&a.id));
+                s.waiting_since_ms = since.copied().filter(|_| !lost);
+                s.state = match s.waiting_since_ms {
+                    Some(_) => StepState::Queued,
+                    None => StepState::Running,
+                };
+            }
+        }
+    }
+
+    /// Forgets the steps of a run that has ended, for a list that needs only
+    /// their counts.
+    pub(crate) fn forget_steps(&mut self) {
+        self.view.steps.clear();
+        self.states.clear();
+        self.step_of.clear();
+    }
+
+    /// Applies a reading of a running attempt. Readings of an attempt
+    /// other than the step's current one, or older ones, are ignored.
+    pub fn apply_reading(&mut self, r: LiveReading) {
+        let Some(step) = self.step_of.get(&r.attempt) else {
+            return;
+        };
+        let Some(s) = self.view.steps.get_mut(step) else {
+            return;
+        };
+        if s.current().map(|a| a.id) == Some(r.attempt)
+            && s.reading.as_ref().is_none_or(|old| old.seq < r.seq)
+        {
+            s.reading = Some(r.into());
+        }
+    }
+
+    /// Settles an unfinished run's state from its liveness: where its
+    /// orchestrator runs and how many seconds ago it was last seen. A run
+    /// that is unfinished and has no liveness record is lost.
+    pub fn settle(&mut self, last_seen: Option<(String, f64)>) {
+        let v = &mut self.view;
+        if v.status.is_some() {
+            return;
+        }
+        let lost_after = RUN_LOST_AFTER.as_secs_f64();
+        let alive = v.lost.is_none()
+            && last_seen
+                .as_ref()
+                .is_some_and(|(_, age)| *age <= lost_after);
+        if let Some((host, age)) = last_seen {
+            v.host = Some(host);
+            v.last_seen_s = Some(age);
+        } else if let Some(l) = &v.lost {
+            v.host = Some(l.host.clone());
+        }
+        v.state = if alive {
+            RunState::Running
+        } else {
+            RunState::Lost
+        };
+    }
+
+    pub fn into_view(self) -> RunView {
+        self.view
+    }
+}
+
+/// How many manifests are read at once.
+const MANIFESTS_AT_ONCE: usize = 32;
+
+/// Reads each committed or reused step's outputs from its manifest.
+pub async fn load_outputs(
+    engine: &crate::run::Engine,
+    view: &mut RunView,
+) -> Result<(), EngineError> {
+    let run = view.run_id;
+    let made: Vec<Digest> = view.steps.values().filter_map(|s| s.manifest).collect();
+    // Several at a time: on a server that has not read them before, each
+    // comes from S3, and a large run has a thousand.
+    let manifests: BTreeMap<Digest, _> = futures::stream::iter(made)
+        .map(async |m| Ok::<_, EngineError>((m, engine.manifest_in(run, &m).await?)))
+        .buffer_unordered(MANIFESTS_AT_ONCE)
+        .try_collect()
+        .await?;
+    for s in view.steps.values_mut() {
+        let Some(m) = s.manifest.and_then(|m| manifests.get(&m)) else {
+            continue;
+        };
+        s.outputs = m
+            .outputs
+            .iter()
+            .map(|(name, o)| OutputView {
+                name: name.to_string(),
+                digest: o.digest,
+                size: o.size,
+                kind: o.kind,
+            })
+            .collect();
+    }
+    Ok(())
+}
+
+/// Whether a stored file is a folder output and how big it is, from the
+/// manifests of the steps that made it. A file no step made, such as a
+/// source input, is a plain file of unrecorded size.
+pub async fn file_kind(
+    engine: &crate::run::Engine,
+    digest: Digest,
+) -> Result<FileKind, EngineError> {
+    for p in engine.provenance(digest, false).await?.producers {
+        let manifest = engine.manifest_in(p.run_id, &p.manifest).await?;
+        if let Some(o) = manifest.outputs.values().find(|o| o.digest == digest) {
+            return Ok(FileKind {
+                kind: o.kind,
+                size: Some(o.size),
+            });
+        }
+    }
+    Ok(FileKind {
+        kind: OutputKind::File,
+        size: None,
+    })
+}
+
+/// A folder output's entries.
+pub async fn list_folder(
+    engine: &crate::run::Engine,
+    digest: Digest,
+) -> Result<FolderListing, EngineError> {
+    let bytes = engine
+        .store_for(digest)
+        .await?
+        .read_verified(&digest)
+        .await?;
+    let tree: Tree = serde_json::from_slice(&bytes).map_err(|e| EngineError::InvalidManifest {
+        digest,
+        message: format!("not a folder listing: {e}"),
+    })?;
+    Ok(FolderListing {
+        digest,
+        entries: tree.entries,
+    })
+}
+
+/// Which runs to list: those now in a project, an analysis, or both.
+#[derive(Debug, Clone, Default)]
+pub struct RunFilter {
+    pub project: Option<core_types::project::ProjectKey>,
+    pub analysis: Option<core_types::project::AnalysisNumber>,
+    /// On a server with logins, the only projects whose runs the caller
+    /// sees, besides runs in no project; `None` sees every project.
+    pub seen: Option<Vec<core_types::project::ProjectKey>>,
+}
+
+/// Runs newest first, a page at a time: at most `limit`, started before
+/// `before` when it is given.
+pub async fn list_runs(
+    engine: &crate::run::Engine,
+    before: Option<RunId>,
+    limit: i64,
+    filter: &RunFilter,
+) -> Result<Vec<RunSummary>, EngineError> {
+    crate::run_list::RunLists::default()
+        .list(engine, before, limit, filter)
+        .await
+}
+
+/// Loads a run's view: its history, the readings of its running steps and
+/// its liveness. `None` if the run has no history.
+pub async fn load_run(
+    engine: &crate::run::Engine,
+    run: RunId,
+) -> Result<Option<RunView>, EngineError> {
+    let events = engine.log().run_events(run).await?;
+    if events.is_empty() {
+        return Ok(None);
+    }
+    let mut fold = RunFold::new(run);
+    for e in &events {
+        fold.apply(e)?;
+    }
+    let under_way = fold.under_way();
+    if !under_way.is_empty() {
+        for r in engine.live().latest_readings(&under_way).await? {
+            fold.apply_reading(r);
+        }
+        fold.apply_waiting(&engine.log().waiting_attempts(&[run]).await?);
+    }
+    let last_seen = if fold.view().status.is_none() {
+        engine.log().run_last_seen(run).await?
+    } else {
+        None
+    };
+    fold.settle(last_seen);
+    let mut view = fold.into_view();
+    if view.status.is_none() && view.inputs.copied < view.inputs.total {
+        view.inputs.waiting_for_worker = engine.log().copies_waiting_for_worker(run).await?;
+    }
+    place(engine.log(), &mut view).await?;
+    Ok(Some(view))
+}
+
+/// Replaces a folded view's analysis and project with where the run is
+/// now: a run in an analysis is in the analysis's project, which can move
+/// without an event in the run's own history (ARCHITECTURE.md §18).
+pub async fn place(log: &crate::eventlog::EventLog, view: &mut RunView) -> Result<(), EngineError> {
+    let now = log.run_place(view.run_id).await?;
+    view.analysis = now.analysis;
+    view.project = now.project;
+    Ok(())
+}
+
+fn end(s: &mut StepView, attempt: AttemptId, ts_ms: i64, outcome: AttemptOutcome) {
+    s.ended_ms = Some(ts_ms);
+    if let Some(a) = s.attempt_mut(attempt) {
+        a.ended_ms = Some(ts_ms);
+        a.outcome = Some(outcome);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_split_into_group_and_sample() {
+        assert_eq!(
+            split_name("count[alpha]"),
+            ("count".into(), Some("alpha".into()))
+        );
+        assert_eq!(split_name("report"), ("report".into(), None));
+        assert_eq!(split_name("odd[name"), ("odd[name".into(), None));
+    }
+}

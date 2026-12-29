@@ -1,0 +1,164 @@
+name: Release
+
+# A static (musl) x86_64 Linux binary of `elrio`, for cloud workers, the
+# orchestrator machine and Linux laptops. Static, so it runs on any Linux
+# regardless of glibc. And a binary for each kind of Mac.
+#
+# The Mac programs are built on every merge once the repository is public.
+# While it is private, GitHub bills a macOS minute as ten, so they are built
+# only when this workflow is started by hand, which adds them to the release
+# of the newest commit on main.
+#
+# Every merge to main is a numbered release, 0.2.N, where N is the number
+# of commits on main (ARCHITECTURE.md §14.7). It carries
+# the program, a small script that keeps the worker pool's old name
+# (deploy/aws/scripts/elrio-pool), the setup's CloudFormation template
+# and their SHA-256 checksums, which `elrio cloud up` and `upgrade` check
+# before using them, and the licence notices of what the program contains. GitHub adds to its notes the title of each pull request
+# in it, with a link: that is how people see what changed.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Each job can only read the code, unless it says otherwise.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# One release at a time, in order of merges.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The release's number
+        id: version
+        run: echo "version=0.2.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools cmake
+      - uses: Swatinem/rust-cache@v2
+      # The user interface first, so that the binary embeds it.
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter ui build
+      - run: cargo build --release --locked -p cli --target x86_64-unknown-linux-musl
+        env:
+          ELRIO_VERSION: ${{ steps.version.outputs.version }}
+      - name: Check it is static and runs
+        run: |
+          file target/x86_64-unknown-linux-musl/release/elrio
+          target/x86_64-unknown-linux-musl/release/elrio --version | grep -qx "elrio ${{ steps.version.outputs.version }}"
+      - name: Check it embeds the user interface, not the notice
+        run: grep -a -c 'assets/index-' target/x86_64-unknown-linux-musl/release/elrio
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elrio-x86_64-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/elrio
+      # The setup's template, made from deploy/aws (its own pnpm project).
+      - name: The setup's template
+        working-directory: deploy/aws
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run template "$GITHUB_WORKSPACE/elrio.template.json"
+      - name: The release's files
+        run: |
+          mkdir release
+          cp target/x86_64-unknown-linux-musl/release/elrio release/elrio-x86_64-linux-musl
+          cp deploy/aws/scripts/elrio-pool release/elrio-pool
+          cp elrio.template.json install.sh release/
+          node .github/scripts/notices.mjs release/THIRD-PARTY-NOTICES.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: release/
+
+  mac:
+    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.repository.private }}
+    runs-on: macos-latest
+    env:
+      # The oldest macOS the programs run on.
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter ui build
+      - name: Build for Apple Silicon and Intel
+        run: |
+          export ELRIO_VERSION="0.2.$(git rev-list --count HEAD)"
+          mkdir release
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked -p cli --target "$target"
+            cp "target/$target/release/elrio" "release/elrio-$target"
+            grep -a -q 'assets/index-' "release/elrio-$target"
+            # Only what every Mac has: nothing from Homebrew.
+            if otool -L "release/elrio-$target" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib|/System)/'; then
+              echo "elrio-$target needs a library that other Macs may not have"
+              exit 1
+            fi
+          done
+          release/elrio-aarch64-apple-darwin --version | grep -qx "elrio $ELRIO_VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-mac
+          path: release/
+
+  publish:
+    needs: [build, mac]
+    # A release needs its Linux program. It has no Mac programs when they
+    # were not asked for, but is not published if building them failed.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.mac.result != 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release
+      - name: Publish the release, or add the Mac programs to it
+        run: |
+          cd release
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            # Published when it was merged: its other files stay as they are.
+            gh release download "v$VERSION" --pattern SHA256SUMS --output old
+            { grep -v apple-darwin old || true; sha256sum elrio-*-apple-darwin; } > SHA256SUMS
+            gh release upload "v$VERSION" --clobber elrio-*-apple-darwin SHA256SUMS
+          else
+            sha256sum elrio* install.sh THIRD-PARTY-NOTICES.txt > SHA256SUMS
+            gh release create "v$VERSION" ./* --target "$GITHUB_SHA" \
+              --title "elrio $VERSION" --generate-notes --notes "Built from $GITHUB_SHA. On a laptop, install it with install.sh; on AWS, with: elrio cloud upgrade --version $VERSION"
+          fi

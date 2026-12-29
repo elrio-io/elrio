@@ -1,0 +1,633 @@
+//! The authored pipeline spec (ARCHITECTURE.md §4.1).
+//!
+//! The spec is what agents and humans write. It may contain host paths and
+//! image tags; resolution turns it into a fully pinned [`crate::plan::Plan`].
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::{Name, RelPath};
+
+/// Version of the spec format.
+pub const SPEC_SCHEME: u32 = 1;
+
+/// A pipeline spec.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Spec {
+    /// Spec format version. Must be 1.
+    pub scheme: u32,
+    /// The catalogue pipeline these files belong to, such as `rnaseq`. A
+    /// folder or file run directly is a draft run of it (ARCHITECTURE.md
+    /// §18). Never hashed: it is not part of the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<Name>,
+    /// Source data, bound to host files at resolution time.
+    #[serde(default)]
+    pub inputs: BTreeMap<Name, SpecInput>,
+    /// Samplesheets that `for_each` steps fan out over.
+    #[serde(default)]
+    pub tables: BTreeMap<Name, TableSpec>,
+    pub steps: BTreeMap<Name, SpecStep>,
+}
+
+/// A CSV samplesheet, read and pinned at plan time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TableSpec {
+    /// Host path, relative to the spec file's directory, or `s3://` URL.
+    /// Never hashed. Without one, it must be given at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Column whose distinct values become fan-out keys. Rows sharing a key
+    /// form one group; file columns become lists, other columns must agree.
+    pub key: Name,
+    /// Columns naming files (relative to the table's directory) to pin.
+    #[serde(default)]
+    pub files: Vec<Name>,
+    /// Derived columns, computed per group.
+    #[serde(default)]
+    pub columns: BTreeMap<Name, Derived>,
+    /// The only values a column may hold, such as `status`: `["0", "1"]`; a
+    /// samplesheet with any other is refused. Not part of the plan.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accepts: BTreeMap<Name, Vec<String>>,
+    /// The launch wizard may build this table from a folder of files of
+    /// this kind. Not part of the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_folder: Option<FromFolder>,
+}
+
+/// What kind of folder a table can be built from (ARCHITECTURE.md §15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FromFolder {
+    /// FASTQ files, paired by name: `_R1`/`_R2` or `_1`/`_2`, lanes as rows
+    /// with the same key.
+    Fastq,
+}
+
+/// A derived table column. The vocabulary is deliberately small and closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Derived {
+    /// `then` if the column is non-empty (a file column: names any file), else `else`.
+    IfPresent {
+        column: Name,
+        then: String,
+        #[serde(rename = "else")]
+        otherwise: String,
+    },
+    /// Looks up the columns' values joined with `|` in `map`; a missing entry is an error.
+    Lookup {
+        columns: Vec<Name>,
+        map: BTreeMap<String, String>,
+    },
+    /// The number of files a file column names in the group.
+    Count { column: Name },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpecInput {
+    /// Host path, relative to the spec file's directory, or `s3://` URL.
+    /// Never hashed. Without one, it must be given at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpecStep {
+    #[serde(default)]
+    pub kind: StepKind,
+    /// Run once per group of this table's rows, or once per combination of
+    /// several tables' groups (ARCHITECTURE.md §4.2). `{key}`
+    /// and `{row.<column>}` in the command, string params, output paths and
+    /// `stage_as` are replaced at plan time, and `row.<column>` inputs name
+    /// that group's files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_each: Option<ForEach>,
+    pub env: SpecEnv,
+    /// Required unless every variant supplies one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandTemplate>,
+    /// Per-instance alternatives chosen at plan time by a row value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variants: Option<Variants>,
+    #[serde(default)]
+    pub inputs: BTreeMap<Name, StepInput>,
+    #[serde(default)]
+    pub params: BTreeMap<Name, ParamValue>,
+    pub outputs: BTreeMap<Name, OutputDecl>,
+    /// Scheduling resources. Never part of task identity, and templates cannot
+    /// reference them.
+    #[serde(default)]
+    pub resources: Resources,
+    /// Run this step only if a decision step recorded the given value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<DecisionGate>,
+}
+
+/// What a step runs once per: one table, or every combination of several.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ForEach {
+    One(Over),
+    /// Once per combination, such as each tumour with each region.
+    Combine(Vec<Over>),
+}
+
+impl ForEach {
+    /// The tables, in order, each with what it runs once per.
+    pub fn levels(&self) -> Vec<OverRows> {
+        let one = |o: &Over| match o {
+            Over::Table(table) => OverRows {
+                table: table.clone(),
+                per: Vec::new(),
+                only: BTreeMap::new(),
+            },
+            Over::Rows(r) => r.clone(),
+        };
+        match self {
+            Self::One(o) => vec![one(o)],
+            Self::Combine(v) => v.iter().map(one).collect(),
+        }
+    }
+
+    /// Whether it runs over `table`.
+    pub fn uses(&self, table: &Name) -> bool {
+        self.levels().iter().any(|l| l.table == *table)
+    }
+}
+
+/// One table a step runs over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Over {
+    /// Once per value of the table's key column.
+    Table(Name),
+    Rows(OverRows),
+}
+
+/// A table, the columns whose values make one task, and the rows kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OverRows {
+    pub table: Name,
+    /// One task per distinct combination of these columns' values, such as
+    /// `["sample", "lane"]`. Defaults to the table's key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub per: Vec<Name>,
+    /// Only the tasks whose rows have these values, such as `status: "1"`.
+    #[serde(default, rename = "where", skip_serializing_if = "BTreeMap::is_empty")]
+    pub only: BTreeMap<Name, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Variants {
+    /// `row.<column>`; its value selects a case.
+    pub by: String,
+    pub cases: BTreeMap<String, VariantCase>,
+}
+
+/// Overrides for one variant. `command` replaces the step's; `inputs`,
+/// `outputs` and `params` are merged into the step's, entry by entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VariantCase {
+    #[serde(default)]
+    pub command: Option<CommandTemplate>,
+    #[serde(default)]
+    pub inputs: BTreeMap<Name, StepInput>,
+    #[serde(default)]
+    pub outputs: BTreeMap<Name, OutputDecl>,
+    #[serde(default)]
+    pub params: BTreeMap<Name, ParamValue>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    /// An ordinary task.
+    #[default]
+    Task,
+    /// A task whose single output is a `DecisionRecord`.
+    Decision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SpecEnv {
+    /// Run in a container. `image` may be a tag; resolution pins it to a digest.
+    Container { image: String },
+    /// Run in a container built from a pixi folder: the folder, relative to
+    /// the spec's, holding `pixi.toml` and `pixi.lock`. The lock is installed
+    /// as it is, and the image is pinned like any other.
+    Pixi(String),
+    /// Run as a host process. Not hermetic; intended for tests.
+    Process {},
+}
+
+/// The command a task runs, with `{params.X}`, `{inputs.X}` and `{outputs.X}`
+/// placeholders. `{{` and `}}` are literal braces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum CommandTemplate {
+    /// Executed directly, without a shell.
+    Argv(Vec<String>),
+    /// Run by `/bin/sh -eu`. The step fails as soon as a command fails,
+    /// including any tool in a pipe. Write `|| true` after one that may fail.
+    Script(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StepInput {
+    pub from: InputRef,
+    /// Path under `in/`. For a list input it must contain `{key}` or `{i}`.
+    /// Defaults to the input's name (`<name>/{i}` or `<name>/{key}` for lists).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_as: Option<String>,
+    /// For `row.<column>` inputs: an empty list omits the input instead of
+    /// failing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+    /// For a step output: the columns whose values its tasks must share
+    /// with this task, instead of the columns that step runs once per,
+    /// such as `["patient"]` for a tumour's normal.
+    #[serde(default, rename = "match", skip_serializing_if = "Vec::is_empty")]
+    pub matching: Vec<Name>,
+    /// For a step output: only its tasks whose rows have these values.
+    #[serde(default, rename = "where", skip_serializing_if = "BTreeMap::is_empty")]
+    pub only: BTreeMap<Name, String>,
+}
+
+/// Where a step input comes from:
+///
+/// - `inputs.<name>`: a source input;
+/// - `row.<column>`: the files a table column names for this instance (a list);
+/// - `steps.<step>.outputs.<name>`: that step's output (the instance with the
+///   same key, if both steps fan out over the same table);
+/// - `steps.<step>[*].outputs.<name>`: every instance's output (a list);
+/// - `steps.<step>[<key>].outputs.<name>`: one instance's output.
+///
+/// A step output may be followed by `/<path>` to take a file inside a
+/// directory output.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum InputRef {
+    Source(Name),
+    Row(Name),
+    StepOutput {
+        step: Name,
+        select: Select,
+        output: Name,
+        path: Option<RelPath>,
+    },
+}
+
+/// Which instances of a fanned-out step an input refers to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Select {
+    /// The instance with the same key (or the only one).
+    Same,
+    /// Every instance, as a list sorted by key.
+    All,
+    /// The instance with this key.
+    Key(crate::Key),
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "invalid input reference {0:?}: expected `inputs.<name>`, `row.<column>` or \
+     `steps.<step>[*|<key>]?.outputs.<name>[/<path>]`"
+)]
+pub struct InvalidInputRef(String);
+
+/// Splits `<output>[/<path>]` after `.outputs.`.
+pub(crate) fn parse_output_path(rest: &str) -> Option<(Name, Option<RelPath>)> {
+    let (out, path) = match rest.split_once('/') {
+        Some((o, p)) => (o, Some(p.parse().ok()?)),
+        None => (rest, None),
+    };
+    Some((out.parse().ok()?, path))
+}
+
+impl FromStr for InputRef {
+    type Err = InvalidInputRef;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let err = || InvalidInputRef(s.to_owned());
+        if let Some(name) = s.strip_prefix("inputs.") {
+            return Ok(Self::Source(name.parse().map_err(|_| err())?));
+        }
+        if let Some(col) = s.strip_prefix("row.") {
+            return Ok(Self::Row(col.parse().map_err(|_| err())?));
+        }
+        let rest = s.strip_prefix("steps.").ok_or_else(err)?;
+        let (step, select, rest) = match rest.find(['.', '[']) {
+            Some(i) if rest.as_bytes()[i] == b'[' => {
+                let close = rest.find(']').ok_or_else(err)?;
+                let sel = &rest[i + 1..close];
+                let select = if sel == "*" {
+                    Select::All
+                } else {
+                    Select::Key(sel.parse().map_err(|_| err())?)
+                };
+                (&rest[..i], select, &rest[close + 1..])
+            }
+            Some(i) => (&rest[..i], Select::Same, &rest[i..]),
+            None => return Err(err()),
+        };
+        let rest = rest.strip_prefix(".outputs.").ok_or_else(err)?;
+        let (output, path) = parse_output_path(rest).ok_or_else(err)?;
+        Ok(Self::StepOutput {
+            step: step.parse().map_err(|_| err())?,
+            select,
+            output,
+            path,
+        })
+    }
+}
+
+impl TryFrom<String> for InputRef {
+    type Error = InvalidInputRef;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        s.parse()
+    }
+}
+
+impl fmt::Display for InputRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Source(n) => write!(f, "inputs.{n}"),
+            Self::Row(c) => write!(f, "row.{c}"),
+            Self::StepOutput {
+                step,
+                select,
+                output,
+                path,
+            } => {
+                write!(f, "steps.{step}")?;
+                match select {
+                    Select::Same => {}
+                    Select::All => f.write_str("[*]")?,
+                    Select::Key(k) => write!(f, "[{k}]")?,
+                }
+                write!(f, ".outputs.{output}")?;
+                if let Some(p) = path {
+                    write!(f, "/{p}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl From<InputRef> for String {
+    fn from(r: InputRef) -> Self {
+        r.to_string()
+    }
+}
+
+crate::string_schema!(
+    InputRef,
+    "InputRef",
+    "^(inputs\\.[A-Za-z_][A-Za-z0-9_]*|row\\.[A-Za-z_][A-Za-z0-9_]*|steps\\.[A-Za-z_][A-Za-z0-9_]*(\\[(\\*|[A-Za-z0-9_.-]+)\\])?\\.outputs\\.[A-Za-z_][A-Za-z0-9_]*(/.+)?)$",
+    "`inputs.<name>`, `row.<column>` or `steps.<step>[*|<key>]?.outputs.<name>[/<path>]`."
+);
+
+/// A param value. Floats are deliberately unsupported (ARCHITECTURE.md §3.2):
+/// pass decimals as strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ParamValue {
+    Bool(bool),
+    Int(i64),
+    Str(String),
+}
+
+impl ParamValue {
+    /// The text substituted into a command template.
+    pub fn render(&self) -> String {
+        match self {
+            Self::Bool(b) => b.to_string(),
+            Self::Int(i) => i.to_string(),
+            Self::Str(s) => s.clone(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ParamValue {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = ParamValue;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string, integer or boolean")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<ParamValue, E> {
+                Ok(ParamValue::Bool(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<ParamValue, E> {
+                Ok(ParamValue::Int(v))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<ParamValue, E> {
+                i64::try_from(v)
+                    .map(ParamValue::Int)
+                    .map_err(|_| E::custom("integer param out of range for i64"))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<ParamValue, E> {
+                Err(E::custom(
+                    "floating-point params are not allowed; pass decimals as strings",
+                ))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<ParamValue, E> {
+                Ok(ParamValue::Str(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<ParamValue, E> {
+                Ok(ParamValue::Str(v))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OutputDecl {
+    /// Path under `out/`.
+    pub path: RelPath,
+    #[serde(default)]
+    pub kind: OutputKind,
+    #[serde(default)]
+    pub determinism: Determinism,
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputKind {
+    #[default]
+    File,
+    Dir,
+}
+
+/// How an output's reproducibility is judged (ARCHITECTURE.md §8).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Determinism {
+    /// Byte-identical across runs.
+    #[default]
+    BitExact,
+    /// Identical after applying the named normaliser.
+    Normalised { normaliser: NormaliserId },
+}
+
+/// `<name>@<version>`, e.g. `vcf_header@1`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct NormaliserId {
+    pub name: Name,
+    pub version: u32,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid normaliser id {0:?}: expected `<name>@<version>`")]
+pub struct InvalidNormaliserId(String);
+
+impl TryFrom<String> for NormaliserId {
+    type Error = InvalidNormaliserId;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        let err = || InvalidNormaliserId(s.clone());
+        let (name, version) = s.split_once('@').ok_or_else(err)?;
+        Ok(Self {
+            name: name.parse().map_err(|_| err())?,
+            version: version.parse().map_err(|_| err())?,
+        })
+    }
+}
+
+impl From<NormaliserId> for String {
+    fn from(n: NormaliserId) -> Self {
+        format!("{}@{}", n.name, n.version)
+    }
+}
+
+crate::string_schema!(
+    NormaliserId,
+    "NormaliserId",
+    "^[A-Za-z_][A-Za-z0-9_]*@[0-9]+$",
+    "Normaliser name and version, `<name>@<version>`."
+);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Resources {
+    #[serde(default = "default_cpus")]
+    pub cpus: u32,
+    #[serde(default = "default_memory_mb")]
+    pub memory_mb: u64,
+}
+
+fn default_cpus() -> u32 {
+    1
+}
+
+fn default_memory_mb() -> u64 {
+    1024
+}
+
+impl Default for Resources {
+    fn default() -> Self {
+        Self {
+            cpus: default_cpus(),
+            memory_mb: default_memory_mb(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionGate {
+    /// The decision step whose recorded value is tested.
+    pub decision: Name,
+    pub equals: String,
+}
+
+/// The single output of a decision step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionRecord {
+    pub value: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn params_reject_floats() {
+        let ok: Vec<ParamValue> = serde_json::from_value(json!([true, 3, "x"])).unwrap();
+        assert_eq!(
+            ok,
+            vec![
+                ParamValue::Bool(true),
+                ParamValue::Int(3),
+                ParamValue::Str("x".into())
+            ]
+        );
+        let err = serde_json::from_value::<ParamValue>(json!(1.5)).unwrap_err();
+        assert!(err.to_string().contains("floating-point"));
+    }
+
+    #[test]
+    fn input_refs() {
+        for ok in [
+            "steps.gen.outputs.out",
+            "inputs.reads",
+            "row.fastq_1",
+            "steps.salmon[*].outputs.sf",
+            "steps.salmon[WT.1-a].outputs.quant",
+            "steps.salmon.outputs.quant/aux_info/meta.json",
+            "steps.salmon[*].outputs.quant/quant.sf",
+        ] {
+            let r: InputRef = ok.parse().unwrap();
+            assert_eq!(r.to_string(), ok);
+        }
+        let r: InputRef = "steps.s[*].outputs.q/x.sf".parse().unwrap();
+        assert!(matches!(
+            r,
+            InputRef::StepOutput {
+                select: Select::All,
+                path: Some(_),
+                ..
+            }
+        ));
+        for bad in [
+            "inputs",
+            "steps.a.out",
+            "inputs.a.b",
+            "steps.a.outputs.1",
+            "steps.a[].outputs.o",
+            "steps.a[*.outputs.o",
+            "steps.a.outputs.o/../x",
+        ] {
+            assert!(bad.parse::<InputRef>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn spec_rejects_unknown_fields() {
+        let v = json!({"scheme": 1, "steps": {}, "stpes": {}});
+        assert!(serde_json::from_value::<Spec>(v).is_err());
+    }
+}

@@ -1,0 +1,19 @@
+{
+  "scheme": 1,
+  "pipeline": "count",
+  "inputs": {
+    "words": { "path": "data/words.txt" },
+    "script": { "path": "count.jq" }
+  },
+  "steps": {
+    "count": {
+      "env": { "pixi": "env" },
+      "command": { "script": "jq -R -s -f {inputs.script} {inputs.words} > {outputs.out}" },
+      "inputs": {
+        "words": { "from": "inputs.words", "stage_as": "words.txt" },
+        "script": { "from": "inputs.script", "stage_as": "count.jq" }
+      },
+      "outputs": { "out": { "path": "count.txt" } }
+    }
+  }
+}

@@ -1,0 +1,34 @@
+[package]
+name = "testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "toytool"
+path = "src/bin/toytool.rs"
+
+[dependencies]
+axum.workspace = true
+async-trait.workspace = true
+bytes.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+core-types.workspace = true
+futures.workspace = true
+nix.workspace = true
+object_store.workspace = true
+openidconnect.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+ulid.workspace = true
+
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

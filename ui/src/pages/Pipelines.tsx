@@ -1,0 +1,153 @@
+// Every pipeline in the catalogue: its versions, which is the default,
+// where each came from, and what a launch of it needs.
+import { useState, type FormEvent } from "react";
+import { addVersion, allowed, getPermissions, listPipelines, type PipelineListing } from "../api/client";
+import type { PipelineSource } from "../api/types";
+import { useFetch } from "../api/useFetch";
+import { Loading, Mono, Problem } from "../components/common";
+import { Badge } from "../components/ui/Badge";
+import { Button } from "../components/ui/Button";
+import { Card } from "../components/ui/Card";
+import { Field, inputClass } from "../components/ui/Field";
+import { PageHeader } from "../components/ui/PageHeader";
+
+export function source(s: PipelineSource): string {
+  if (s.type === "local") return `the folder ${s.path}`;
+  const folder = s.folder ? `//${s.folder}` : "";
+  return `${s.repository}${folder}, ${s.asked_for} (commit ${s.commit.slice(0, 12)})`;
+}
+
+function Versions({ p }: { p: PipelineListing }) {
+  return (
+    <ul>
+      {p.versions.map((v) => {
+        const at = `/pipelines/${encodeURIComponent(p.name)}/${encodeURIComponent(v.version)}`;
+        return (
+          <li key={v.version} data-version={v.version} className="grid gap-1 border-b border-line px-4 py-3 last:border-b-0">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <span className="font-mono font-semibold">{v.version}</span>
+              {v.default && <Badge tone="ok">default</Badge>}
+              {v.retired && <Badge tone="wait">retired</Badge>}
+              <div className="ml-auto flex flex-wrap gap-2">
+                <Button variant="quiet" to={at}>
+                  Graph of steps
+                </Button>
+                {!v.retired && !v.error && <Button to={`${at}/start`}>Start a run</Button>}
+              </div>
+            </div>
+            <p className="text-xs wrap-anywhere text-muted">From {source(v.source)}</p>
+            {v.error ? (
+              <p className="wrap-anywhere text-bad-ink">Cannot be launched: {v.error}</p>
+            ) : (
+              <p className="text-ink-2">
+                A launch takes{" "}
+                {v.options.map((o, i) => (
+                  <span key={o.option}>
+                    {i > 0 && ", "}
+                    <Mono>{o.option}</Mono>
+                    {o.must_be_given ? " (required)" : ""}
+                  </span>
+                ))}
+                {v.options.length === 0 && "no options"}.
+              </p>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** Fetches a version from git and adds it, for those who may publish
+ * versions; its images start building at once. */
+function AddVersion({ onAdded }: { onAdded: () => void }) {
+  const [name, setName] = useState("");
+  const [version, setVersion] = useState("");
+  const [from, setFrom] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error>();
+  const [done, setDone] = useState<string>();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    setDone(undefined);
+    try {
+      const added = await addVersion(name.trim(), version.trim(), from.trim());
+      if ("summary" in added) {
+        setDone(`Waiting for a person to approve it on Requests: ${added.summary}`);
+      } else {
+        const building = added.building?.length ?? 0;
+        setDone(
+          `Added ${added.name} ${added.version}${added.default ? ", the default" : ""}.` +
+            (building > 0 ? ` Building ${building === 1 ? "its image" : `its ${building} images`}: see Builds.` : ""),
+        );
+        setName("");
+        setVersion("");
+        setFrom("");
+      }
+      onAdded();
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title="Add a version">
+      <form data-field="add-version" onSubmit={(e) => void submit(e)} className="grid gap-3 p-4">
+        <p className="text-ink-2">
+          elrio fetches the version from git, checks that it loads, and keeps a copy, so that every run of it runs the same files. Then it builds the
+          images its scripts need.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field id="add-name" label="Pipeline" hint="A new name adds a new pipeline.">
+            <input id="add-name" className={inputClass} value={name} required onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <Field id="add-version-number" label="Version" hint="Such as 1.0.">
+            <input id="add-version-number" className={inputClass} value={version} required onChange={(e) => setVersion(e.target.value)} />
+          </Field>
+        </div>
+        <Field id="add-source" label="From git" hint="The repository, its folder and a tag: git@github.com:example/pipelines.git//rnaseq@rnaseq-v1.0">
+          <input id="add-source" className={`${inputClass} font-mono`} value={from} required onChange={(e) => setFrom(e.target.value)} />
+        </Field>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button variant="primary" type="submit" disabled={busy || !name.trim() || !version.trim() || !from.trim()}>
+            {busy ? "Fetching…" : "Add"}
+          </Button>
+          {done && <p className="text-ink-2">{done}</p>}
+        </div>
+        {error && <Problem error={error} />}
+      </form>
+    </Card>
+  );
+}
+
+export function Pipelines() {
+  const pipelines = useFetch("pipelines", (signal) => listPipelines(signal));
+  const permissions = useFetch("permissions", (signal) => getPermissions(signal));
+  const mayAdd = !!permissions.data?.adds_versions && allowed(permissions.data, "publish-version");
+  const n = pipelines.data?.length ?? 0;
+  return (
+    <section className="grid gap-4">
+      <PageHeader title="Pipelines" facts={pipelines.data ? [`${n} ${n === 1 ? "pipeline" : "pipelines"} in the catalogue`] : []} />
+      {pipelines.error && <Problem error={pipelines.error} />}
+      {!pipelines.data && !pipelines.error && <Loading />}
+      {pipelines.data?.length === 0 && (
+        <Card>
+          <p className="text-muted">
+            No pipelines yet. Add one with <Mono>elrio pipelines add</Mono>.
+          </p>
+        </Card>
+      )}
+      {mayAdd && <AddVersion onAdded={pipelines.reload} />}
+      {pipelines.data?.map((p) => (
+        <div key={p.name} data-pipeline={p.name}>
+          <Card title={<span className="font-mono">{p.name}</span>} flush>
+            <Versions p={p} />
+          </Card>
+        </div>
+      ))}
+    </section>
+  );
+}

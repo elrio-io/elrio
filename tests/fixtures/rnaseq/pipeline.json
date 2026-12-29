@@ -1,0 +1,248 @@
+{
+  "scheme": 1,
+  "pipeline": "rnaseq",
+  "inputs": {
+    "genome": {},
+    "gtf": {},
+    "filter_py": {
+      "path": "gtf_filter.py"
+    },
+    "merge_py": {
+      "path": "merge_counts.py"
+    }
+  },
+  "tables": {
+    "samples": {
+      "key": "sample",
+      "files": [
+        "fastq_1",
+        "fastq_2"
+      ],
+      "columns": {
+        "libtype": {
+          "lookup": {
+            "columns": [
+              "strandedness"
+            ],
+            "map": {
+              "reverse": "ISR",
+              "forward": "ISF",
+              "unstranded": "IU"
+            }
+          }
+        }
+      }
+    }
+  },
+  "steps": {
+    "gtf_filter": {
+      "env": {
+        "container": {
+          "image": "quay.io/biocontainers/python:3.9--1"
+        }
+      },
+      "command": {
+        "script": "python3 {inputs.script} {inputs.fasta} {inputs.gtf} {outputs.gtf}"
+      },
+      "inputs": {
+        "script": {
+          "from": "inputs.filter_py",
+          "stage_as": "gtf_filter.py"
+        },
+        "fasta": {
+          "from": "inputs.genome",
+          "stage_as": "genome.fa"
+        },
+        "gtf": {
+          "from": "inputs.gtf",
+          "stage_as": "genes.gtf"
+        }
+      },
+      "outputs": {
+        "gtf": {
+          "path": "genes.filtered.gtf"
+        }
+      },
+      "resources": {
+        "cpus": 1,
+        "memory_mb": 2000
+      }
+    },
+    "transcripts": {
+      "env": {
+        "container": {
+          "image": "community.wave.seqera.io/library/rsem_star:5acb4e8c03239c32"
+        }
+      },
+      "command": {
+        "script": "mkdir -p tmp/rsem && rsem-prepare-reference --gtf {inputs.gtf} --num-threads {params.threads} {inputs.fasta} tmp/rsem/genome && cp tmp/rsem/genome.transcripts.fa {outputs.fa}"
+      },
+      "inputs": {
+        "fasta": {
+          "from": "inputs.genome",
+          "stage_as": "rsem/genome.fa"
+        },
+        "gtf": {
+          "from": "steps.gtf_filter.outputs.gtf",
+          "stage_as": "genes.filtered.gtf"
+        }
+      },
+      "params": {
+        "threads": 2
+      },
+      "outputs": {
+        "fa": {
+          "path": "genome.transcripts.fa"
+        }
+      },
+      "resources": {
+        "cpus": 2,
+        "memory_mb": 4000
+      }
+    },
+    "salmon_index": {
+      "env": {
+        "container": {
+          "image": "quay.io/biocontainers/salmon:1.10.3--h6dccd9a_2"
+        }
+      },
+      "command": {
+        "script": "grep '^>' {inputs.fasta} | cut -d ' ' -f 1 | sed 's/>//g' > tmp/decoys.txt && cat {inputs.tx} {inputs.fasta} > tmp/gentrome.fa && salmon index --threads {params.threads} -t tmp/gentrome.fa -d tmp/decoys.txt -i {outputs.index} && rm tmp/gentrome.fa"
+      },
+      "inputs": {
+        "tx": {
+          "from": "steps.transcripts.outputs.fa",
+          "stage_as": "genome.transcripts.fa"
+        },
+        "fasta": {
+          "from": "inputs.genome",
+          "stage_as": "genome.fa"
+        }
+      },
+      "params": {
+        "threads": 8
+      },
+      "outputs": {
+        "index": {
+          "path": "salmon",
+          "kind": "dir"
+        }
+      },
+      "resources": {
+        "cpus": 8,
+        "memory_mb": 22000
+      }
+    },
+    "trimgalore": {
+      "for_each": "samples",
+      "env": {
+        "container": {
+          "image": "community.wave.seqera.io/library/trim-galore:2.1.0--27e6376b8f6c1872"
+        }
+      },
+      "command": {
+        "script": "trim_galore --cores {params.cores} --paired --gzip -o out {inputs.r1} {inputs.r2}"
+      },
+      "inputs": {
+        "r1": {
+          "from": "row.fastq_1",
+          "stage_as": "{key}_trimmed_1.fastq.gz"
+        },
+        "r2": {
+          "from": "row.fastq_2",
+          "stage_as": "{key}_trimmed_2.fastq.gz"
+        }
+      },
+      "params": {
+        "cores": 4
+      },
+      "outputs": {
+        "r1": {
+          "path": "{key}_trimmed_1_val_1.fq.gz"
+        },
+        "r2": {
+          "path": "{key}_trimmed_2_val_2.fq.gz"
+        },
+        "report1": {
+          "path": "{key}_trimmed_1.fastq.gz_trimming_report.txt"
+        },
+        "report2": {
+          "path": "{key}_trimmed_2.fastq.gz_trimming_report.txt"
+        }
+      },
+      "resources": {
+        "cpus": 4,
+        "memory_mb": 2000
+      }
+    },
+    "salmon": {
+      "for_each": "samples",
+      "env": {
+        "container": {
+          "image": "quay.io/biocontainers/salmon:1.10.3--h6dccd9a_2"
+        }
+      },
+      "command": {
+        "script": "salmon quant --geneMap {inputs.gtf} --threads {params.threads} --libType={params.libtype} --index {inputs.index} -1 {inputs.r1} -2 {inputs.r2} -o {outputs.quant}"
+      },
+      "inputs": {
+        "index": {
+          "from": "steps.salmon_index.outputs.index",
+          "stage_as": "salmon"
+        },
+        "gtf": {
+          "from": "steps.gtf_filter.outputs.gtf",
+          "stage_as": "genes.filtered.gtf"
+        },
+        "r1": {
+          "from": "steps.trimgalore.outputs.r1",
+          "stage_as": "{key}_trimmed_1_val_1.fq.gz"
+        },
+        "r2": {
+          "from": "steps.trimgalore.outputs.r2",
+          "stage_as": "{key}_trimmed_2_val_2.fq.gz"
+        }
+      },
+      "params": {
+        "threads": 6,
+        "libtype": "{row.libtype}"
+      },
+      "outputs": {
+        "quant": {
+          "path": "{key}",
+          "kind": "dir"
+        }
+      },
+      "resources": {
+        "cpus": 6,
+        "memory_mb": 20000
+      }
+    },
+    "merge_counts": {
+      "env": {
+        "container": {
+          "image": "python:3.13-slim"
+        }
+      },
+      "command": {
+        "script": "python3 {inputs.script} in/quant {outputs.tables}"
+      },
+      "inputs": {
+        "quants": {
+          "from": "steps.salmon[*].outputs.quant/quant.genes.sf",
+          "stage_as": "quant/{key}.sf"
+        },
+        "script": {
+          "from": "inputs.merge_py",
+          "stage_as": "merge_counts.py"
+        }
+      },
+      "outputs": {
+        "tables": {
+          "path": "tables",
+          "kind": "dir"
+        }
+      }
+    }
+  }
+}

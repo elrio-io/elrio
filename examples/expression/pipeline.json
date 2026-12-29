@@ -1,0 +1,54 @@
+{
+  "scheme": 1,
+  "pipeline": "expression",
+  "inputs": {
+    "genes": { "path": "data/genes.fa" },
+    "check_reads": { "path": "scripts/check_reads.py" },
+    "compare_groups": { "path": "scripts/compare_groups.R" },
+    "report": { "path": "scripts/report.py" }
+  },
+  "tables": {
+    "samples": { "path": "data/samples.csv", "key": "sample", "files": ["fastq"] }
+  },
+  "steps": {
+    "check_reads": {
+      "for_each": "samples",
+      "env": { "pixi": "envs/python" },
+      "command": { "script": "python {inputs.script} {inputs.reads} {inputs.genes} {params.sample} {params.group} {outputs.counts} {outputs.qc}" },
+      "inputs": {
+        "script": { "from": "inputs.check_reads" },
+        "reads": { "from": "row.fastq", "stage_as": "reads/{i}.fastq.gz" },
+        "genes": { "from": "inputs.genes" }
+      },
+      "params": { "sample": "{key}", "group": "{row.group}" },
+      "outputs": {
+        "counts": { "path": "{key}.counts.tsv" },
+        "qc": { "path": "{key}.qc.json" }
+      }
+    },
+    "compare_groups": {
+      "env": { "pixi": "envs/r" },
+      "command": { "script": "Rscript {inputs.script} {outputs.de} {outputs.plot} {inputs.counts}" },
+      "inputs": {
+        "script": { "from": "inputs.compare_groups" },
+        "counts": { "from": "steps.check_reads[*].outputs.counts", "stage_as": "counts/{key}.tsv" }
+      },
+      "resources": { "cpus": 1, "memory_mb": 2048 },
+      "outputs": {
+        "de": { "path": "de.tsv" },
+        "plot": { "path": "volcano.png" }
+      }
+    },
+    "report": {
+      "env": { "pixi": "envs/python" },
+      "command": { "script": "python {inputs.script} {outputs.report} {inputs.de} {inputs.plot} {inputs.qc}" },
+      "inputs": {
+        "script": { "from": "inputs.report" },
+        "de": { "from": "steps.compare_groups.outputs.de" },
+        "plot": { "from": "steps.compare_groups.outputs.plot" },
+        "qc": { "from": "steps.check_reads[*].outputs.qc", "stage_as": "qc/{key}.json" }
+      },
+      "outputs": { "report": { "path": "report.html" } }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+# The user interface. The AWS setup is its own project (ARCHITECTURE.md §20.5).
+packages:
+  - ui
+
+# Refuse any package version published less than 7 days ago (in minutes).
+minimumReleaseAge: 10080
+# An exception goes in minimumReleaseAgeExclude, naming one exact version,
+# why it is needed, and the date it can be removed.
+
+# Fail the install if a dependency wants to run an install script that is
+# not allowed in allowBuilds. None of the site's packages needs one today.
+strictDepBuilds: true

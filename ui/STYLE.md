@@ -1,0 +1,100 @@
+# Style guide for the web interface
+
+The living version is the `/style` page of the interface, which shows every
+token and building block below in light and dark. This page says what they
+are for and the rules that keep the interface consistent.
+
+## Principles
+
+- **Compact.** A run of 96 samples fits on one screen. Text is 13 px,
+  rows are tight, and long lists scroll inside their own box, never the
+  page.
+- **Bench scientists first.** Every page answers "is it done, is it all
+  right, where are my results" in plain words. Details, such as logs,
+  memory and commands, are one click away, not on top.
+- **Colour means status.** Green done, blue running, red failed, amber
+  needs attention, grey waiting or not run. Everything else is grey and
+  near-black, so that one red square among 96 green ones is seen at once.
+  Status colours also differ in lightness, and a state is never shown by
+  colour alone: a badge says it in words, a square names it on hover and
+  to screen readers.
+- **Monospace for what a machine named:** sample names, step names, run
+  ids, file locations. Everything else is Inter.
+- **Every page works on a phone:** the sidebar becomes a menu, wide tables
+  scroll inside their box.
+- **Pages fit the window.** On a laptop the window never scrolls: the
+  sidebar stays put and only the page's content scrolls, under its header,
+  which stays in view. A task page, such as the launch wizard, also keeps
+  its buttons in view at the bottom. A box holding another kind of
+  content, such as a log, a file's text or a step's samples, keeps its own
+  scroll. On a phone nothing is pinned.
+
+## Tokens
+
+Defined once in `ui/src/index.css` (`@theme`), for light and dark, and
+used through Tailwind's classes (`bg-surface`, `text-muted`,
+`border-line`). A page never writes a colour or a size of its own.
+
+| Token | Used for |
+|---|---|
+| `canvas` | The page behind everything |
+| `surface` | Cards, the sidebar, inputs |
+| `subtle` | Toolbars, hovered rows, the header of a table |
+| `ink` | Text and headings |
+| `ink-2` | Secondary text that must still read easily |
+| `muted` | Labels, hints, counts; at least 4.5:1 on `surface` |
+| `line` | Borders and dividers |
+| `line-strong` | Borders of inputs and buttons |
+| `accent`, `on-accent` | The one main button on a page, and its text |
+| `link` | Links |
+| `selected`, `selected-ink` | The current page in the sidebar, a chosen chip |
+| `ok`, `run`, `bad`, `warn`, `wait` | A state's fill: a square, a dot, a bar |
+| `ok-ink`, `run-ink`, `bad-ink`, `warn-ink` | A state's text |
+| `ok-soft`, `run-soft`, `bad-soft`, `warn-soft` | A state's background: a badge, a banner |
+| `ok-line`, `run-line`, `bad-line`, `warn-line`, `wait-line` | A state's border |
+
+Type: `text-xs` (12 px) for labels and counts, `text-sm` (13 px) for body
+text, `text-md` (14 px) for card titles, `text-xl` (20 px) for a page's
+title. Fonts: `font-sans` (Inter) and `font-mono` (JetBrains Mono), both
+shipped inside elrio. Corners: `rounded-sm` (3 px) for squares,
+`rounded-md` (6 px) for buttons and inputs, `rounded-lg` (8 px) for cards.
+Spacing uses Tailwind's 4 px steps.
+
+## Building blocks
+
+Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
+
+| Block | What it is |
+|---|---|
+| `AppShell` | The sidebar (Runs, Pipelines, Start a run) and the page beside it; a menu button on a phone |
+| `PageHeader` | Breadcrumbs, the title with a short description beside it, a status badge, actions or steps on the right, and a line of facts; it stays in view as the page scrolls |
+| `Button` | `primary` (one per page), `secondary`, or a link styled as a button |
+| `Badge` | A state in words with its dot, such as "Failed" |
+| `Card` | A titled box, with optional actions in its header |
+| `Banner` | A message across a page, by tone, such as failures |
+| `Chips` | Filters that choose one of a few, such as "All 96 / Failed 3" |
+| `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; a `wide` one scrolls sideways in its box on a phone |
+| `StepRows` | One row per step with its state, a progress bar, counts and time; a row opens to show what is inside it |
+| `ProgressBar` | A thin bar of done, running and failed parts |
+| `Field` | A label, a hint, the input, and its problems |
+| `Split` | A main column and a side panel beside it, stacking on a phone |
+
+## Rules
+
+Tests enforce the first three.
+
+1. **No raw colour and no one-off size in a page or component**: no `#hex`,
+   `rgb()` or `hsl()`, and no Tailwind arbitrary value such as `w-[13px]`,
+   outside `index.css`. Add a token instead, here and in `index.css`.
+2. **Every building block appears on the `/style` page**, in each of its
+   states, and the page passes the accessibility checks in light and dark.
+3. **The `/style` page's screenshots change only on purpose.** CI compares
+   them; after a deliberate change, update them with
+   `pnpm --filter ui test:screenshots --update-snapshots` on Linux (CI's
+   artifact has them).
+4. **Reuse before adding.** A new block is for something two pages need;
+   it gets its file, its place on `/style`, and a row in the table above.
+5. **One `primary` button per page,** for the thing the person came to do.
+6. **Labels say plainly what a thing is:** "Log", "Runs", "Build". No
+   asides such as "Its log, so far"; a state such as "still running" goes in
+   its own badge or line.

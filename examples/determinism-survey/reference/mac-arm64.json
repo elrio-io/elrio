@@ -1,0 +1,56 @@
+{
+  "docker": "29.8.2 linux/arm64",
+  "machine": "Apple Silicon Mac (macOS, arm64), amd64 images under Docker Desktop emulation",
+  "plan_hash": "a0cd95d5eb0a7d694a9b44714840a5215988403dee090cd439d3d04d818ca260",
+  "steps": {
+    "bwa_index": {
+      "outputs": {
+        "index": "292da6e024187034db4de4c96f96096ee3f60378b9078e51d8fb01dd59cd6036"
+      },
+      "task_hash": "b517fae64e233069ad25cd42f755eb79b3c5b41d35baf120e05ffe23f9d3ae2f"
+    },
+    "bwa_mem": {
+      "outputs": {
+        "sam": "7ead544b5aebfdc39cfd71d81c005dc1706e1376d00c073865f3f21fe713d253"
+      },
+      "task_hash": "bbddcd87271fcd759d4dc12da414acadc89ff5d8d96fc849b05d343d7af02df6"
+    },
+    "bwa_mem_t1": {
+      "outputs": {
+        "sam": "4d5caf2c55c6060146ee20ad42d5a6d6c1e6d2f463b2ef39eac06aca83277c44"
+      },
+      "task_hash": "29f58f7a4adca6a846a4db2b23d52cb96fb045c6f08912ee870b1da3c53291d7"
+    },
+    "call": {
+      "outputs": {
+        "vcf": "f3cc255b2ae904a02c91dfc6667888c58236ceefc1318ce7dd67eb6499dda237"
+      },
+      "task_hash": "fb8be3bff89abc354b6707d04cc222d68254763de99d7ccb7bb255ac2966b870"
+    },
+    "fastp": {
+      "outputs": {
+        "html": "11d790c36a6ec03b1e17a0c518698b030877ebbb420f1d94d8270380a2bf501c",
+        "json": "5a3fddb193939833ea219ddbd66697c4730e978e7a907140011ae2e746eeb24f",
+        "r1": "be5cf55f530f4a7cfaf1fce32a325237199b25b4484505d347196daf7a04cb08",
+        "r2": "b9f3a54057ff25f7925b08f8ee3568a058f5913576aa426a997985b2ff2a24d7"
+      },
+      "task_hash": "d88bbe44c7d6299668f29ed367dabf6d6899204f0760f1b1264cff18b8f91f19"
+    },
+    "fastp_t1": {
+      "outputs": {
+        "html": "7366c5c6d76038c0cc6d48b25638436fe11e0bf239133ce233b14fd85e98f07a",
+        "json": "bd4a1b01bc65903f4ea38ebb2453db191d7e2b09aa54335669d109b9196201d4",
+        "r1": "c8073acbf6c07ff342ce08e17cfb78bf8d3d2fd97fc7c084fe89afa02ac5924d",
+        "r2": "8c1eef9676c08dd2680d5b5a8aa48b8ea7ef2c8fb76dbb503182aab71c15a45b"
+      },
+      "task_hash": "3f99dcab461dd54dde36693d012e20d4bb66b905102555d4eb95bee30562ccd7"
+    },
+    "sort": {
+      "outputs": {
+        "bai": "10480dc2b3e0c2438d325ef29acde408bb36bdc64aa1d539ec70537a382bca4d",
+        "bam": "924d9047fe70f9b154582a0832556083f61ab8e8bb4ab1f75eabcd53d251c17e"
+      },
+      "task_hash": "a3d82d19aba0dd133957d5b6b440d898f49aa16b7dd40be436669187778ac190"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+node_modules/
+cdk.out/
+dist/
+*.js
+*.d.ts
+# AWS's cached lookups for one account; not committed because this setup is public.
+cdk.context.json
+# This install's settings (README.md, Settings): never committed.
+settings.env

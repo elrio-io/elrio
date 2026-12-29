@@ -1,0 +1,32 @@
+{
+  "scheme": 1,
+  "pipeline": "toy",
+  "inputs": {
+    "words": { "path": "data/words.txt" }
+  },
+  "steps": {
+    "repeat": {
+      "env": { "process": {} },
+      "command": { "argv": ["toytool", "repeat", "{inputs.src}", "{params.times}", "{outputs.out}"] },
+      "inputs": { "src": { "from": "inputs.words", "stage_as": "words.txt" } },
+      "params": { "times": 3 },
+      "outputs": { "out": { "path": "repeated.txt" } }
+    },
+    "transform": {
+      "env": { "process": {} },
+      "command": {
+        "argv": ["toytool", "case", "--delay-ms", "{params.delay_ms}", "{params.mode}", "{inputs.src}", "{outputs.out}"]
+      },
+      "inputs": { "src": { "from": "steps.repeat.outputs.out" } },
+      "params": { "mode": "upper", "delay_ms": 0 },
+      "outputs": { "out": { "path": "transformed.txt" } },
+      "resources": { "cpus": 1, "memory_mb": 64 }
+    },
+    "count": {
+      "env": { "process": {} },
+      "command": { "argv": ["toytool", "count", "{inputs.src}", "{outputs.out}"] },
+      "inputs": { "src": { "from": "steps.transform.outputs.out" } },
+      "outputs": { "out": { "path": "counts.txt" } }
+    }
+  }
+}

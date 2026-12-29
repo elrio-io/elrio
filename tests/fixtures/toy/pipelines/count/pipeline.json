@@ -1,0 +1,28 @@
+{
+  "scheme": 1,
+  "pipeline": "count",
+  "inputs": {
+    "header": {}
+  },
+  "tables": {
+    "samples": { "key": "sample", "files": ["text"] }
+  },
+  "steps": {
+    "count": {
+      "for_each": "samples",
+      "env": { "process": {} },
+      "command": { "script": "toytool concat tmp/all {inputs.src} && toytool count tmp/all {outputs.out}" },
+      "inputs": { "src": { "from": "row.text" } },
+      "outputs": { "out": { "path": "count.txt" } }
+    },
+    "report": {
+      "env": { "process": {} },
+      "command": { "script": "toytool concat {outputs.out} {inputs.header} {inputs.counts}" },
+      "inputs": {
+        "header": { "from": "inputs.header" },
+        "counts": { "from": "steps.count[*].outputs.out", "stage_as": "counts/{key}.txt" }
+      },
+      "outputs": { "out": { "path": "report.txt" } }
+    }
+  }
+}

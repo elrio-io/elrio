@@ -1,0 +1,46 @@
+{
+ "scheme": 1,
+ "inputs": {
+  "r1": {
+   "path": "s3://ngi-igenomes/test-data/rnaseq/SRX1603392_T1_1.fastq.gz"
+  },
+  "r2": {
+   "path": "s3://ngi-igenomes/test-data/rnaseq/SRX1603392_T1_2.fastq.gz"
+  },
+  "r3": {
+   "path": "s3://ngi-igenomes/test-data/rnaseq/SRX1603393_T1_1.fastq.gz"
+  },
+  "r4": {
+   "path": "s3://ngi-igenomes/test-data/rnaseq/SRX1603393_T1_2.fastq.gz"
+  }
+ },
+ "steps": {
+  "sizes": {
+   "env": {
+    "process": {}
+   },
+   "command": {
+    "script": "wc -c {inputs.r1} {inputs.r2} {inputs.r3} {inputs.r4} > {outputs.out}"
+   },
+   "inputs": {
+    "r1": {
+     "from": "inputs.r1"
+    },
+    "r2": {
+     "from": "inputs.r2"
+    },
+    "r3": {
+     "from": "inputs.r3"
+    },
+    "r4": {
+     "from": "inputs.r4"
+    }
+   },
+   "outputs": {
+    "out": {
+     "path": "sizes.txt"
+    }
+   }
+  }
+ }
+}

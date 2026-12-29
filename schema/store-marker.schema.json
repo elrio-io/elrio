@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StoreMarker",
+  "description": "The file at the root of a store that names the install it belongs to:\n`install.json` in a folder, `<prefix>/install.json` in a bucket. It is\nnot a blob. Unknown fields are ignored, so later versions may add some.",
+  "type": "object",
+  "properties": {
+    "install": {
+      "description": "The install the store belongs to.",
+      "$ref": "#/$defs/InstallId"
+    }
+  },
+  "required": [
+    "install"
+  ],
+  "$defs": {
+    "InstallId": {
+      "description": "Identifies one install: a database and the one store it writes to (a ULID). Never hashed.",
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+    }
+  }
+}

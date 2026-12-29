@@ -1,0 +1,7 @@
+patient,status,sample,lane,fastq
+P1,0,N1,L001,N1_L001.fastq.gz
+P1,1,T1,L001,T1_L001.fastq.gz
+P1,1,T1,L002,T1_L002.fastq.gz
+P2,0,N2,L001,N2_L001.fastq.gz
+P2,1,T2,L001,T2_L001.fastq.gz
+P2,1,T2,L002,T2_L002.fastq.gz

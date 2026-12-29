@@ -1,0 +1,73 @@
+name: Determinism survey
+
+# Cross-machine check: runs examples/determinism-survey natively on amd64
+# and compares the output bytes with the committed reference
+# from another machine. Separate from CI so the experiment never blocks work.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "examples/determinism-survey/**"
+      - "!examples/determinism-survey/**.md"
+      - ".github/workflows/survey.yml"
+
+# Each job can only read the code, unless it says otherwise.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  survey:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p cli --locked
+      - name: Environment
+        run: |
+          echo "PATH=$PWD/target/release:$PATH" >> "$GITHUB_ENV"
+          docker version --format 'docker {{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}'
+          lscpu | grep -E 'Model name|Flags' | cut -c1-200
+      - name: Run pipeline
+        working-directory: examples/determinism-survey
+        run: |
+          elrio db up
+          elrio pipelines new survey
+          set +e
+          elrio run spec.json --json > run.json
+          status=$?
+          python3 -c "import json; [print(n, json.dumps(s['failure'], indent=1)) for n, s in json.load(open('run.json'))['steps'].items() if s['failure']]"
+          exit $status
+      - name: Run it again and compare the two runs
+        working-directory: examples/determinism-survey
+        # The two fastp reports always differ, so the comparison may exit with 1.
+        run: |
+          elrio run spec.json --json > again.json
+          number() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["number"])' "$1"; }
+          elrio compare "$(number run.json)" "$(number again.json)" | tee compare.txt || true
+      - name: Compare with reference
+        working-directory: examples/determinism-survey
+        run: |
+          set +e
+          python3 compare.py reference/mac-arm64.json run.json differing.txt > report.md
+          status=$?
+          set -e
+          { echo "## Cross-machine comparison"; cat report.md; echo; echo '## Two runs on this runner'; echo '```'; cat compare.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat report.md
+          mkdir -p differing
+          while read -r step out digest; do elrio cat "$digest" > "differing/$step.$out"; done < differing.txt
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: survey-results
+          path: |
+            examples/determinism-survey/run.json
+            examples/determinism-survey/report.md
+            examples/determinism-survey/compare.txt
+            examples/determinism-survey/differing/

@@ -1,0 +1,183 @@
+// Analyses on the pages (ARCHITECTURE.md §18).
+import { expect, test } from "@playwright/test";
+import { fixture, noBrowserErrors, startRun } from "./fixture";
+
+test("the_analyses_page_lists_each_analysis_and_its_runs", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  await page.goto("/");
+  await page.getByRole("link", { name: "Analyses" }).click();
+  await expect(page).toHaveURL(/\/analyses$/);
+  const first = page.locator('[data-analysis="1"]');
+  await expect(first).toContainText("Batch 3 quantification");
+  await expect(first).toContainText("Tumour atlas");
+  await first.getByRole("link", { name: "Batch 3 quantification" }).click();
+  await expect(page).toHaveURL(/\/analyses\/1$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Batch 3 quantification");
+  // Its runs, with their pipeline.
+  const run = page.locator(`[data-run="${fixture().runs.fanout}"]`);
+  await expect(run).toContainText("FANOUT-DRAFT-1");
+  await expect(run).toContainText("fanout");
+  await run.getByRole("link", { name: "FANOUT-DRAFT-1" }).click();
+  await expect(page).toHaveURL(/\/runs\/fanout-draft-1$/);
+  await expect(page.locator('[data-field="run-analysis"]')).toHaveText("Batch 3 quantification");
+  expect(errors).toEqual([]);
+});
+
+test("an_analysis_is_added_renamed_and_filed_on_its_pages", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  await page.goto("/analyses");
+  await page.getByLabel("Name").fill("Which quantifier");
+  await page.getByRole("button", { name: "Add the analysis" }).click();
+  await expect(page).toHaveURL(/\/analyses\/\d+$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Which quantifier");
+  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByLabel("Name").fill("Which quantifier suits us");
+  await page.getByRole("button", { name: "Save the name" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Which quantifier suits us");
+  await page.getByRole("button", { name: "Change the project" }).click();
+  await page.getByLabel("Project").selectOption("ATLAS");
+  await page.getByRole("button", { name: "Save the project" }).click();
+  await expect(page.locator('[data-field="analysis-project"]')).toHaveText("Tumour atlas");
+  expect(errors).toEqual([]);
+});
+
+test("a_run_joins_an_analysis_from_its_page", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = noBrowserErrors(page);
+  const { run, done } = await startRun("ok");
+  await done;
+  await page.goto(`/runs/${run}`);
+  await expect(page).toHaveURL(/\/runs\/[a-z][a-z0-9]*-(draft-)?\d+$/);
+  const address = page.url();
+  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByLabel("Analysis").selectOption("1");
+  await page.getByRole("button", { name: "Save the analysis" }).click();
+  await expect(page.locator('[data-field="run-analysis"]')).toHaveText("Batch 3 quantification");
+  // It takes the analysis's project, and keeps its number.
+  await expect(page.locator('[data-field="run-project"]')).toHaveText("Tumour atlas");
+  await expect(page.getByRole("button", { name: "Change the project" })).toHaveCount(0);
+  expect(page.url()).toBe(address);
+  // Out again, so the other tests see analysis 1 as the fixture left it.
+  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByLabel("Analysis").selectOption("");
+  await page.getByRole("button", { name: "Save the analysis" }).click();
+  await expect(page.locator('[data-field="run-analysis"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Change the project" }).click();
+  await page.getByLabel("Project").selectOption("");
+  await page.getByRole("button", { name: "Save the project" }).click();
+  await expect(page.locator('[data-field="run-project"]')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("an_analysis_page_starts_a_run_of_its_newest_pipeline_in_it", async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = noBrowserErrors(page);
+  await page.goto("/analyses/1");
+  // No pipeline of its own: it suggests the one its newest run used.
+  await expect(page.getByLabel("Pipeline")).toHaveValue("fanout");
+  await page.getByRole("link", { name: "Start a run" }).click();
+  await expect(page).toHaveURL(/\/pipelines\/fanout\/1\.0\/start\?analysis=1$/);
+  await page.locator('[data-option="samplesheet"]').getByRole("radio", { name: "Use a CSV file" }).check();
+  await page.locator('[data-option="samplesheet"]').getByRole("textbox").fill(`${fixture().s3}good/samples.csv`);
+  const next = page.locator('[data-field="wizard-buttons"]').getByRole("button", { name: /^(Next|Check)/ });
+  await next.click();
+  await next.click();
+  await expect(page.locator('[data-field="preview"]')).toContainText("3 rows");
+  await next.click();
+  // The analysis is chosen already, and decides the project.
+  await expect(page.getByLabel("Analysis")).toHaveValue("1");
+  await expect(page.getByLabel("Project")).toHaveCount(0);
+  await expect(page.locator('[data-field="launch-analysis-project"]')).toHaveText("In Tumour atlas, the analysis's project.");
+  await page.getByRole("button", { name: "Start the run" }).click();
+  await expect(page).toHaveURL(/\/runs\/fanout-\d+$/, { timeout: 45_000 });
+  await expect(page.locator('[data-field="run-analysis"]')).toHaveText("Batch 3 quantification");
+  await expect(page.locator('[data-field="run-project"]')).toHaveText("Tumour atlas");
+  // Out again, so the other tests see analysis 1 as the fixture left it.
+  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByLabel("Analysis").selectOption("");
+  await page.getByRole("button", { name: "Save the analysis" }).click();
+  await expect(page.locator('[data-field="run-analysis"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Change the project" }).click();
+  await page.getByLabel("Project").selectOption("");
+  await page.getByRole("button", { name: "Save the project" }).click();
+  await expect(page.locator('[data-field="run-project"]')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("the_launch_form_offers_every_analysis_and_any_pipeline_can_be_started_in_one", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  await page.goto("/analyses/1");
+  await page.getByLabel("Pipeline").selectOption("gated");
+  await expect(page.getByRole("link", { name: "Start a run" })).toHaveAttribute("href", /\/pipelines\/gated\/1\.0\/start\?analysis=1$/);
+  // Chosen on the form itself, without the address.
+  await page.goto("/pipelines/fanout/1.0/start");
+  await page.locator('[data-option="samplesheet"]').getByRole("radio", { name: "Use a CSV file" }).check();
+  await page.locator('[data-option="samplesheet"]').getByRole("textbox").fill(`${fixture().s3}good/samples.csv`);
+  const next = page.locator('[data-field="wizard-buttons"]').getByRole("button", { name: /^(Next|Check)/ });
+  await next.click();
+  await next.click();
+  await expect(page.locator('[data-field="preview"]')).toContainText("3 rows");
+  await next.click();
+  await expect(page.getByLabel("Analysis")).toHaveValue("");
+  await expect(page.getByLabel("Project")).toBeVisible();
+  await page.getByLabel("Analysis").selectOption("1");
+  await expect(page.getByLabel("Project")).toHaveCount(0);
+  await expect(page.locator('[data-field="launch-analysis-project"]')).toContainText("Tumour atlas");
+  expect(errors).toEqual([]);
+});
+
+test("nothing_about_analyses_can_be_changed_without_allow_launch", async ({ page }) => {
+  const f = fixture();
+  await page.goto(`${f.url_no_launch}/analyses`);
+  await expect(page.locator('[data-analysis="1"]')).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add the analysis" })).toHaveCount(0);
+  await page.goto(`${f.url_no_launch}/analyses/1`);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Batch 3 quantification");
+  await expect(page.getByRole("button", { name: "Rename" })).toHaveCount(0);
+  await page.goto(`${f.url_no_launch}/runs/fanout-draft-1`);
+  await expect(page.getByRole("button", { name: "Change the analysis" })).toHaveCount(0);
+});
+
+test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = noBrowserErrors(page);
+  const { run, done } = await startRun("ok");
+  await done;
+  // An analysis of its own, so the other tests see analysis 1 unchanged.
+  const base = fixture().url;
+  const json = { "content-type": "application/json" };
+  const added = await fetch(`${base}/api/v1/analyses`, {
+    method: "POST",
+    headers: json,
+    body: JSON.stringify({ name: `Sign-off ${Date.now()}` }),
+  });
+  const { number } = (await added.json()) as { number: number };
+  const filed = await fetch(`${base}/api/v1/runs/${run}/analysis`, { method: "POST", headers: json, body: JSON.stringify({ analysis: number }) });
+  expect(filed.status).toBe(200);
+  await page.goto(`/runs/${run}`);
+  await expect(page.locator('[data-field="run-verdict"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Sign off" }).click();
+  await page.getByLabel("Verdict").selectOption("rejected");
+  await page.getByLabel("Reason").fill("wrong annotation");
+  await page.getByRole("button", { name: "Save the verdict" }).click();
+  await expect(page.locator('[data-field="run-verdict"]')).toHaveText("Rejected by someone on the web page: wrong annotation");
+  // A run with a verdict stays in its analysis until the verdict is cleared.
+  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByLabel("Analysis").selectOption("");
+  await page.getByRole("button", { name: "Save the analysis" }).click();
+  await expect(page.getByRole("alert")).toContainText("clear its verdict");
+  // Accepted instead, and the analysis's page shows it.
+  await page.getByRole("button", { name: "Sign off" }).click();
+  await page.getByLabel("Verdict").selectOption("accepted");
+  await page.getByRole("button", { name: "Save the verdict" }).click();
+  await expect(page.locator('[data-field="run-verdict"]')).toHaveText("Accepted by someone on the web page");
+  await page.goto(`/analyses/${number}`);
+  await expect(page.locator(`[data-run="${run}"] [data-field="verdict"]`)).toHaveText("Accepted");
+  expect(errors.filter((e) => !e.includes("409") && !e.includes("400"))).toEqual([]);
+});
+
+test("nobody_signs_off_without_allow_launch", async ({ page }) => {
+  await page.goto(`${fixture().url_no_launch}/runs/${fixture().runs.fanout}`);
+  await expect(page.locator('[data-field="run-analysis"]')).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign off" })).toHaveCount(0);
+});

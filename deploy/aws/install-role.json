@@ -1,0 +1,402 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "elrio-install: the one role elrio cloud up, upgrade and down work through (deploy/aws/README.md, The elrio-install role). It can set up and change elrio installs, which are stacks named elrio... or Elrio..., and nothing else. It cannot delete their data (the bucket and its files, the database and its backups, the accounts, the database's password), delete an install, or make an admin: every role it makes is bounded by elrio-boundary, which it cannot change. Made once per AWS account by someone with admin rights.",
+  "Parameters": {
+    "TrustedPrincipal": {
+      "Type": "String",
+      "Default": "",
+      "Description": "Who may use the role: the ARN of a user or role, such as arn:aws:iam::123456789012:role/admins. Empty: anyone in this account whose own permissions allow sts:AssumeRole on it."
+    }
+  },
+  "Conditions": {
+    "AnyoneAllowed": { "Fn::Equals": [{ "Ref": "TrustedPrincipal" }, ""] }
+  },
+  "Resources": {
+    "Boundary": {
+      "Type": "AWS::IAM::ManagedPolicy",
+      "Properties": {
+        "ManagedPolicyName": "elrio-boundary",
+        "Description": "The most any role made by an elrio install may do: what its machines need, and no more.",
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "SessionManager",
+              "Effect": "Allow",
+              "Action": [
+                "ssm:UpdateInstanceInformation", "ssm:ListAssociations", "ssm:ListInstanceAssociations",
+                "ssm:DescribeAssociation", "ssm:GetDocument", "ssm:DescribeDocument",
+                "ssm:UpdateInstanceAssociationStatus", "ssm:UpdateAssociationStatus", "ssm:PutInventory",
+                "ssm:PutComplianceItems", "ssm:PutConfigurePackageResult", "ssm:GetManifest",
+                "ssm:GetDeployablePatchSnapshotForInstance", "ssmmessages:*", "ec2messages:*"
+              ],
+              "Resource": "*"
+            },
+            {
+              "Sid": "TheInstallsVersion",
+              "Effect": "Allow",
+              "Action": ["ssm:GetParameter"],
+              "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter/elrio/*" }
+            },
+            {
+              "Sid": "TheInstallsBucket",
+              "Effect": "Allow",
+              "Action": ["s3:GetObject*", "s3:GetBucket*", "s3:List*", "s3:PutObject*", "s3:DeleteObject*", "s3:Abort*"],
+              "Resource": ["arn:aws:s3:::elrio*", "arn:aws:s3:::elrio*/*"]
+            },
+            {
+              "Sid": "PublicDataInOtherAccounts",
+              "Effect": "Allow",
+              "Action": ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"],
+              "Resource": "*",
+              "Condition": { "StringNotEquals": { "s3:ResourceAccount": { "Ref": "AWS::AccountId" } } }
+            },
+            {
+              "Sid": "TheDatabasePasswordAndDeployKey",
+              "Effect": "Allow",
+              "Action": ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"],
+              "Resource": [
+                { "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:*:${AWS::AccountId}:secret:ElrioDbSecret*" },
+                { "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:*:${AWS::AccountId}:secret:elrio/*" }
+              ]
+            },
+            {
+              "Sid": "StartWorkers",
+              "Effect": "Allow",
+              "Action": [
+                "ec2:CreateFleet", "ec2:RunInstances", "ec2:CreateTags", "ec2:DescribeInstances",
+                "ec2:DescribeLaunchTemplates", "ec2:DescribeLaunchTemplateVersions", "ec2:DescribeSubnets",
+                "ec2:DescribeInstanceTypeOfferings"
+              ],
+              "Resource": "*"
+            },
+            {
+              "Sid": "EndOnlyElrioMachines",
+              "Effect": "Allow",
+              "Action": ["ec2:TerminateInstances"],
+              "Resource": "*",
+              "Condition": { "StringEquals": { "ec2:ResourceTag/project": "elrio" } }
+            },
+            {
+              "Sid": "GiveWorkersTheirRole",
+              "Effect": "Allow",
+              "Action": ["iam:PassRole"],
+              "Resource": { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/elrio-machine-*" },
+              "Condition": { "StringEquals": { "iam:PassedToService": "ec2.amazonaws.com" } }
+            },
+            {
+              "Sid": "SpotsOwnRole",
+              "Effect": "Allow",
+              "Action": ["iam:CreateServiceLinkedRole"],
+              "Resource": "*",
+              "Condition": { "StringEquals": { "iam:AWSServiceName": "spot.amazonaws.com" } }
+            },
+            {
+              "Sid": "AddAndRemovePeople",
+              "Effect": "Allow",
+              "Action": ["cognito-idp:AdminCreateUser", "cognito-idp:AdminDisableUser"],
+              "Resource": { "Fn::Sub": "arn:${AWS::Partition}:cognito-idp:*:${AWS::AccountId}:userpool/*" }
+            }
+          ]
+        }
+      }
+    },
+    "InstallRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "elrio-install",
+        "Description": "elrio cloud up, upgrade and down work through this role (deploy/aws/install-role.json).",
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Sid": "PeopleWhoSetUpElrio",
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::If": [
+                    "AnyoneAllowed",
+                    { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:root" },
+                    { "Ref": "TrustedPrincipal" }
+                  ]
+                }
+              },
+              "Action": "sts:AssumeRole"
+            },
+            {
+              "Sid": "CloudFormationActingForIt",
+              "Effect": "Allow",
+              "Principal": { "Service": "cloudformation.amazonaws.com" },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "elrio-install",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "NeverDeleteDataOrAnInstall",
+                  "Effect": "Deny",
+                  "Action": [
+                    "s3:DeleteBucket", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:DeleteBucketPolicy",
+                    "rds:DeleteDBInstance", "rds:DeleteDBCluster", "rds:DeleteDBSnapshot", "rds:DeleteDBClusterSnapshot",
+                    "rds:DeleteDBInstanceAutomatedBackup", "cognito-idp:DeleteUserPool", "cognito-idp:AdminDeleteUser",
+                    "secretsmanager:DeleteSecret", "cloudformation:DeleteStack"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "NeverMakeAnAdmin",
+                  "Effect": "Deny",
+                  "Action": [
+                    "iam:PutRolePermissionsBoundary", "iam:DeleteRolePermissionsBoundary", "iam:CreatePolicy",
+                    "iam:CreatePolicyVersion", "iam:DeletePolicy", "iam:DeletePolicyVersion", "iam:SetDefaultPolicyVersion",
+                    "iam:CreateUser", "iam:CreateAccessKey", "iam:CreateLoginProfile", "iam:AttachUserPolicy",
+                    "iam:PutUserPolicy", "iam:AddUserToGroup", "iam:AttachGroupPolicy", "iam:PutGroupPolicy",
+                    "iam:UpdateAssumeRolePolicy"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "NeverChangeItself",
+                  "Effect": "Deny",
+                  "NotAction": ["iam:PassRole", "iam:GetRole"],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/elrio-install" }
+                },
+                {
+                  "Sid": "SetUpAndChangeInstalls",
+                  "Effect": "Allow",
+                  "Action": [
+                    "cloudformation:CreateStack", "cloudformation:UpdateStack", "cloudformation:CreateChangeSet",
+                    "cloudformation:DescribeChangeSet", "cloudformation:ExecuteChangeSet", "cloudformation:DeleteChangeSet",
+                    "cloudformation:ListChangeSets", "cloudformation:DescribeStacks", "cloudformation:DescribeStackEvents",
+                    "cloudformation:DescribeStackResources", "cloudformation:GetTemplate", "cloudformation:GetTemplateSummary"
+                  ],
+                  "Resource": [
+                    { "Fn::Sub": "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/elrio*/*" },
+                    { "Fn::Sub": "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/Elrio*/*" },
+                    { "Fn::Sub": "arn:${AWS::Partition}:cloudformation:*:aws:transform/LanguageExtensions" }
+                  ]
+                },
+                {
+                  "Sid": "ReadTemplates",
+                  "Effect": "Allow",
+                  "Action": ["cloudformation:ValidateTemplate", "cloudformation:GetTemplateSummary", "cloudformation:ListStacks"],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "HandItselfToCloudFormation",
+                  "Effect": "Allow",
+                  "Action": ["iam:PassRole"],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/elrio-install" },
+                  "Condition": { "StringEquals": { "iam:PassedToService": "cloudformation.amazonaws.com" } }
+                },
+                {
+                  "Sid": "GiveMachinesTheirRole",
+                  "Effect": "Allow",
+                  "Action": ["iam:PassRole"],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/elrio-machine-*" },
+                  "Condition": { "StringEquals": { "iam:PassedToService": "ec2.amazonaws.com" } }
+                },
+                {
+                  "Sid": "MakeMachineRolesOnlyWithTheBoundary",
+                  "Effect": "Allow",
+                  "Action": [
+                    "iam:CreateRole", "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy"
+                  ],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/elrio-machine-*" },
+                  "Condition": { "StringEquals": { "iam:PermissionsBoundary": { "Ref": "Boundary" } } }
+                },
+                {
+                  "Sid": "LookAfterMachineRoles",
+                  "Effect": "Allow",
+                  "Action": [
+                    "iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
+                    "iam:TagRole", "iam:UntagRole", "iam:UpdateRoleDescription", "iam:DeleteRole", "iam:ListInstanceProfilesForRole"
+                  ],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/elrio-machine-*" }
+                },
+                {
+                  "Sid": "RemoveTheMachineRoleOfAnInstallFromBeforeElrioCloud",
+                  "Effect": "Allow",
+                  "Action": [
+                    "iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies",
+                    "iam:DeleteRolePolicy", "iam:DetachRolePolicy", "iam:DeleteRole", "iam:ListInstanceProfilesForRole"
+                  ],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/Elrio-MachineRole*" }
+                },
+                {
+                  "Sid": "MachinesInstanceProfiles",
+                  "Effect": "Allow",
+                  "Action": [
+                    "iam:CreateInstanceProfile", "iam:DeleteInstanceProfile", "iam:GetInstanceProfile",
+                    "iam:AddRoleToInstanceProfile", "iam:RemoveRoleFromInstanceProfile", "iam:TagInstanceProfile"
+                  ],
+                  "Resource": [
+                    { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/elrio*" },
+                    { "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/Elrio*" }
+                  ]
+                },
+                {
+                  "Sid": "ServicesOwnRolesOnFirstUse",
+                  "Effect": "Allow",
+                  "Action": ["iam:CreateServiceLinkedRole"],
+                  "Resource": "*",
+                  "Condition": {
+                    "StringEquals": {
+                      "iam:AWSServiceName": ["elasticloadbalancing.amazonaws.com", "rds.amazonaws.com", "spot.amazonaws.com"]
+                    }
+                  }
+                },
+                {
+                  "Sid": "NetworkAndMachines",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:Describe*", "ec2:CreateVpc", "ec2:ModifyVpcAttribute", "ec2:DeleteVpc", "ec2:CreateSubnet",
+                    "ec2:ModifySubnetAttribute", "ec2:DeleteSubnet", "ec2:CreateRouteTable", "ec2:DeleteRouteTable",
+                    "ec2:CreateRoute", "ec2:DeleteRoute", "ec2:AssociateRouteTable", "ec2:DisassociateRouteTable",
+                    "ec2:CreateInternetGateway", "ec2:AttachInternetGateway", "ec2:DetachInternetGateway",
+                    "ec2:DeleteInternetGateway", "ec2:CreateVpcEndpoint", "ec2:ModifyVpcEndpoint", "ec2:DeleteVpcEndpoints",
+                    "ec2:CreateSecurityGroup", "ec2:DeleteSecurityGroup", "ec2:AuthorizeSecurityGroupIngress",
+                    "ec2:AuthorizeSecurityGroupEgress", "ec2:RevokeSecurityGroupIngress", "ec2:RevokeSecurityGroupEgress",
+                    "ec2:UpdateSecurityGroupRuleDescriptionsIngress", "ec2:UpdateSecurityGroupRuleDescriptionsEgress",
+                    "ec2:CreateTags", "ec2:DeleteTags", "ec2:CreateLaunchTemplate", "ec2:CreateLaunchTemplateVersion",
+                    "ec2:ModifyLaunchTemplate", "ec2:DeleteLaunchTemplate", "ec2:DeleteLaunchTemplateVersions",
+                    "ec2:GetLaunchTemplateData", "ec2:RunInstances", "ec2:ModifyInstanceAttribute",
+                    "ec2:AssociateIamInstanceProfile", "ec2:DisassociateIamInstanceProfile",
+                    "ec2:ReplaceIamInstanceProfileAssociation"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "EndOnlyElrioMachines",
+                  "Effect": "Allow",
+                  "Action": ["ec2:TerminateInstances", "ec2:StopInstances", "ec2:StartInstances"],
+                  "Resource": "*",
+                  "Condition": { "StringEquals": { "ec2:ResourceTag/project": "elrio" } }
+                },
+                {
+                  "Sid": "TheDatabase",
+                  "Effect": "Allow",
+                  "Action": [
+                    "rds:CreateDBInstance", "rds:ModifyDBInstance", "rds:RebootDBInstance", "rds:CreateDBSubnetGroup",
+                    "rds:ModifyDBSubnetGroup", "rds:DeleteDBSubnetGroup", "rds:Describe*", "rds:AddTagsToResource",
+                    "rds:RemoveTagsFromResource", "rds:ListTagsForResource"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "TheDatabasePassword",
+                  "Effect": "Allow",
+                  "Action": [
+                    "secretsmanager:CreateSecret", "secretsmanager:DescribeSecret", "secretsmanager:GetSecretValue",
+                    "secretsmanager:PutSecretValue", "secretsmanager:UpdateSecret", "secretsmanager:TagResource",
+                    "secretsmanager:UntagResource"
+                  ],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:secretsmanager:*:${AWS::AccountId}:secret:ElrioDbSecret*" }
+                },
+                {
+                  "Sid": "MakePasswords",
+                  "Effect": "Allow",
+                  "Action": ["secretsmanager:GetRandomPassword"],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "TheBucketAndReleases",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:CreateBucket", "s3:GetBucket*", "s3:PutBucket*", "s3:GetEncryptionConfiguration",
+                    "s3:PutEncryptionConfiguration", "s3:GetLifecycleConfiguration", "s3:PutLifecycleConfiguration",
+                    "s3:ListBucket", "s3:GetObject", "s3:PutObject"
+                  ],
+                  "Resource": ["arn:aws:s3:::elrio*", "arn:aws:s3:::elrio*/*"]
+                },
+                {
+                  "Sid": "TheInstallsVersion",
+                  "Effect": "Allow",
+                  "Action": ["ssm:GetParameter", "ssm:GetParameters", "ssm:PutParameter"],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter/elrio/*" }
+                },
+                {
+                  "Sid": "TheMachineImage",
+                  "Effect": "Allow",
+                  "Action": ["ssm:GetParameters", "ssm:GetParameter"],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ssm:*::parameter/aws/service/*" }
+                },
+                {
+                  "Sid": "RestartElrioServeOnElrioMachines",
+                  "Effect": "Allow",
+                  "Action": ["ssm:SendCommand"],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*" },
+                  "Condition": { "StringEquals": { "ssm:resourceTag/project": "elrio" } }
+                },
+                {
+                  "Sid": "RestartWithAShellScript",
+                  "Effect": "Allow",
+                  "Action": ["ssm:SendCommand"],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:ssm:*::document/AWS-RunShellScript" }
+                },
+                {
+                  "Sid": "FollowTheRestart",
+                  "Effect": "Allow",
+                  "Action": ["ssm:GetCommandInvocation", "ssm:ListCommandInvocations"],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "TheLoadBalancer",
+                  "Effect": "Allow",
+                  "Action": ["elasticloadbalancing:*"],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "TheCertificate",
+                  "Effect": "Allow",
+                  "Action": [
+                    "acm:RequestCertificate", "acm:DescribeCertificate", "acm:DeleteCertificate",
+                    "acm:AddTagsToCertificate", "acm:ListTagsForCertificate", "acm:ListCertificates"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "TheAddressInDns",
+                  "Effect": "Allow",
+                  "Action": [
+                    "route53:ChangeResourceRecordSets", "route53:GetChange", "route53:GetHostedZone",
+                    "route53:ListResourceRecordSets", "route53:ListHostedZones", "route53:ListHostedZonesByName"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "SignIns",
+                  "Effect": "Allow",
+                  "Action": [
+                    "cognito-idp:CreateUserPool", "cognito-idp:UpdateUserPool", "cognito-idp:DescribeUserPool",
+                    "cognito-idp:CreateUserPoolDomain", "cognito-idp:UpdateUserPoolDomain", "cognito-idp:DescribeUserPoolDomain",
+                    "cognito-idp:CreateUserPoolClient", "cognito-idp:UpdateUserPoolClient", "cognito-idp:DescribeUserPoolClient",
+                    "cognito-idp:AdminCreateUser", "cognito-idp:AdminGetUser", "cognito-idp:TagResource",
+                    "cognito-idp:ListTagsForResource", "cognito-idp:SetUserPoolMfaConfig", "cognito-idp:GetUserPoolMfaConfig"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Sid": "TheBudget",
+                  "Effect": "Allow",
+                  "Action": ["budgets:ModifyBudget", "budgets:ViewBudget"],
+                  "Resource": { "Fn::Sub": "arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/elrio" }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "RoleArn": { "Value": { "Fn::GetAtt": ["InstallRole", "Arn"] } },
+    "BoundaryArn": { "Value": { "Ref": "Boundary" } }
+  }
+}

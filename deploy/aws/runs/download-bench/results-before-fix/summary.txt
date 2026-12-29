@@ -1,0 +1,7 @@
+date=2026-10-23T18:00:34Z
+instance=m5.2xlarge
+disk=nvme0n1 iface=ens5 cpus=8 elrio=elrio 0.1.0
+phase=disk exit=0 seconds=65
+phase=awscli exit=0 seconds=25
+phase=elrio-one exit=0 seconds=97
+phase=elrio-four exit=2 seconds=182
