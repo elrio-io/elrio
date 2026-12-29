@@ -341,10 +341,9 @@ fn a_store_that_belongs_to_another_install_is_refused() {
 
 #[test]
 fn a_store_in_s3_that_belongs_to_another_install_is_refused() {
-    if std::env::var_os("ELRIO_TEST_S3").is_none() {
+    let Some(base) = testkit::s3_base() else {
         return; // run by CI's proof job, which sets ELRIO_TEST_S3
-    }
-    let base = std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into());
+    };
     let cas = format!("{}/{}", base.trim_end_matches('/'), ulid::Ulid::generate());
     let bench = Bench::new();
     let owner = bench.install("unused");
@@ -377,10 +376,9 @@ fn a_store_in_s3_that_belongs_to_another_install_is_refused() {
 
 #[test]
 fn results_made_before_s3_was_turned_on_are_copied_before_it_is_used() {
-    if std::env::var_os("ELRIO_TEST_S3").is_none() {
+    let Some(base) = testkit::s3_base() else {
         return; // run by CI's proof job, which sets ELRIO_TEST_S3
-    }
-    let base = std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into());
+    };
     let cas = format!("{}/{}", base.trim_end_matches('/'), ulid::Ulid::generate());
     let bench = Bench::new();
     let laptop = bench.install("my store");
