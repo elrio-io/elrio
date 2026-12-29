@@ -23,6 +23,7 @@ import {
 import { useFetch, useInterval } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { NotUpdating } from "../components/NotUpdating";
+import { AskFirst, type Question } from "../components/ui/AskFirst";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
@@ -42,6 +43,7 @@ function Members({ projectKey, manage, accounts }: { projectKey: string; manage:
   const [chosen, setChosen] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
+  const [asking, setAsking] = useState<Question>();
   const act = async (what: () => Promise<unknown>) => {
     setBusy(true);
     setError(undefined);
@@ -70,7 +72,18 @@ function Members({ projectKey, manage, accounts }: { projectKey: string; manage:
                 <span className="font-semibold text-ink">{m.name}</span>
                 <Mono>{m.email}</Mono>
                 {manage && (
-                  <Button variant="quiet" disabled={busy} onClick={() => void act(() => removeMember(projectKey, m.number))}>
+                  <Button
+                    variant="quiet"
+                    disabled={busy}
+                    onClick={() =>
+                      setAsking({
+                        title: `Remove ${m.name} from this project?`,
+                        children: <p>{`${m.name} no longer sees this project's runs, unless they are an admin.`}</p>,
+                        yes: "Remove from the project",
+                        act: () => removeMember(projectKey, m.number).then(members.reload),
+                      })
+                    }
+                  >
                     Remove {m.name}
                   </Button>
                 )}
@@ -102,6 +115,7 @@ function Members({ projectKey, manage, accounts }: { projectKey: string; manage:
           </form>
         )}
         {error && <Problem error={error} />}
+        {asking && <AskFirst {...asking} onClose={() => setAsking(undefined)} />}
       </div>
     </Card>
   );
@@ -114,6 +128,7 @@ function Folders({ projectKey, manage }: { projectKey: string; manage: boolean }
   const [folder, setFolder] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
+  const [asking, setAsking] = useState<Question>();
   const act = async (what: () => Promise<unknown>) => {
     setBusy(true);
     setError(undefined);
@@ -143,7 +158,23 @@ function Folders({ projectKey, manage }: { projectKey: string; manage: boolean }
               <li key={f.folder} className="flex flex-wrap items-center gap-3">
                 <Mono>{f.folder}</Mono>
                 {manage && (
-                  <Button variant="quiet" disabled={busy} onClick={() => void act(() => removeProjectFolder(projectKey, f.folder))}>
+                  <Button
+                    variant="quiet"
+                    disabled={busy}
+                    onClick={() =>
+                      setAsking({
+                        title: `Remove ${f.folder}?`,
+                        children: (
+                          <p>
+                            The files stay where they are. Unless another project lists this folder, anyone who may start runs can then browse it and
+                            start runs on its files.
+                          </p>
+                        ),
+                        yes: "Remove the folder",
+                        act: () => removeProjectFolder(projectKey, f.folder).then(folders.reload),
+                      })
+                    }
+                  >
                     Remove {f.folder}
                   </Button>
                 )}
@@ -168,6 +199,7 @@ function Folders({ projectKey, manage }: { projectKey: string; manage: boolean }
           </form>
         )}
         {error && <Problem error={error} />}
+        {asking && <AskFirst {...asking} onClose={() => setAsking(undefined)} />}
       </div>
     </Card>
   );

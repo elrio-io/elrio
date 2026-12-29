@@ -5,6 +5,7 @@ import { useState, type FormEvent } from "react";
 import { cancelKey, getPermissions, listKeys, makeKey, type AgentKey, type MadeKey } from "../api/client";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
+import { AskFirst } from "../components/ui/AskFirst";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Field, inputClass } from "../components/ui/Field";
@@ -65,26 +66,24 @@ function MakeKey({ onMade }: { onMade: () => void }) {
 }
 
 function Cancel({ k, onCancelled }: { k: AgentKey; onCancelled: () => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<Error>();
-  const cancel = async () => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await cancelKey(k.id);
-      onCancelled();
-    } catch (err) {
-      setError(err instanceof Error ? err : new Error(String(err)));
-      setBusy(false);
-    }
-  };
+  const [asking, setAsking] = useState(false);
+  const what = k.as_person ? "Your command line" : `The agent ${k.agent}`;
   return (
-    <div className="grid gap-1">
-      <Button variant="quiet" disabled={busy} onClick={() => void cancel()}>
+    <>
+      <Button variant="quiet" onClick={() => setAsking(true)}>
         {k.as_person ? "Sign the command line out" : `Cancel ${k.agent}'s key`}
       </Button>
-      {error && <Problem error={error} />}
-    </div>
+      {asking && (
+        <AskFirst
+          title={k.as_person ? "Sign the command line out?" : `Cancel ${k.agent}'s key?`}
+          yes={k.as_person ? "Sign it out" : "Cancel the key"}
+          act={() => cancelKey(k.id).then(onCancelled)}
+          onClose={() => setAsking(false)}
+        >
+          <p>{`The key stops working at once. ${what} needs a new one to reach this server again.`}</p>
+        </AskFirst>
+      )}
+    </>
   );
 }
 

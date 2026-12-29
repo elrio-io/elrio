@@ -23,11 +23,24 @@ test("an_admin_adds_an_account_changes_its_role_and_removes_it", async ({ page }
   await expect(page.locator('[data-field="account-added"]')).toHaveText("Added Kim Lee. They can now log in with kim@example.com.");
   const kim = page.locator('[data-account="kim@example.com"]');
   await expect(kim.getByLabel("Role of Kim Lee")).toHaveValue("launch");
+  // Changing what someone may do asks first, and changing one's mind changes nothing.
+  await kim.getByLabel("Role of Kim Lee").selectOption("admin");
+  await expect(page.getByRole("dialog")).toContainText("Make Kim Lee an admin?");
+  await page.getByRole("dialog").getByRole("button", { name: "Keep it as it is" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(kim.getByLabel("Role of Kim Lee")).toHaveValue("launch");
   await kim.getByLabel("Role of Kim Lee").selectOption("member");
+  await page.getByRole("dialog").getByRole("button", { name: "Change the role" }).click();
   await expect(kim.getByLabel("Role of Kim Lee")).toHaveValue("member");
   await page.reload();
   await expect(kim.getByLabel("Role of Kim Lee")).toHaveValue("member");
   await kim.getByRole("button", { name: "Remove Kim Lee" }).click();
+  await expect(page.getByRole("dialog")).toContainText("can no longer log in");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(kim).not.toContainText("Removed");
+  await kim.getByRole("button", { name: "Remove Kim Lee" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove the account" }).click();
   await expect(kim).toContainText("Removed");
   expect(errors).toEqual([]);
 });

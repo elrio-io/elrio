@@ -72,6 +72,7 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 | `Badge` | A state in words with its dot, such as "Failed" |
 | `Card` | A titled box, with optional actions in its header |
 | `Banner` | A message across a page, by tone, such as failures |
+| `AskFirst` | A question over the page before something hard to undo: what will happen, a button that does it, and one that changes nothing |
 | `Chips` | Filters that choose one of a few, such as "All 96 / Failed 3" |
 | `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; a `wide` one scrolls sideways in its box on a phone |
 | `StepRows` | One row per step with its state, a progress bar, counts and time; a row opens to show what is inside it |
@@ -98,3 +99,6 @@ Tests enforce the first three.
 6. **Labels say plainly what a thing is:** "Log", "Runs", "Build". No
    asides such as "Its log, so far"; a state such as "still running" goes in
    its own badge or line.
+7. **Ask before what is hard to undo,** such as removing a person or
+   cancelling a key, with `AskFirst`. Say what will happen, and name the
+   button after it: "Remove the account" and not "OK".
