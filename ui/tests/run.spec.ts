@@ -29,6 +29,8 @@ test("a_run_is_stopped_from_its_page", async ({ page }) => {
   await page.goto(`/runs/${run}`);
   const state = page.locator('[data-field="run-state"]');
   await expect(state).toHaveText("Running");
+  // Nothing about the run's upkeep comes before its steps until it is asked for.
+  await expect(page.locator('[data-field="stop-run"], [data-field="edit-details"]')).toHaveCount(0);
   // It asks first, and changing one's mind stops nothing.
   await page.getByRole("button", { name: "Stop this run" }).click();
   await expect(page.locator('[data-field="stop-run"]')).toContainText("What it has finished is kept");
@@ -66,7 +68,7 @@ test("a_run_that_does_not_stop_says_so", async ({ page }) => {
 test("a_finished_run_and_a_server_that_only_reads_offer_no_stop", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto(`/runs/${runAt("ok")}`);
-  await expect(page.getByRole("button", { name: "Change the title" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit details" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   const { run, done, release } = await startRun("held");
   // Nothing on the page shows that it has heard what this server allows.
@@ -78,7 +80,7 @@ test("a_finished_run_and_a_server_that_only_reads_offer_no_stop", async ({ page 
   });
   await page.goto(`${fixture().url_no_launch}/runs/${run}`);
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Running");
-  await expect(page.getByRole("button", { name: "Change the title" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit details" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   release();
   await done;
@@ -180,7 +182,11 @@ test("fanned_out_steps_are_grouped", async ({ page }) => {
 
 test("a_failed_step_shows_why", async ({ page }) => {
   await page.goto(`/runs/${fixture().runs.failed}`);
-  await expect(page.locator('[data-field="run-reason"]')).toHaveText("a step failed: count");
+  // Once in the message, and not again below it.
+  const banner = page.locator('[data-field="failures"]');
+  await expect(banner).toContainText("count failed");
+  await expect(banner).toContainText("exited with code 3");
+  await expect(banner).not.toContainText("a step failed");
   // The failed step is open already, with its details.
   const count = page.locator(row("count"));
   await expect(count.locator('[data-field="state"]')).toHaveText("failed");
@@ -342,7 +348,8 @@ test("steps_that_have_not_started_are_listed_from_the_start", async ({ page }) =
   await page.goto(`/runs/${run}`);
   const names = () => page.locator("[data-step][data-tone]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-step")));
   await expect(page.locator(row("repeat"))).toHaveAttribute("data-tone", "run");
-  expect(await names()).toEqual(["repeat", "transform", "count"]);
+  // Polled: the page loads once more when it moves on to the run's number.
+  await expect.poll(names).toEqual(["repeat", "transform", "count"]);
   await expect(page.locator(row("count"))).toContainText("not started yet");
   await expect(page.locator(open("count"))).toBeDisabled();
   await expect(page.getByText("3 steps · 3 tasks")).toBeVisible();

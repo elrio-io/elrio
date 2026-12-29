@@ -2571,8 +2571,8 @@ changes what a run computes or reuses.
   /api/v1/runs/{run}/analysis` (`RunAnalysis`); `LaunchRequest` and
   `LaunchStart` take `analysis`. `RunView`, `RunSummary` and `RunChanged`
   carry `analysis`. Pages: `/analyses` (list, and a form to add one) and
-  `/analyses/{n}`; the run page offers "Change the analysis", and hides
-  "Change the project" while the run is in one. MCP adds
+  `/analyses/{n}`; the run page's "Edit details" sets the analysis, and hides
+  the project while the run is in one. MCP adds
   `list_analyses`, `get_analysis`, `add_analysis`, `rename_analysis`,
   `file_analysis` and `file_run_in_analysis`; `list_runs` and
   `preview_launch` take `analysis`.

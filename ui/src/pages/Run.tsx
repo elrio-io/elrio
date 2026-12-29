@@ -122,10 +122,13 @@ function Header({
   project,
   analysis,
   accounts,
+  actions,
 }: {
   v: RunView;
   now: number;
   shape: RunShape;
+  /** What the person may do with the run. */
+  actions: ReactNode;
   project?: string;
   analysis?: string;
   accounts: Account[];
@@ -136,7 +139,11 @@ function Header({
   // How many rows a step runs for is not always known before it starts.
   const more = [...shape.totals.values()].includes(undefined);
   const nameOf = (r: string) => runName({ run_id: r, number: v.numbers?.[r] });
+  const name = pv?.name ?? v.pipeline ?? undefined;
+  const what = pv?.name || v.pipeline ? pipelineName(pv, v.pipeline) : undefined;
   const facts: ReactNode[] = [];
+  // With a title of its own, which says more, the pipeline is a fact.
+  if (v.title && what) facts.push(<span data-field="run-pipeline">{what}</span>);
   // Where it is filed, and what it is for (ARCHITECTURE.md §18).
   if (v.analysis) {
     facts.push(
@@ -158,7 +165,6 @@ function Header({
       </span>,
     );
   }
-  if (v.title) facts.push(<span data-field="run-title" className="font-semibold text-ink">{v.title}</span>);
   // Its verdict within its analysis (ARCHITECTURE.md §18).
   if (v.verdict) {
     const [first, ...rest] = verdictWords(v.verdict.verdict, nameOf).split(": ");
@@ -213,10 +219,16 @@ function Header({
       </span>,
     );
   }
-  const name = pv?.name ?? v.pipeline ?? undefined;
-  const what = pv?.name || v.pipeline ? pipelineName(pv, v.pipeline) : undefined;
   const id = v.number ?? v.run_id;
-  const title = what ? `${id} · ${what}` : `Run ${id}`;
+  const title = v.title ? (
+    <>
+      {id} · <span data-field="run-title">{v.title}</span>
+    </>
+  ) : what ? (
+    `${id} · ${what}`
+  ) : (
+    `Run ${id}`
+  );
   const state = isStopping(v) ? "Stopping" : v.state.charAt(0).toUpperCase() + v.state.slice(1);
   return (
     <PageHeader
@@ -233,9 +245,12 @@ function Header({
         </span>
       }
       actions={
-        name && pv?.version ? (
-          <Button to={`/pipelines/${encodeURIComponent(name)}/${encodeURIComponent(pv.version)}`}>Graph of steps</Button>
-        ) : undefined
+        <>
+          {name && pv?.version && (
+            <Button to={`/pipelines/${encodeURIComponent(name)}/${encodeURIComponent(pv.version)}`}>Graph of steps</Button>
+          )}
+          {actions}
+        </>
       }
       facts={facts}
     />
@@ -327,50 +342,121 @@ function StepTasks({
   );
 }
 
-/** Changing a run's title, or the project it is filed in, with
- * `elrio serve --allow-launch` (ARCHITECTURE.md §18). The run keeps
- * its number. */
-function RunChanges({
+/** What a run is called and where it is filed, with
+ * `elrio serve --allow-launch` (ARCHITECTURE.md §18). The run keeps its
+ * number. */
+function EditDetails({
   v,
   projects,
   analyses,
   can,
   onChanged,
+  onClose,
 }: {
   v: RunView;
   projects: ProjectView[];
   analyses: AnalysisSummary[];
   can: (action: Action) => boolean;
   onChanged: () => void;
+  onClose: () => void;
 }) {
-  const [open, setOpen] = useState<"title" | "project" | "analysis" | "verdict">();
-  const [verdict, setVerdict] = useState<Verdict["type"]>("accepted");
-  const [reason, setReason] = useState("");
-  const [supersededBy, setSupersededBy] = useState("");
-  // The other runs of its analysis, which may supersede it.
-  const inAnalysis = useFetch(`analysis:${v.analysis ?? ""}`, (signal) =>
-    v.analysis ? getAnalysis(v.analysis, signal).then((a) => a.runs.filter((r) => r.run_id !== v.run_id)) : Promise.resolve([]),
-  );
-  const accepted = (inAnalysis.data ?? []).filter((r) => r.verdict?.verdict.type === "accepted");
   const [title, setTitle] = useState(v.title ?? "");
   const [project, setProject] = useState(v.project ?? "");
   const [analysis, setAnalysis] = useState(v.analysis ? String(v.analysis) : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
   const run = v.number ?? v.run_id;
-  const toggle = (which: "title" | "project" | "analysis" | "verdict") => {
-    setError(undefined);
-    if (which === "project") setProject(v.project ?? "");
-    if (which === "analysis") setAnalysis(v.analysis ? String(v.analysis) : "");
-    setOpen(open === which ? undefined : which);
-  };
-  const act = async (e: FormEvent, what: () => Promise<unknown>) => {
+  const mayFile = can("file-run-in-analysis");
+  const save = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(undefined);
     try {
-      await what();
-      setOpen(undefined);
+      if (title.trim() !== (v.title ?? "")) await setRunTitle(run, title);
+      if (analysis !== (v.analysis ? String(v.analysis) : "")) await setRunAnalysis(run, analysis);
+      // A run in an analysis is in the analysis's project.
+      if (analysis === "" && project !== (v.project ?? "")) await fileRun(run, project);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  };
+  return (
+    <Card title="Details">
+      <form onSubmit={(e) => void save(e)} data-field="edit-details" className="grid gap-3">
+        <div className="grid gap-3 sm:grid-cols-3">
+          {can("title-run") && (
+            <Field id="run-title-input" label="Title" hint="What the run is for. Leave empty to clear it.">
+              <input id="run-title-input" className={inputClass} value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} />
+            </Field>
+          )}
+          {mayFile && (
+            <Field id="run-analysis-input" label="Analysis" hint="The run is then in the analysis's project.">
+              <select id="run-analysis-input" className={inputClass} value={analysis} onChange={(e) => setAnalysis(e.target.value)}>
+                <option value="">No analysis</option>
+                {analyses.map((a) => (
+                  <option key={a.number} value={String(a.number)}>
+                    {a.number}: {a.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          {can("file-run") && analysis === "" && (
+            <Field id="run-project-input" label="Project" hint="The run keeps its number.">
+              <select id="run-project-input" className={inputClass} value={project} onChange={(e) => setProject(e.target.value)}>
+                <option value="">No project</option>
+                {projects.map((p) => (
+                  <option key={p.key} value={p.key}>
+                    {p.name} ({p.key})
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="primary" type="submit" disabled={busy}>
+            Save
+          </Button>
+          <Button variant="quiet" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+        </div>
+        {error && <Problem error={error} />}
+      </form>
+    </Card>
+  );
+}
+
+/** A person's verdict on a run, within its analysis (ARCHITECTURE.md §18). */
+function SignOff({ v, onChanged, onClose }: { v: RunView; onChanged: () => void; onClose: () => void }) {
+  const [verdict, setVerdict] = useState<Verdict["type"]>("accepted");
+  const [reason, setReason] = useState("");
+  const [supersededBy, setSupersededBy] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error>();
+  // The other runs of its analysis, which may supersede it.
+  const inAnalysis = useFetch(`analysis:${v.analysis ?? ""}`, (signal) =>
+    v.analysis ? getAnalysis(v.analysis, signal).then((a) => a.runs.filter((r) => r.run_id !== v.run_id)) : Promise.resolve([]),
+  );
+  const accepted = (inAnalysis.data ?? []).filter((r) => r.verdict?.verdict.type === "accepted");
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    try {
+      const chosen: Verdict =
+        verdict === "rejected"
+          ? { type: "rejected", reason }
+          : verdict === "superseded"
+            ? { type: "superseded", by_run: supersededBy }
+            : { type: verdict };
+      await signOff(v.number ?? v.run_id, chosen);
+      onClose();
       onChanged();
     } catch (err) {
       setError(err instanceof Error ? err : new Error(String(err)));
@@ -379,44 +465,9 @@ function RunChanges({
     }
   };
   return (
-    <div className="grid gap-3">
-      <div className="flex flex-wrap gap-2">
-        {can("title-run") && (
-          <Button variant="quiet" onClick={() => toggle("title")} aria-expanded={open === "title"}>
-            Change the title
-          </Button>
-        )}
-        {/* A run in an analysis is in the analysis's project. */}
-        {!v.analysis && can("file-run") && (
-          <Button variant="quiet" onClick={() => toggle("project")} aria-expanded={open === "project"}>
-            Change the project
-          </Button>
-        )}
-        {can("file-run-in-analysis") && (
-          <Button variant="quiet" onClick={() => toggle("analysis")} aria-expanded={open === "analysis"}>
-            Change the analysis
-          </Button>
-        )}
-        {/* A run is signed off only within its analysis. */}
-        {v.analysis && can("sign-off") && (
-          <Button variant="quiet" onClick={() => toggle("verdict")} aria-expanded={open === "verdict"}>
-            Sign off
-          </Button>
-        )}
-      </div>
-      {open === "verdict" && (
-        <form
-          onSubmit={(e) => {
-            const chosen: Verdict =
-              verdict === "rejected"
-                ? { type: "rejected", reason }
-                : verdict === "superseded"
-                  ? { type: "superseded", by_run: supersededBy }
-                  : { type: verdict };
-            void act(e, () => signOff(run, chosen));
-          }}
-          className="flex flex-wrap items-end gap-3"
-        >
+    <Card title="Sign off">
+      <form onSubmit={(e) => void save(e)} className="grid gap-3">
+        <div className="flex flex-wrap items-end gap-3">
           <Field id="run-verdict-input" label="Verdict" hint="Within its analysis. Only a run that succeeded can be accepted.">
             <select id="run-verdict-input" className={inputClass} value={verdict} onChange={(e) => setVerdict(e.target.value as Verdict["type"])}>
               <option value="accepted">Accepted: these are the results to use</option>
@@ -448,57 +499,18 @@ function RunChanges({
               for each batch. Otherwise mark the old one as superseded.
             </p>
           )}
+        </div>
+        <div className="flex flex-wrap gap-2">
           <Button variant="primary" type="submit" disabled={busy}>
             Save the verdict
           </Button>
-        </form>
-      )}
-      {open === "title" && (
-        <form onSubmit={(e) => void act(e, () => setRunTitle(run, title))} className="flex flex-wrap items-end gap-3">
-          <Field id="run-title-input" label="Title" hint="What the run is for. Leave empty to clear it.">
-            <input id="run-title-input" className={inputClass} value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} />
-          </Field>
-          <Button variant="primary" type="submit" disabled={busy}>
-            Save the title
+          <Button variant="quiet" disabled={busy} onClick={onClose}>
+            Cancel
           </Button>
-        </form>
-      )}
-      {open === "project" && (
-        <form onSubmit={(e) => void act(e, () => fileRun(run, project))} className="flex flex-wrap items-end gap-3">
-          <Field id="run-project-input" label="Project" hint="The run keeps its number.">
-            <select id="run-project-input" className={inputClass} value={project} onChange={(e) => setProject(e.target.value)}>
-              <option value="">No project</option>
-              {projects.map((p) => (
-                <option key={p.key} value={p.key}>
-                  {p.name} ({p.key})
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Button variant="primary" type="submit" disabled={busy}>
-            Save the project
-          </Button>
-        </form>
-      )}
-      {open === "analysis" && (
-        <form onSubmit={(e) => void act(e, () => setRunAnalysis(run, analysis))} className="flex flex-wrap items-end gap-3">
-          <Field id="run-analysis-input" label="Analysis" hint="The run takes the analysis's project, and keeps its number.">
-            <select id="run-analysis-input" className={inputClass} value={analysis} onChange={(e) => setAnalysis(e.target.value)}>
-              <option value="">No analysis</option>
-              {analyses.map((a) => (
-                <option key={a.number} value={String(a.number)}>
-                  {a.number}: {a.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Button variant="primary" type="submit" disabled={busy}>
-            Save the analysis
-          </Button>
-        </form>
-      )}
-      {error && <Problem error={error} />}
-    </div>
+        </div>
+        {error && <Problem error={error} />}
+      </form>
+    </Card>
   );
 }
 
@@ -523,6 +535,10 @@ export function Run() {
   const now = view.data?.state === "lost" ? (view.data.lost?.last_seen_ms ?? clock) : clock;
   // undefined: not chosen yet, so open the step that needs attention.
   const [opened, setOpened] = useState<string | null>();
+  const [panel, setPanel] = useState<"details" | "verdict" | "stop">();
+  const toggle = (which: typeof panel) => setPanel(panel === which ? undefined : which);
+  // What is open belongs to one run: a link leads from one to another.
+  useEffect(() => setPanel(undefined), [view.data?.run_id]);
   const reload = useRef(view.reload);
   reload.current = view.reload;
 
@@ -578,6 +594,17 @@ export function Run() {
   const { groups, order, totals, ordered, failed, skipped } = shape;
   const going = v.state === "running";
 
+  const canStop = going && !v.stop && can("stop-run");
+  // A run is signed off only within its analysis.
+  const canSignOff = v.analysis != null && can("sign-off");
+  const canEdit =
+    (can("title-run") || can("file-run-in-analysis") || (!v.analysis && can("file-run"))) && projects.data !== undefined && analyses.data !== undefined;
+  const changed = () => {
+    view.reload();
+    projects.reload();
+    analyses.reload();
+  };
+
   // Open to begin with: the first step that failed, else one that runs.
   const first = failed[0] ?? ordered.find((s) => s.state === "running");
   const open = opened === undefined ? first?.group : opened;
@@ -630,10 +657,40 @@ export function Run() {
         project={projects.data?.find((p) => p.key === v.project)?.name}
         analysis={analyses.data?.find((a) => a.number === v.analysis)?.name}
         accounts={accounts.data ?? []}
+        actions={
+          <>
+            {canEdit && (
+              <Button aria-expanded={panel === "details"} onClick={() => toggle("details")}>
+                Edit details
+              </Button>
+            )}
+            {canSignOff && (
+              <Button aria-expanded={panel === "verdict"} onClick={() => toggle("verdict")}>
+                Sign off
+              </Button>
+            )}
+            {canStop && (
+              <Button aria-expanded={panel === "stop"} onClick={() => toggle("stop")}>
+                Stop this run
+              </Button>
+            )}
+          </>
+        }
       />
       <NotUpdating late={view.late} />
-      {v.state === "running" && !v.stop && can("stop-run") && (
-        <StopRun run={run} name={v.number ?? "this run"} started onStopped={view.reload} />
+      {canStop && panel === "stop" && (
+        <StopRun run={run} name={v.number ?? "this run"} started onStopped={view.reload} onClose={() => setPanel(undefined)} />
+      )}
+      {canSignOff && panel === "verdict" && <SignOff v={v} onChanged={changed} onClose={() => setPanel(undefined)} />}
+      {canEdit && panel === "details" && (
+        <EditDetails
+          v={v}
+          projects={projects.data ?? []}
+          analyses={analyses.data ?? []}
+          can={can}
+          onChanged={changed}
+          onClose={() => setPanel(undefined)}
+        />
       )}
       {isStopping(v) && now - (v.stop?.ts_ms ?? now) > STOPS_WITHIN && (
         <Banner tone="warn" title="This run has not stopped yet">
@@ -642,21 +699,6 @@ export function Run() {
           </p>
         </Banner>
       )}
-      {(can("title-run") || can("file-run") || can("file-run-in-analysis")) && projects.data && analyses.data && (
-        <RunChanges
-          key={v.run_id}
-          v={v}
-          projects={projects.data}
-          analyses={analyses.data}
-          can={can}
-          onChanged={() => {
-            view.reload();
-            projects.reload();
-            analyses.reload();
-          }}
-        />
-      )}
-
       {failed.length > 0 && (
         <div data-field="failures">
           <Banner tone="bad" title={failureTitle(failed, skipped)}>
@@ -674,7 +716,8 @@ export function Run() {
                 </li>
               ))}
             </ul>
-            {v.reason && (
+            {/* That a step failed is what the list above says. */}
+            {v.reason && v.reason.type !== "steps" && (
               <p data-field="run-reason" className="border-t border-bad-line px-4 py-1.5 text-xs text-muted">
                 {runFailure(v.reason)}
               </p>

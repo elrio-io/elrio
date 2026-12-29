@@ -79,7 +79,7 @@ export function Step() {
       <NotUpdating late={view.late} />
       <Card title="What happened">
         <div data-field="task">
-          <StepDetail run={run} numbers={v.numbers} s={s} now={now} named={false} logLink={false} />
+          <StepDetail run={run} numbers={v.numbers} s={s} now={now} named={false} logLink={false} state={false} />
         </div>
       </Card>
       {s.state === "queued" ? (

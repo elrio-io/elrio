@@ -12,7 +12,8 @@ test("a_tasks_page_shows_what_happened_in_that_task", async ({ page }) => {
   await expect(page).toHaveURL(new RegExp(`/runs/${runAt("wide_failed")}/steps/quant/SRX1603441_heart_rep2$`));
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("quant[SRX1603441_heart_rep2]");
   const task = page.locator('[data-field="task"]');
-  await expect(task.locator('[data-field="state"]')).toHaveText("failed");
+  await expect(page.locator('[data-field="step-state"]')).toHaveText("failed");
+  await expect(task).not.toContainText("failed");
   // The tool's own last error line, without opening the log.
   await expect(task.locator('[data-field="reason"]')).toHaveText(
     "exited with code 3: ERROR: library type IU is not supported",
@@ -28,7 +29,7 @@ test("a_tasks_page_shows_what_happened_in_that_task", async ({ page }) => {
 test("a_tasks_results_are_listed", async ({ page }) => {
   await page.goto(`/runs/${fixture().runs.wide_ok}/steps/trim/SRX1603400_liver_rep1`);
   const task = page.locator('[data-field="task"]');
-  await expect(task.locator('[data-field="state"]')).toHaveText("succeeded");
+  await expect(page.locator('[data-field="step-state"]')).toHaveText("succeeded");
   await expect(task.getByRole("link", { name: "r1" })).toBeVisible();
   await expect(task.getByRole("link", { name: "r2" })).toBeVisible();
 });

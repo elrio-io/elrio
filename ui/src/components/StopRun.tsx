@@ -1,13 +1,25 @@
-// Stopping a run, on its page (ARCHITECTURE.md §15.2): a button, then a
-// question, because the work of the steps it is running is lost.
+// Stopping a run, on its page (ARCHITECTURE.md §15.2): a question first,
+// because the work of the steps it is running is lost.
 import { useState } from "react";
 import { stopRun } from "../api/client";
 import { Problem } from "./common";
 import { Banner } from "./ui/Banner";
 import { Button } from "./ui/Button";
 
-export function StopRun({ run, name, started, onStopped }: { run: string; name: string; started: boolean; onStopped: () => void }) {
-  const [asking, setAsking] = useState(false);
+export function StopRun({
+  run,
+  name,
+  started,
+  onStopped,
+  onClose,
+}: {
+  run: string;
+  name: string;
+  started: boolean;
+  onStopped: () => void;
+  /** The question is over, whatever the answer was. */
+  onClose: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
   const stop = async () => {
@@ -15,7 +27,7 @@ export function StopRun({ run, name, started, onStopped }: { run: string; name: 
     setError(undefined);
     try {
       await stopRun(run);
-      setAsking(false);
+      onClose();
       onStopped();
     } catch (err) {
       setError(err instanceof Error ? err : new Error(String(err)));
@@ -23,12 +35,6 @@ export function StopRun({ run, name, started, onStopped }: { run: string; name: 
       setBusy(false);
     }
   };
-  if (!asking)
-    return (
-      <div>
-        <Button onClick={() => setAsking(true)}>Stop this run</Button>
-      </div>
-    );
   return (
     <Banner tone="warn" title={`Stop ${name}?`}>
       <div data-field="stop-run" className="grid gap-3 border-t border-warn-line px-4 py-3">
@@ -41,7 +47,7 @@ export function StopRun({ run, name, started, onStopped }: { run: string; name: 
           <Button variant="primary" disabled={busy} onClick={() => void stop()}>
             Stop the run
           </Button>
-          <Button variant="quiet" disabled={busy} onClick={() => setAsking(false)}>
+          <Button variant="quiet" disabled={busy} onClick={onClose}>
             Let it go on
           </Button>
         </div>

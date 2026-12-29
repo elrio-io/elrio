@@ -88,10 +88,13 @@ test("a_runs_title_is_changed_from_its_page", async ({ page }) => {
   await done;
   await page.goto(`/runs/${run}`);
   await expect(page).toHaveURL(/\/runs\/[a-z][a-z0-9]*-(draft-)?\d+$/);
-  await page.getByRole("button", { name: "Change the title" }).click();
+  await page.getByRole("button", { name: "Edit details" }).click();
   await page.getByLabel("Title").fill("Checked by hand");
-  await page.getByRole("button", { name: "Save the title" }).click();
-  await expect(page.locator('[data-field="run-title"]')).toHaveText("Checked by hand");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  // It is the heading, with the pipeline's name below it.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(/^TOY-DRAFT-\d+ · Checked by hand$/);
+  await expect(page.locator('[data-field="run-pipeline"]')).toHaveText("toy draft");
+  await expect(page.locator('[data-field="edit-details"]')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -104,16 +107,16 @@ test("a_run_is_filed_in_a_project_from_its_page", async ({ page }) => {
   await expect(page).toHaveURL(/\/runs\/[a-z][a-z0-9]*-(draft-)?\d+$/);
   const address = page.url();
   await expect(page.locator('[data-field="run-project"]')).toHaveCount(0);
-  await page.getByRole("button", { name: "Change the project" }).click();
+  await page.getByRole("button", { name: "Edit details" }).click();
   await page.getByLabel("Project").selectOption("ATLAS");
-  await page.getByRole("button", { name: "Save the project" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator('[data-field="run-project"]')).toHaveText("Tumour atlas");
   // Its number, and so its address, stay the same.
   expect(page.url()).toBe(address);
   // Taken out again, so the other tests see ATLAS as the fixture left it.
-  await page.getByRole("button", { name: "Change the project" }).click();
+  await page.getByRole("button", { name: "Edit details" }).click();
   await page.getByLabel("Project").selectOption("");
-  await page.getByRole("button", { name: "Save the project" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator('[data-field="run-project"]')).toHaveCount(0);
   expect(page.url()).toBe(address);
   expect(errors).toEqual([]);
@@ -125,8 +128,7 @@ test("nothing_can_be_added_or_changed_without_allow_launch", async ({ page }) =>
   await expect(page.getByRole("button", { name: "Add the project" })).toHaveCount(0);
   await page.goto(`${f.url_no_launch}/runs/fanout-draft-1`);
   await expect(page.locator('[data-field="run-title"]')).toHaveText("Batch 3");
-  await expect(page.getByRole("button", { name: "Change the title" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Change the project" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Edit details" })).toHaveCount(0);
 });
 
 test("an_admin_adds_members_on_a_projects_page_and_only_members_see_it", async ({ page, browser }) => {
