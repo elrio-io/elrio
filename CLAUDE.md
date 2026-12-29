@@ -94,7 +94,8 @@ newest commit. To run everything on a branch, start CI by hand there.
    requests wait for machines.
 2. Someone, or a thread, that did not write the pull request reviews it while CI
    runs. A pull request that changes only docs needs no such review.
-3. A test that fails now and then is a fault to find. The one bug in elrio that
+3. A test that fails now and then is a fault to find, so CI does not retry the
+   Rust tests, and it retries a browser test once. The one bug in elrio that
    CI found in December 2026 showed up that way.
 
 **Releases are made by hand.** Merging to `main` releases nothing, so that work

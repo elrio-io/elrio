@@ -34,8 +34,8 @@ env:
   # for packages (CLAUDE.md).
   NEXTEST_VERSION: 0.9.152
   # Most tests wait (for a step, a log line, a timer) rather than compute,
-  # so nextest runs more of them at once than the runner's 2 cores.
-  NEXTEST_TEST_THREADS: 8
+  # so nextest runs more of them at once than the runner's 4 cores.
+  NEXTEST_TEST_THREADS: 12
   # No debug information: the tests build and link much faster and take a
   # third of the disk. A failed test still says its file and line.
   CARGO_PROFILE_DEV_DEBUG: 0
@@ -178,14 +178,14 @@ jobs:
     # fresh, it builds, and its browser tests pass against a real
     # `elrio serve` over toy runs (crates/cli/tests/ui_fixture.rs). The
     # launch form takes S3 locations only, so LocalStack serves its files.
-    # Split over two machines, by test file, each with its own server.
-    name: ui (${{ matrix.part }}/2)
+    # Split over three machines, by test file, each with its own server.
+    name: ui (${{ matrix.part }}/3)
     needs: [changes, build]
     if: needs.changes.outputs.ui == 'true'
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -242,7 +242,7 @@ jobs:
       - name: Wait for LocalStack
         run: |
           for i in $(seq 1 60); do curl -sf localhost:4566/_localstack/health | grep -q '"s3": "\(available\|running\)"' && break; sleep 1; done
-      - run: pnpm --filter ui test --shard=${{ matrix.part }}/2
+      - run: pnpm --filter ui test --shard=${{ matrix.part }}/3
         env:
           UI_TEST_PREBUILT: 1
       # The style guide's screenshots, compared on Linux only
