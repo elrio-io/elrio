@@ -1815,6 +1815,36 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
 }
 
 #[tokio::test]
+async fn a_run_does_not_say_the_number_of_a_run_its_reader_does_not_see() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    run_in(&sb, Some("ATLAS"));
+    sb.ok(&[
+        "run",
+        "count",
+        "--samplesheet",
+        "data/samples.csv",
+        "--header",
+        "data/words.txt",
+        "--reuse-from",
+        "COUNT-1",
+    ]);
+    let server = sb.serve_with_logins(&sign_in);
+    let numbers = async |email: &str| {
+        let login = log_in(&server, email).await;
+        let (status, run) = get(&server, Some(&login), "/api/v1/runs/COUNT-2").await;
+        assert_eq!(status, StatusCode::OK, "{run}");
+        assert!(run["reuse_from"].is_string(), "{run}");
+        run["numbers"].clone()
+    };
+    // Priya, an admin, sees ATLAS. Lee is no member of it.
+    let shown = numbers("priya@example.com").await;
+    assert!(shown.to_string().contains("COUNT-1"), "{shown}");
+    let hidden = numbers("lee@example.com").await;
+    assert!(!hidden.to_string().contains("COUNT-1"), "{hidden}");
+}
+
+#[tokio::test]
 async fn runs_in_no_project_are_seen_by_everyone() {
     let sign_in = testkit::sign_in::start_on_thread(0);
     let sb = Sandbox::with_accounts();
