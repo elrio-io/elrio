@@ -688,6 +688,26 @@ export type RequestState = ("approved" | "declined") | "waiting" | "refused" | "
  */
 export type AttemptOutcome = "succeeded" | "failed" | "cancelled";
 /**
+ * The software that a task ran.
+ */
+export type Program =
+  | {
+      /**
+       * A name for it, such as `salmon:1.10`, where a version in the
+       * catalogue names this exact image.
+       */
+      image?: string | null;
+      /**
+       * The image's ID, which names exactly this software.
+       */
+      image_digest: string;
+      platform: string;
+      type: "container";
+    }
+  | {
+      type: "process";
+    };
+/**
  * A step's state, as its label.
  */
 export type StepState =
@@ -1916,7 +1936,17 @@ export interface Producer {
   command: CommandTemplate;
   committed_at_ms: number;
   executor: ExecutorLock;
+  /**
+   * What the step called the file, such as `volcano.png`; absent for one
+   * inside a folder output, or for a manifest.
+   */
+  file_name?: string | null;
   hermetic: boolean;
+  /**
+   * A name for the container image, such as `salmon:1.10`, where a
+   * version in the catalogue names this exact image.
+   */
+  image?: string | null;
   inputs: {
     [k: string]: ProvenanceInput;
   };
@@ -2223,6 +2253,20 @@ export interface RunView {
     [k: string]: string;
   };
   /**
+   * Each step's settings, read from the manifests by [`load_outputs`]; a
+   * step with no result yet is not here. One that is not the same in
+   * every task of the step is null.
+   */
+  settings?: {
+    [k: string]: {
+      [k: string]: ParamValue | null;
+    };
+  };
+  /**
+   * Every file it read from outside, by name.
+   */
+  sources?: SourceView[];
+  /**
    * Who started it, where the history says.
    */
   started_by?: Actor | null;
@@ -2294,6 +2338,25 @@ export interface LostRecord {
   last_seen_ms: number;
 }
 /**
+ * A file or folder that went into a run from outside it.
+ */
+export interface SourceView {
+  /**
+   * The run's own copy of it, once it has one.
+   */
+  digest?: Digest | null;
+  /**
+   * Where it was read from: a path or an `s3://` address.
+   */
+  location: string;
+  /**
+   * The name the pipeline gives it, such as `genome`; for a file that a
+   * samplesheet names, `<samplesheet>/<row>/<column>/<number>`.
+   */
+  name: string;
+  size?: number | null;
+}
+/**
  * One step of a run.
  */
 export interface StepView {
@@ -2328,6 +2391,10 @@ export interface StepView {
    * then.
    */
   outputs: OutputView[];
+  /**
+   * The software that made them, read with them.
+   */
+  program?: Program | null;
   /**
    * The latest reading of its current attempt.
    */
@@ -2402,8 +2469,17 @@ export interface HandBackView {
  */
 export interface OutputView {
   digest: Digest;
+  /**
+   * What the step called the file or folder, such as `volcano.png`.
+   */
+  file_name?: string;
   kind: OutputKind;
   name: string;
+  /**
+   * Whether another step of the run read it, or a file in it. What no
+   * step read is an end result of the run, once the run has succeeded.
+   */
+  read_by_a_step?: boolean;
   size: number;
 }
 /**

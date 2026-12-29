@@ -433,6 +433,20 @@ impl Catalogue {
             .collect())
     }
 
+    /// A name for each of these exact images that some version names, by the
+    /// image's ID. An ID never changes what it means, so any version's name
+    /// for it will do; the first in the alphabet is taken.
+    pub async fn image_names(&self, ids: &[String]) -> Result<BTreeMap<String, String>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT id, min(image) FROM elrio_version_images WHERE id = ANY($1) GROUP BY id",
+                &[&ids],
+            )
+            .await?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
     /// Records the exact image for each name the version has no record of,
     /// and returns every record. The first record of a name stays.
     pub async fn pin_images(

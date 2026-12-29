@@ -3802,11 +3802,21 @@
         "digest": {
           "$ref": "#/$defs/Digest"
         },
+        "file_name": {
+          "description": "What the step called the file or folder, such as `volcano.png`.",
+          "type": "string",
+          "default": ""
+        },
         "kind": {
           "$ref": "#/$defs/OutputKind"
         },
         "name": {
           "type": "string"
+        },
+        "read_by_a_step": {
+          "description": "Whether another step of the run read it, or a file in it. What no\nstep read is an end result of the run, once the run has succeeded.",
+          "type": "boolean",
+          "default": false
         },
         "size": {
           "type": "integer",
@@ -4261,8 +4271,22 @@
         "executor": {
           "$ref": "#/$defs/ExecutorLock"
         },
+        "file_name": {
+          "description": "What the step called the file, such as `volcano.png`; absent for one\ninside a folder output, or for a manifest.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "hermetic": {
           "type": "boolean"
+        },
+        "image": {
+          "description": "A name for the container image, such as `salmon:1.10`, where a\nversion in the catalogue names this exact image.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "inputs": {
           "type": "object",
@@ -4337,6 +4361,52 @@
         "params",
         "inputs",
         "reused_by"
+      ]
+    },
+    "Program": {
+      "description": "The software that a task ran.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "image": {
+              "description": "A name for it, such as `salmon:1.10`, where a version in the\ncatalogue names this exact image.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "image_digest": {
+              "description": "The image's ID, which names exactly this software.",
+              "type": "string"
+            },
+            "platform": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "container"
+            }
+          },
+          "required": [
+            "type",
+            "image_digest",
+            "platform"
+          ]
+        },
+        {
+          "description": "Whatever was installed on the machine.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "process"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
       ]
     },
     "ProjectFolder": {
@@ -5603,6 +5673,32 @@
             "type": "string"
           }
         },
+        "settings": {
+          "description": "Each step's settings, read from the manifests by [`load_outputs`]; a\nstep with no result yet is not here. One that is not the same in\nevery task of the step is null.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ParamValue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "default": {}
+        },
+        "sources": {
+          "description": "Every file it read from outside, by name.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SourceView"
+          }
+        },
         "started_by": {
           "description": "Who started it, where the history says.",
           "anyOf": [
@@ -6084,6 +6180,43 @@
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$"
     },
+    "SourceView": {
+      "description": "A file or folder that went into a run from outside it.",
+      "type": "object",
+      "properties": {
+        "digest": {
+          "description": "The run's own copy of it, once it has one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "location": {
+          "description": "Where it was read from: a path or an `s3://` address.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name the pipeline gives it, such as `genome`; for a file that a\nsamplesheet names, `<samplesheet>/<row>/<column>/<number>`.",
+          "type": "string"
+        },
+        "size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "location"
+      ]
+    },
     "StepCount": {
       "description": "A step and how many times it would run.",
       "type": "object",
@@ -6270,6 +6403,17 @@
           "items": {
             "$ref": "#/$defs/OutputView"
           }
+        },
+        "program": {
+          "description": "The software that made them, read with them.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Program"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "reading": {
           "description": "The latest reading of its current attempt.",

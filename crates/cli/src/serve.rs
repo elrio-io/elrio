@@ -489,6 +489,7 @@ fn handler(id: &str) -> Option<MethodRouter<Shared>> {
         "readings" => get(readings_once),
         "sample_readings" => get(readings_sample),
         "file" => get(file),
+        "view_file" => get(view_file),
         "download" => get(download),
         "provenance" => get(provenance),
         "openapi" => get(openapi),
@@ -1162,11 +1163,10 @@ async fn file(
     let mut pieces = ReaderStream::new(store.stream(&d).await.map_err(EngineError::from)?);
     // A small file that does not match its fingerprint fails here. A larger
     // one breaks off before its end, short of the size it is sent with.
-    let first = pieces.next().await.transpose().map_err(|e| {
-        tracing::error!(error = %e, file = %d, "a stored file could not be read");
-        Fail::Internal(format!("could not read the file: {e}"))
-    })?;
-    let body = Body::from_stream(futures::stream::iter(first.map(Ok)).chain(pieces));
+    let start = start_of(&mut pieces, d).await?;
+    let kind_shown = shown_as(&start);
+    let first = futures::stream::iter([Ok(axum::body::Bytes::from(start))]);
+    let body = Body::from_stream(first.chain(pieces));
     let mut res = (
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
@@ -1182,7 +1182,140 @@ async fn file(
         res.headers_mut()
             .insert(header::CONTENT_LENGTH, size.into());
     }
+    if let Some(shown) = kind_shown {
+        res.headers_mut()
+            .insert(SHOWN_AS, HeaderValue::from_static(shown));
+    }
     Ok(res)
+}
+
+/// What a browser may do with a file that a pipeline made (ARCHITECTURE.md
+/// §15.3). A report's own code runs, and draws its charts, in a page of no
+/// site: it has no login, can read nothing of elrio, and loads and sends
+/// nothing, so only what is inside the file shows.
+const SEALED: &str = "sandbox allow-scripts; default-src 'none'; \
+    script-src 'unsafe-inline' 'unsafe-eval' data: blob:; \
+    style-src 'unsafe-inline' data: blob:; img-src data: blob:; \
+    font-src data: blob:; media-src data: blob:; worker-src blob:; \
+    connect-src data: blob:; form-action 'none'; base-uri 'none'; \
+    frame-ancestors 'self'";
+
+/// On a file's bytes: what `view_file` would send it as, if it would.
+const SHOWN_AS: &str = "elrio-shown-as";
+
+/// The type of a file that a page may show, from how it starts. Its name
+/// says nothing here: it could be wrong, and a link could give any.
+fn shown_as(start: &[u8]) -> Option<&'static str> {
+    if start.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if start.starts_with(b"\xff\xd8\xff") {
+        return Some("image/jpeg");
+    }
+    if start.starts_with(b"GIF87a") || start.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if start.starts_with(b"RIFF") && start.get(8..12) == Some(b"WEBP") {
+        return Some("image/webp");
+    }
+    let text = String::from_utf8_lossy(&start[..start.len().min(4096)]).to_ascii_lowercase();
+    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
+    // Comments and an XML declaration may come first.
+    loop {
+        let after = if rest.starts_with("<!--") {
+            rest.split_once("-->")
+        } else if rest.starts_with("<?xml") {
+            rest.split_once("?>")
+        } else if rest.starts_with("<!doctype svg") {
+            rest.split_once('>')
+        } else {
+            break;
+        };
+        rest = after?.1.trim_start();
+    }
+    if rest.starts_with("<svg") {
+        Some("image/svg+xml")
+    } else if rest.starts_with("<!doctype html") || rest.starts_with("<html") {
+        Some("text/html; charset=utf-8")
+    } else {
+        None
+    }
+}
+
+/// The start of a file, enough to tell what it is: a piece of a stream can
+/// be of any size. The rest stays in `pieces`.
+async fn start_of(
+    pieces: &mut (impl futures::Stream<Item = std::io::Result<axum::body::Bytes>> + Unpin),
+    file: Digest,
+) -> Result<Vec<u8>, Fail> {
+    let mut start = Vec::new();
+    while start.len() < 4096 {
+        let piece = pieces.next().await.transpose().map_err(|e| {
+            tracing::error!(error = %e, %file, "a stored file could not be read");
+            Fail::Internal(format!("could not read the file: {e}"))
+        })?;
+        match piece {
+            Some(piece) => start.extend_from_slice(&piece),
+            None => break,
+        }
+    }
+    Ok(start)
+}
+
+/// A picture or a report, for a page to show.
+async fn view_file(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Path(digest): Path<String>,
+) -> Result<Response, Fail> {
+    let (d, store) = visible_file(&app, &caller, &digest).await?;
+    let mut pieces = ReaderStream::new(store.stream(&d).await.map_err(EngineError::from)?);
+    let start = start_of(&mut pieces, d).await?;
+    let Some(kind) = shown_as(&start) else {
+        return Err(Fail::Unsupported(format!(
+            "{d} is neither a picture nor an HTML report"
+        )));
+    };
+    let first = futures::stream::iter([Ok(axum::body::Bytes::from(start))]);
+    Ok((
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CONTENT_SECURITY_POLICY, SEALED),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (
+                header::CACHE_CONTROL,
+                "private, max-age=31536000, immutable",
+            ),
+        ],
+        Body::from_stream(first.chain(pieces)),
+    )
+        .into_response())
+}
+
+#[derive(Debug, Deserialize)]
+struct DownloadQuery {
+    name: Option<String>,
+}
+
+/// A name to save a file under: anyone can write a link with any name, so
+/// only what is plain in every file system and in a header stays.
+fn safe_name(name: &str) -> String {
+    let plain: String = name
+        .chars()
+        .take(200)
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' | '_' | '+' | ' ' => c,
+            _ => '_',
+        })
+        .collect();
+    // No hidden file, and no way up a folder.
+    let plain = plain.trim_start_matches('.').trim();
+    if plain.is_empty() {
+        "file".into()
+    } else {
+        plain.into()
+    }
 }
 
 /// How long a signed download link works.
@@ -1190,16 +1323,20 @@ const LINK_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
 /// A stored file to save: from S3, a redirect to a link signed for that one
 /// file, made now and valid for 15 minutes; from a local store, the file.
-/// It is saved under its fingerprint until results can be exported as a
-/// folder with readable names.
+/// It is saved under `name`, or else under its fingerprint.
 async fn download(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
     Path(digest): Path<String>,
+    Query(q): Query<DownloadQuery>,
 ) -> Result<Response, Fail> {
     let (d, blobs) = visible_file(&app, &caller, &digest).await?;
+    let save_as = format!(
+        "attachment; filename=\"{}\"",
+        q.name.map_or_else(|| d.to_hex(), |n| safe_name(&n))
+    );
     if let Some(url) = blobs
-        .signed_url(&d, LINK_LIFETIME)
+        .signed_url(&d, LINK_LIFETIME, Some(&save_as))
         .await
         .map_err(EngineError::from)?
     {
@@ -1216,10 +1353,7 @@ async fn download(
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
-            (
-                header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{}\"", d.to_hex()),
-            ),
+            (header::CONTENT_DISPOSITION, save_as),
         ],
         Body::from_stream(ReaderStream::new(reader)),
     )

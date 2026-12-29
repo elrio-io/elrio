@@ -10,7 +10,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 struct Sandbox {
     dir: tempfile::TempDir,
@@ -113,6 +113,16 @@ impl Sandbox {
         let report: Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
         report["run_id"].as_str().unwrap().to_owned()
+    }
+
+    /// Like [`Self::new`], with `edit` applied to the spec.
+    fn with(fixture: &str, edit: impl FnOnce(&mut Value)) -> Self {
+        let sb = Self::new(fixture);
+        let mut spec: Value =
+            serde_json::from_slice(&std::fs::read(sb.path("spec.json")).unwrap()).unwrap();
+        edit(&mut spec);
+        std::fs::write(sb.path("spec.json"), spec.to_string()).unwrap();
+        sb
     }
 
     /// The toy pipeline with `repeat` running `script`, which must write
@@ -1163,6 +1173,14 @@ fn a_download_from_an_s3_store() {
         sb.elrio(&["cat", &d]).stdout,
         "exactly the stored bytes"
     );
+    // S3 is told the name to save it under, within what the link signs.
+    let named = server.get(&format!("/api/v1/files/{d}/download?name=my%20counts.txt"));
+    let file = fetch(named.header("location").unwrap());
+    assert_eq!(file.status, 200, "{}", String::from_utf8_lossy(&file.body));
+    assert_eq!(
+        file.header("content-disposition"),
+        Some("attachment; filename=\"my counts.txt\"")
+    );
 }
 
 #[test]
@@ -1308,6 +1326,13 @@ fn every_endpoint_is_in_the_openapi_document() {
             assert_eq!(a.status, 400, "{path}");
             continue;
         }
+        if path.ends_with("/view") {
+            // This result is a table: neither a picture nor a report.
+            let a = server.get(&path.replace("{digest}", &digest));
+            assert_eq!(a.status, 415, "{path}");
+            assert!(item["get"]["responses"]["415"].is_object(), "{path}");
+            continue;
+        }
         if path.contains("{build}") || path.contains("{run_id}") {
             // A build, and a launch that waited for its images, have their
             // own tests (pixi.rs, agent.rs); here there is none, and the
@@ -1351,6 +1376,230 @@ fn every_endpoint_is_in_the_openapi_document() {
             .unwrap()
             .contains("no API address")
     );
+}
+
+/// The toy pipeline with a last step that keeps its input as it is, a side
+/// file that no step reads, and a folder of which one file is read.
+fn toy_with_side_results() -> Sandbox {
+    Sandbox::with("toy", |spec| {
+        spec["steps"]["repeat"]["outputs"]["notes"] = json!({ "path": "logs/notes.html" });
+        spec["steps"]["repeat"]["outputs"]["parts"] = json!({ "path": "parts", "kind": "dir" });
+        spec["steps"]["repeat"]["command"] = json!({ "script":
+            "toytool repeat {inputs.src} {params.times} {outputs.out} && \
+             mkdir -p {outputs.parts}/deep out/logs && \
+             echo notes > {outputs.notes} && \
+             echo one > {outputs.parts}/deep/one.txt" });
+        spec["steps"]["same"] = json!({
+            "env": { "process": {} },
+            "command": { "script": "toytool concat {outputs.kept} {inputs.src} && toytool concat {outputs.one} {inputs.one}" },
+            "inputs": {
+                "src": { "from": "steps.count.outputs.out" },
+                "one": { "from": "steps.repeat.outputs.parts/deep/one.txt" }
+            },
+            "outputs": { "kept": { "path": "kept.csv" }, "one": { "path": "one.txt" } }
+        });
+    })
+}
+
+#[test]
+fn a_runs_outputs_have_their_file_names_and_say_which_no_other_step_read() {
+    let sb = toy_with_side_results();
+    let run = sb.run();
+    let view = sb.serve().get(&format!("/api/v1/runs/{run}")).json();
+    let outputs = |step: &str| -> Vec<(String, String, bool)> {
+        view["steps"][step]["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| {
+                (
+                    o["name"].as_str().unwrap().to_owned(),
+                    o["file_name"].as_str().unwrap().to_owned(),
+                    o["read_by_a_step"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let o = |name: &str, file: &str, read| (name.to_owned(), file.to_owned(), read);
+    assert_eq!(
+        outputs("repeat"),
+        [
+            o("notes", "notes.html", false),
+            o("out", "repeated.txt", true),
+            // A step read one file inside it, two folders down.
+            o("parts", "parts", true),
+        ]
+    );
+    // `same` gives back the very bytes it read, and is still an end result.
+    assert_eq!(outputs("count"), [o("out", "counts.txt", true)]);
+    assert_eq!(
+        outputs("same"),
+        [o("kept", "kept.csv", false), o("one", "one.txt", false)]
+    );
+}
+
+#[test]
+fn a_folder_inside_a_folder_output_is_listed_too() {
+    let sb = toy_with_side_results();
+    let run = sb.run();
+    let server = sb.serve();
+    let view = server.get(&format!("/api/v1/runs/{run}")).json();
+    let parts = view["steps"]["repeat"]["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == "parts")
+        .unwrap();
+    // Down to the file, whose own size is known at any depth.
+    let mut entry = parts.clone();
+    let mut depth = 0;
+    while entry["kind"] == "dir" {
+        let listing = server
+            .get(&format!(
+                "/api/v1/files/{}",
+                entry["digest"].as_str().unwrap()
+            ))
+            .json();
+        entry = listing["entries"][0].clone();
+        depth += 1;
+    }
+    assert!(depth > 1, "the fixture has a folder in its folder");
+    let file = server.get(&format!(
+        "/api/v1/files/{}",
+        entry["digest"].as_str().unwrap()
+    ));
+    assert_eq!(
+        file.header("content-length"),
+        Some(entry["size"].to_string().as_str())
+    );
+}
+
+#[test]
+fn a_run_says_what_went_into_it() {
+    let sb = Sandbox::new("toy");
+    let run = sb.run();
+    let view = sb.serve().get(&format!("/api/v1/runs/{run}")).json();
+    let inputs = view["sources"].as_array().unwrap();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert_eq!(inputs[0]["name"], "words");
+    assert!(
+        inputs[0]["location"]
+            .as_str()
+            .unwrap()
+            .ends_with("data/words.txt"),
+        "{inputs:?}"
+    );
+    assert_eq!(inputs[0]["digest"].as_str().unwrap().len(), 64);
+    assert!(inputs[0]["size"].as_u64().unwrap() > 0);
+    // The settings its steps ran with, and the software: none here, as the
+    // toy runs programs of this machine.
+    assert_eq!(
+        view["settings"]["repeat"],
+        json!({ "times": 3 }),
+        "{view:#}"
+    );
+    assert_eq!(view["settings"]["count"], json!({}));
+    assert_eq!(
+        view["steps"]["repeat"]["program"],
+        json!({ "type": "process" })
+    );
+    // One that differs from row to row has no one value.
+    let sb = Sandbox::new("fanout");
+    let run = sb.run();
+    let view = sb.serve().get(&format!("/api/v1/runs/{run}")).json();
+    assert_eq!(view["settings"]["transform"], json!({ "runs": null }));
+}
+
+#[test]
+fn a_files_history_says_what_the_file_was_called() {
+    let sb = Sandbox::new("toy");
+    let run = sb.run();
+    let server = sb.serve();
+    let d = count_output(&server.get(&format!("/api/v1/runs/{run}")).json());
+    let p = server.get(&format!("/api/v1/files/{d}/provenance")).json();
+    assert_eq!(p["producers"][0]["file_name"], "counts.txt", "{p:#}");
+}
+
+/// A picture and a report are sent as what they are, and sealed off from
+/// elrio; anything else is not sent this way at all.
+#[test]
+fn a_report_is_sent_as_a_page_that_has_no_login_and_no_way_out() {
+    let sb = Sandbox::with("toy", |spec| {
+        spec["steps"]["count"]["command"] = json!({ "script":
+            "toytool count {inputs.src} {outputs.out} && \
+             echo '<!-- made by toy --> <!DOCTYPE html><script>1</script>' > {outputs.report} && \
+             echo '<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>' > {outputs.plot} && \
+             echo 'a table, <html> and all' > {outputs.words}" });
+        for (name, path) in [
+            ("report", "report.txt"),
+            ("plot", "plot.svg"),
+            ("words", "words.html"),
+        ] {
+            spec["steps"]["count"]["outputs"][name] = json!({ "path": path });
+        }
+    });
+    let run = sb.run();
+    let server = sb.serve();
+    let view = server.get(&format!("/api/v1/runs/{run}")).json();
+    let file = |name: &str| {
+        let outputs = view["steps"]["count"]["outputs"].as_array().unwrap();
+        let o = outputs.iter().find(|o| o["name"] == name).unwrap();
+        o["digest"].as_str().unwrap().to_owned()
+    };
+    for (name, kind) in [
+        // By what it holds: this one is called report.txt.
+        ("report", "text/html; charset=utf-8"),
+        ("plot", "image/svg+xml"),
+    ] {
+        let a = server.get(&format!("/api/v1/files/{}/view", file(name)));
+        assert_eq!(a.status, 200, "{name}");
+        assert_eq!(a.header("content-type"), Some(kind));
+        assert_eq!(a.header("x-content-type-options"), Some("nosniff"));
+        let policy = a.header("content-security-policy").unwrap();
+        let rules: Vec<&str> = policy.split(';').map(str::trim).collect();
+        // `allow-same-origin` would give it the login.
+        assert!(rules.contains(&"sandbox allow-scripts"), "{policy}");
+        assert!(rules.contains(&"default-src 'none'"), "{policy}");
+        assert!(!policy.contains("http"), "no other site: {policy}");
+        // The page asks for the bytes first, and learns that it may show them.
+        let plain = server.get(&format!("/api/v1/files/{}", file(name)));
+        assert_eq!(
+            plain.header("content-type"),
+            Some("application/octet-stream")
+        );
+        assert_eq!(plain.header("elrio-shown-as"), Some(kind));
+        assert_eq!(plain.body, a.body);
+    }
+    let words = file("words");
+    assert_eq!(
+        server.get(&format!("/api/v1/files/{words}/view")).status,
+        415,
+        "its name ends in .html, and it is not a page"
+    );
+    let plain = server.get(&format!("/api/v1/files/{words}"));
+    assert_eq!(plain.header("elrio-shown-as"), None);
+}
+
+#[test]
+fn a_download_is_saved_under_the_name_it_is_asked_for_by() {
+    let sb = Sandbox::new("toy");
+    let run = sb.run();
+    let server = sb.serve();
+    let d = count_output(&server.get(&format!("/api/v1/runs/{run}")).json());
+    for (asked, saved) in [
+        ("counts.txt", "counts.txt"),
+        // Nothing that could end the header's quotes or leave the folder.
+        ("a%22%3B%20b.txt", "a__ b.txt"),
+        ("..%2F..%2Fx.sh", "_.._x.sh"),
+        ("t%C3%A9l%0D%0Ax", "t_l__x"),
+    ] {
+        let a = server.get(&format!("/api/v1/files/{d}/download?name={asked}"));
+        assert_eq!(a.status, 200);
+        assert_eq!(
+            a.header("content-disposition"),
+            Some(format!("attachment; filename=\"{saved}\"").as_str())
+        );
+    }
 }
 
 #[test]

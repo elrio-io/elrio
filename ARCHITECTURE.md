@@ -1838,8 +1838,9 @@ for anything missing and 400 for a malformed id.
 | `GET /api/v1/runs/{run}/events` | Server-Sent Events: `entry` (id = `seq`, resumable with `Last-Event-ID`), `reading`, `waiting` (`StreamWaiting`: the steps that wait for a worker machine, each time that changes), and a comment every 15 s |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/log` | a log, streamed; `?attempt=&stream=&follow=` |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/readings` | an attempt's readings |
-| `GET /api/v1/files/{digest}` | the blob, streamed; a tree is listed |
-| `GET /api/v1/files/{digest}/download` | S3: a redirect to a 15-minute signed URL for that object; local: the blob |
+| `GET /api/v1/files/{digest}` | the blob, streamed; a tree is listed, also one inside an output folder. The header `elrio-shown-as` gives the type that `/view` would send it as |
+| `GET /api/v1/files/{digest}/download?name=` | S3: a redirect to a 15-minute signed URL for that object; local: the blob. Saved as `name`, kept to letters, digits and a few signs |
+| `GET /api/v1/files/{digest}/view` | a picture or an HTML report, sealed off (§15.3); 415 for anything else |
 | `GET /api/v1/files/{digest}/provenance` | as `elrio provenance --json`, with the number and verdict of each run that made the file; `?recursive=true` |
 | `GET /api/v1/openapi.json` | the OpenAPI document |
 | `GET /api/v1/projects` | `[ProjectView]`, as `elrio projects --json` (§18) |
@@ -2133,6 +2134,45 @@ run's state.
 one that ended another way first was asked to stop. An orchestrator older
 than this event never looks for it, so its run goes on; the run's page says
 so after 2 minutes.
+
+### 15.3 Pictures and reports that a pipeline made
+
+An HTML report, such as MultiQC's, is a program: its code draws its charts.
+The code comes from a pipeline, its inputs or a package in its image, and the
+person who opens it may be signed in as an admin. Served as an ordinary page
+of elrio, it could start runs in their name. So
+`GET /api/v1/files/{digest}/view` sends it as a page of no site:
+
+- **`Content-Security-Policy: sandbox allow-scripts`** gives it an origin of
+  its own. It has no cookies or storage, can't read elrio's pages or answers,
+  and can't open windows, send forms or move the page around it. The header
+  holds also when somebody opens the address by itself.
+- **`default-src 'none'`,** with only inline, `data:` and `blob:` content
+  allowed: it loads and sends nothing over the network, so it can't pass on
+  what it holds either. A report that takes its charts library from a website
+  stays partly blank, and the page says so.
+- **The page around it** shows it in `<iframe sandbox="allow-scripts">`, and
+  elrio's pages are sent with `frame-src 'self'`. Without that, a report could
+  still leave for a website with its contents in the address.
+
+The type comes from how the file starts, never from its name, and is one of
+PNG, JPEG, GIF, WebP, SVG and HTML, sent with `nosniff`. Every other file is
+415, and is shown as text or a table by the page, or downloaded. `/files/…`
+and `/download` never send a type that a browser would run.
+
+Who may see a file is decided as for `/files/{digest}` (§19).
+
+**Names.** A blob has none. `OutputView.file_name` and `Producer.file_name`
+are the last part of the output's declared path. A file's page takes the run,
+step and folders that a person came through from its address
+(`?run=&step=&in=`), because the same bytes can have several names and
+producers. It checks each against the run and the folders' listings, and
+otherwise ignores them.
+
+**End results.** `OutputView.read_by_a_step` says whether another step of the
+run read an output, or a file inside it. The run's page lists the others first
+once the run has succeeded. Folders are only looked into after the run ends,
+because each look reads their listings.
 
 ## 16. Reuse only when chosen
 
@@ -2555,7 +2595,7 @@ changes what a run computes or reuses.
   no run) is seen only by the first two, since its words may name a project.
   `GET /launches/{run_id}` follows the launch's project, then the run's. `check_project` and `check_analysis` refuse a project not seen,
   so filing or launching into one needs it, as leaving one needs the run
-  seen. **Files:** `GET /files/{digest}`, `/download` and `/provenance`
+  seen. **Files:** `GET /files/{digest}`, `/view`, `/download` and `/provenance`
   answer 404 unless a run seen made the blob (`elrio_blob_producers`
   joined to its event's run) or read it (`SourceMirrored` with that
   `digest`, by an expression index on `payload->>'digest'`); provenance
@@ -2985,6 +3025,11 @@ today (issue 71). A feature that one cloud alone offers can't be relied on.
 **Everything can be done from an agent, and the web pages add what is easier to
 see.** Every action added to a page needs an agent's equivalent. It also has to
 work for people without an agent, who start and follow runs in a browser.
+
+**HTML reports open in elrio's pages, sealed off.** People had to download each
+MultiQC report to look at it. Switching a report's code off would be simpler,
+but its charts are drawn by that code and would be blank. The seal costs the
+parts that a report loads from websites (§15.3).
 
 **An agent asks a person before it starts a run, reuses work or publishes a
 version.** Those cost money or decide what others rely on. This is the starting

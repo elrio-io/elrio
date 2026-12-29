@@ -2,17 +2,18 @@
 //! liveness and live readings folded into views. `elrio status`,
 //! `elrio watch`, `elrio logs` and the API all read runs through it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use core_types::Digest;
 use core_types::event::{
     Event, FailureReason, LoggedEvent, MachineFault, ReclaimNotice, RunFailure, RunStatus,
     SkipReason, SourceFailure,
 };
+use core_types::identity::ExecutorLock;
 use core_types::ids::{AttemptId, RunId};
 use core_types::logs::SavedLog;
 use core_types::manifest::{Tree, TreeEntry};
-use core_types::spec::{OutputKind, Resources};
+use core_types::spec::{OutputKind, ParamValue, Resources};
 use core_types::usage::{Reading, Usage};
 use futures::{StreamExt, TryStreamExt};
 use schemars::JsonSchema;
@@ -187,6 +188,9 @@ pub struct StepView {
     /// Its outputs, read from the manifest by [`load_outputs`]; empty until
     /// then.
     pub outputs: Vec<OutputView>,
+    /// The software that made them, read with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<Program>,
     pub attempts: Vec<AttemptView>,
     /// When its latest attempt, or a failure without one, ended.
     pub ended_ms: Option<i64>,
@@ -212,6 +216,7 @@ impl StepView {
             task_hash: None,
             manifest: None,
             reused_from: None,
+            program: None,
             outputs: Vec::new(),
             attempts: Vec::new(),
             ended_ms: None,
@@ -256,9 +261,63 @@ pub fn ran_ms(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OutputView {
     pub name: String,
+    /// What the step called the file or folder, such as `volcano.png`.
+    #[serde(default)]
+    pub file_name: String,
     pub digest: Digest,
     pub size: u64,
     pub kind: OutputKind,
+    /// Whether another step of the run read it, or a file in it. What no
+    /// step read is an end result of the run, once the run has succeeded.
+    #[serde(default)]
+    pub read_by_a_step: bool,
+}
+
+/// A file or folder that went into a run from outside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SourceView {
+    /// The name the pipeline gives it, such as `genome`; for a file that a
+    /// samplesheet names, `<samplesheet>/<row>/<column>/<number>`.
+    pub name: String,
+    /// Where it was read from: a path or an `s3://` address.
+    pub location: String,
+    /// The run's own copy of it, once it has one.
+    pub digest: Option<Digest>,
+    pub size: Option<u64>,
+}
+
+/// The software that a task ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Program {
+    Container {
+        /// The image's ID, which names exactly this software.
+        image_digest: String,
+        /// A name for it, such as `salmon:1.10`, where a version in the
+        /// catalogue names this exact image.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        platform: String,
+    },
+    /// Whatever was installed on the machine.
+    Process,
+}
+
+impl Program {
+    /// The software in `lock`, with the names that `names` gives images.
+    pub fn of(lock: &ExecutorLock, names: &BTreeMap<String, String>) -> Self {
+        match lock {
+            ExecutorLock::Container {
+                image_digest,
+                platform,
+            } => Self::Container {
+                image: names.get(image_digest).cloned(),
+                image_digest: image_digest.clone(),
+                platform: platform.clone(),
+            },
+            ExecutorLock::Process {} => Self::Process,
+        }
+    }
 }
 
 /// A folder output's entries, as the API lists them.
@@ -467,6 +526,14 @@ pub struct RunView {
     /// Where each samplesheet was read from, by samplesheet.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub samplesheets: BTreeMap<String, String>,
+    /// Every file it read from outside, by name.
+    #[serde(default)]
+    pub sources: Vec<SourceView>,
+    /// Each step's settings, read from the manifests by [`load_outputs`]; a
+    /// step with no result yet is not here. One that is not the same in
+    /// every task of the step is null.
+    #[serde(default)]
+    pub settings: BTreeMap<String, BTreeMap<String, Option<ParamValue>>>,
 }
 
 impl RunView {
@@ -711,6 +778,8 @@ impl RunFold {
                 approved_by: None,
                 pipeline_version: None,
                 samplesheets: BTreeMap::new(),
+                sources: Vec::new(),
+                settings: BTreeMap::new(),
             },
             states: BTreeMap::new(),
             step_of: BTreeMap::new(),
@@ -765,13 +834,27 @@ impl RunFold {
                 v.plan_hash = Some(*plan_hash);
                 v.started_ms = Some(e.ts_ms);
                 v.inputs.total = bindings.len();
+                v.sources = bindings
+                    .iter()
+                    .map(|(name, location)| SourceView {
+                        name: name.to_string(),
+                        location: location.clone(),
+                        digest: None,
+                        size: None,
+                    })
+                    .collect();
             }
             Event::SourceMirrored {
                 source,
+                digest,
                 size,
                 fetched,
                 ..
             } => {
+                if let Some(s) = v.sources.iter_mut().find(|s| s.name == source.as_str()) {
+                    s.digest = Some(*digest);
+                    s.size = Some(*size);
+                }
                 v.inputs.copied += 1;
                 v.inputs.copied_bytes += size;
                 if *fetched {
@@ -1076,7 +1159,8 @@ impl RunFold {
 /// How many manifests are read at once.
 const MANIFESTS_AT_ONCE: usize = 32;
 
-/// Reads each committed or reused step's outputs from its manifest.
+/// Reads each committed or reused step's outputs, and what it ran with, from
+/// its manifest.
 pub async fn load_outputs(
     engine: &crate::run::Engine,
     view: &mut RunView,
@@ -1090,14 +1174,75 @@ pub async fn load_outputs(
         .buffer_unordered(MANIFESTS_AT_ONCE)
         .try_collect()
         .await?;
-    for s in view.steps.values_mut() {
+    let locks = manifests.values().map(|m| &m.identity.env_lock.executor);
+    let names = engine.image_names(locks).await?;
+    // Which steps read each file. A step that gives back the file it read
+    // does not make its own result one that a step reads.
+    let mut readers: BTreeMap<Digest, BTreeSet<&str>> = BTreeMap::new();
+    for (name, s) in &view.steps {
         let Some(m) = s.manifest.and_then(|m| manifests.get(&m)) else {
             continue;
         };
+        for item in m.identity.inputs.values().flat_map(|i| &i.items) {
+            readers.entry(item.digest).or_default().insert(name);
+        }
+        let settings = view.settings.entry(s.group.clone());
+        let first = matches!(settings, std::collections::btree_map::Entry::Vacant(_));
+        let settings = settings.or_default();
+        for (p, value) in &m.identity.params {
+            let new = first.then(|| value.clone());
+            let known = settings.entry(p.to_string()).or_insert(new);
+            if known.as_ref() != Some(value) {
+                *known = None;
+            }
+        }
+        // One that this task has not, but others have, varies too.
+        for (p, known) in &mut *settings {
+            if !m.identity.params.keys().any(|k| k.as_str() == p) {
+                *known = None;
+            }
+        }
+    }
+    let read_by_another = |digest: &Digest, step: &str| {
+        readers
+            .get(digest)
+            .is_some_and(|r| r.iter().any(|r| *r != step))
+    };
+    // A step may read one file of a folder. That takes the folder's listing,
+    // which is only asked for once the run has ended.
+    let mut read: BTreeSet<(String, String)> = BTreeSet::new();
+    for (name, s) in &view.steps {
+        let Some(m) = s.manifest.and_then(|m| manifests.get(&m)) else {
+            continue;
+        };
+        for (output, o) in &m.outputs {
+            let mut is_read = read_by_another(&o.digest, name);
+            if !is_read && o.kind == OutputKind::Dir && view.ended_ms.is_some() {
+                is_read = files_in(engine, run, o.digest)
+                    .await?
+                    .iter()
+                    .any(|d| read_by_another(&d.digest, name));
+            }
+            if is_read {
+                read.insert((name.clone(), output.to_string()));
+            }
+        }
+    }
+    for (step, s) in &mut view.steps {
+        let Some(m) = s.manifest.and_then(|m| manifests.get(&m)) else {
+            continue;
+        };
+        s.program = Some(Program::of(&m.identity.env_lock.executor, &names));
         s.outputs = m
             .outputs
             .iter()
             .map(|(name, o)| OutputView {
+                read_by_a_step: read.contains(&(step.clone(), name.to_string())),
+                file_name: m
+                    .identity
+                    .outputs
+                    .get(name)
+                    .map_or_else(|| name.to_string(), |d| last_part(d.path.as_str())),
                 name: name.to_string(),
                 digest: o.digest,
                 size: o.size,
@@ -1108,19 +1253,69 @@ pub async fn load_outputs(
     Ok(())
 }
 
-/// Whether a stored file is a folder output and how big it is, from the
-/// manifests of the steps that made it. A file no step made, such as a
+/// The file or folder that a path ends in.
+pub(crate) fn last_part(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
+}
+
+async fn read_tree(store: &dyn cas::BlobStore, digest: Digest) -> Result<Tree, EngineError> {
+    let bytes = store.read_verified(&digest).await?;
+    serde_json::from_slice(&bytes).map_err(|e| EngineError::InvalidManifest {
+        digest,
+        message: format!("not a folder listing: {e}"),
+    })
+}
+
+/// Every file and folder in a folder output, at any depth.
+async fn files_in(
+    engine: &crate::run::Engine,
+    run: RunId,
+    folder: Digest,
+) -> Result<Vec<TreeEntry>, EngineError> {
+    let mut found = Vec::new();
+    let mut to_read = vec![folder];
+    while let Some(next) = to_read.pop() {
+        for e in read_tree(engine.run_blobs(run).as_ref(), next)
+            .await?
+            .entries
+        {
+            if e.kind == OutputKind::Dir {
+                to_read.push(e.digest);
+            }
+            found.push(e);
+        }
+    }
+    Ok(found)
+}
+
+/// Whether a stored file is a folder and how big it is, from what the steps
+/// that made it say of their outputs, and of what is in their folders. A file no step made, such as a
 /// source input, is a plain file of unrecorded size.
 pub async fn file_kind(
     engine: &crate::run::Engine,
     digest: Digest,
 ) -> Result<FileKind, EngineError> {
+    let mut folders = Vec::new();
     for p in engine.provenance(digest, false).await?.producers {
         let manifest = engine.manifest_in(p.run_id, &p.manifest).await?;
         if let Some(o) = manifest.outputs.values().find(|o| o.digest == digest) {
             return Ok(FileKind {
                 kind: o.kind,
                 size: Some(o.size),
+            });
+        }
+        let dirs = manifest.outputs.values();
+        folders.extend(
+            dirs.filter(|o| o.kind == OutputKind::Dir)
+                .map(|o| (p.run_id, o.digest)),
+        );
+    }
+    for (run, folder) in folders {
+        let inside = files_in(engine, run, folder).await?;
+        if let Some(e) = inside.into_iter().find(|e| e.digest == digest) {
+            return Ok(FileKind {
+                kind: e.kind,
+                size: Some(e.size),
             });
         }
     }
@@ -1135,15 +1330,7 @@ pub async fn list_folder(
     engine: &crate::run::Engine,
     digest: Digest,
 ) -> Result<FolderListing, EngineError> {
-    let bytes = engine
-        .store_for(digest)
-        .await?
-        .read_verified(&digest)
-        .await?;
-    let tree: Tree = serde_json::from_slice(&bytes).map_err(|e| EngineError::InvalidManifest {
-        digest,
-        message: format!("not a folder listing: {e}"),
-    })?;
+    let tree = read_tree(engine.store_for(digest).await?.as_ref(), digest).await?;
     Ok(FolderListing {
         digest,
         entries: tree.entries,

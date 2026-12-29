@@ -68,6 +68,9 @@ impl Pages {
                 [
                     (header::CONTENT_TYPE, "text/html; charset=utf-8"),
                     (header::CACHE_CONTROL, "no-cache"),
+                    // A report shown in a page can't take its frame to
+                    // another site, with what it holds in the address.
+                    (header::CONTENT_SECURITY_POLICY, "frame-src 'self'"),
                 ],
                 index.into_owned(),
             )
