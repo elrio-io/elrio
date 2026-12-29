@@ -335,6 +335,7 @@ function RunChanges({
   const inAnalysis = useFetch(`analysis:${v.analysis ?? ""}`, (signal) =>
     v.analysis ? getAnalysis(v.analysis, signal).then((a) => a.runs.filter((r) => r.run_id !== v.run_id)) : Promise.resolve([]),
   );
+  const accepted = (inAnalysis.data ?? []).filter((r) => r.verdict?.verdict.type === "accepted");
   const [title, setTitle] = useState(v.title ?? "");
   const [project, setProject] = useState(v.project ?? "");
   const [analysis, setAnalysis] = useState(v.analysis ? String(v.analysis) : "");
@@ -424,6 +425,12 @@ function RunChanges({
                 ))}
               </select>
             </Field>
+          )}
+          {verdict === "accepted" && accepted.length > 0 && (
+            <p data-field="already-accepted" className="basis-full text-warn-ink">
+              {accepted.map(runName).join(", ")} {accepted.length === 1 ? "is" : "are"} already accepted in this analysis. Accept this one too only if both are to be used, such as one
+              for each batch. Otherwise mark the old one as superseded.
+            </p>
           )}
           <Button variant="primary" type="submit" disabled={busy}>
             Save the verdict

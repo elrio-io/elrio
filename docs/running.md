@@ -51,6 +51,10 @@ download its files. The list starts with the newest 50 runs. A button below them
 older ones, and the filters, such as Failed, look through every run. Each file has a page that shows which script, settings and inputs
 made it, and says so if that run was rejected. Pages update by themselves, within about two seconds.
 
+If you accept a second run in an analysis, the page tells you that one is already
+accepted, because somebody who takes the accepted results can't tell which of the two to
+use. You can still accept both, for example one for each batch.
+
 Without `--allow-launch` the pages only show things. That is the default so that you
 can leave the pages open, or show them to others, without worrying that somebody
 starts a run.

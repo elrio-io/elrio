@@ -211,3 +211,41 @@ test("a_long_reason_for_a_rejection_is_read_whole_beside_its_date", async ({ pag
     expect((words?.x ?? 0) + (words?.width ?? 0), `at ${width}`).toBeLessThanOrEqual(date?.x ?? 0);
   }
 });
+
+test("accepting_a_second_run_of_an_analysis_warns_that_one_is_accepted_already", async ({ page }) => {
+  test.setTimeout(120_000);
+  const base = fixture().url;
+  const post = async (path: string, body: unknown) => {
+    const r = await fetch(`${base}/api/v1/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect(r.ok).toBe(true);
+    return (await r.json()) as { number: number };
+  };
+  const { number } = await post("analyses", { name: `Two accepted ${Date.now()}` });
+  const runs: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const { run, done } = await startRun("ok");
+    await done;
+    await post(`runs/${run}/analysis`, { analysis: number });
+    runs.push(run);
+  }
+  const accept = async (run: string | undefined) => {
+    await page.goto(`/runs/${run ?? ""}`);
+    await page.getByRole("button", { name: "Sign off" }).click();
+    await page.getByLabel("Verdict").selectOption("accepted");
+  };
+  const warning = page.locator('[data-field="already-accepted"]');
+  const save = async () => {
+    await page.getByRole("button", { name: "Save the verdict" }).click();
+    await expect(page.locator('[data-field="run-verdict"]')).toContainText("Accepted");
+  };
+  await accept(runs[0]);
+  await expect(page.getByRole("button", { name: "Save the verdict" })).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await save();
+  await accept(runs[1]);
+  await expect(warning).toContainText("already accepted in this analysis");
+  // It is a warning: two batches may both be right.
+  await save();
+  await page.goto(`/analyses/${number}`);
+  await expect(page.getByText(/^2 runs are accepted: /)).toBeVisible();
+});
