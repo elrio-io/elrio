@@ -94,6 +94,13 @@ come later.
 A run's page has a button to stop it. Steps that finished are kept, so you can resume
 the run afterwards.
 
+Once a run has ended, its page has a Run again button. It opens the form with the same
+inputs, title and project, so after a mistake in one file you change that file and leave
+the rest. An input that was on someone's computer has to be put in S3 first, because the
+server can't read it there. The new run runs every step. To keep the steps that finished,
+use `--resume`, or ask your agent to; the page of a run that failed or was stopped shows the
+command.
+
 ## With an AI agent
 
 For Claude Code, one command connects it:

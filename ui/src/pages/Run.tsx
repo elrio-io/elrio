@@ -25,6 +25,7 @@ import {
   setRunTitle,
   signOff,
   stepPath,
+  whyNotStart,
   type Action,
   type AnalysisSummary,
   type Account,
@@ -54,9 +55,8 @@ import { ProgressBar } from "../components/ui/ProgressBar";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { StepRows, type StepRow } from "../components/ui/StepRows";
 import { bytes, duration, failure, pipelineName, runFailure, sourceFailure, stateWord, toneOf, verdictWords, when, who, type Tone } from "../lib/format";
-import { allSkipped, shapeOf, toneOfAll, type RunShape } from "../lib/run";
+import { allSkipped, builtSheet, shapeOf, toneOfAll, type RunShape } from "../lib/run";
 
-const SAMPLESHEET = /\/samplesheets\/([0-9a-f]{64})\.csv$/;
 const TONE_TEXT: Record<Tone, string> = {
   ok: "text-ok-ink",
   bad: "font-semibold text-bad-ink",
@@ -193,12 +193,12 @@ function Header({
   );
   if (v.started_ms != null) facts.push(`${v.ended_ms ? "Took" : "Running for"} ${duration((v.ended_ms ?? now) - v.started_ms)}`);
   for (const [sheet, location] of Object.entries(v.samplesheets ?? {})) {
-    const built = SAMPLESHEET.exec(location);
+    const built = builtSheet(location);
     facts.push(
       built ? (
         <>
           Samplesheet{" "}
-          <Link to={fileAddress(built[1] ?? "", { run: runKey(v) })} className="text-link">
+          <Link to={fileAddress(built, { run: runKey(v) })} className="text-link">
             built in the launch form
           </Link>
         </>
@@ -254,6 +254,29 @@ function Header({
       }
       facts={facts}
     />
+  );
+}
+
+/** The launch form, filled in as it was for a run of the catalogue. */
+const againAddress = (v: RunView) =>
+  `/pipelines/${encodeURIComponent(v.pipeline_version?.name ?? "")}/${encodeURIComponent(v.pipeline_version?.version ?? "")}/start?like=${encodeURIComponent(runKey(v))}`;
+
+/** What can be done after a run that did not get to its end. */
+function WhatNext({ v, again }: { v: RunView; again: boolean }) {
+  const pv = v.pipeline_version;
+  const target = pv?.name && pv.version ? `${pv.name}@${pv.version} ` : "";
+  const finished = Object.values(v.steps).some((s) => toneOf(s.state) === "ok");
+  if (!again && !finished) return null;
+  return (
+    <p data-field="what-next" className="max-w-prose text-ink-2">
+      {again && "Run again opens the form with the same inputs, and runs every step. "}
+      {finished && (
+        <>
+          To keep the steps that finished, ask your agent to resume this run, or type <Mono>{`elrio run ${target}… --resume ${v.number ?? v.run_id}`}</Mono> with
+          the same inputs.
+        </>
+      )}
+    </p>
   );
 }
 
@@ -594,6 +617,7 @@ export function Run() {
   const { groups, order, totals, ordered, failed, skipped } = shape;
   const going = v.state === "running";
 
+  const canRunAgain = !going && v.pipeline_version?.version != null && permissions.data !== undefined && whyNotStart(permissions.data) === undefined;
   const canStop = going && !v.stop && can("stop-run");
   // A run is signed off only within its analysis.
   const canSignOff = v.analysis != null && can("sign-off");
@@ -659,6 +683,7 @@ export function Run() {
         accounts={accounts.data ?? []}
         actions={
           <>
+            {canRunAgain && <Button to={againAddress(v)}>Run again</Button>}
             {canEdit && (
               <Button aria-expanded={panel === "details"} onClick={() => toggle("details")}>
                 Edit details
@@ -732,10 +757,11 @@ export function Run() {
             Its orchestrator stopped before it finished
             {v.host && ` (on ${v.host}`}
             {v.lost && `, last seen ${when(v.lost.last_seen_ms)}`}
-            {v.host && ")"}. Carry on with <Mono>elrio run --resume {v.run_id}</Mono>.
+            {v.host && ")"}.
           </p>
         </Banner>
       )}
+      {["failed", "cancelled", "lost"].includes(v.state) && <WhatNext v={v} again={canRunAgain} />}
       {v.no_workers && (
         <Banner tone="warn" title="Worker machines are not starting">
           <p data-field="no-workers" className="border-t border-warn-line px-4 py-2">

@@ -3,12 +3,9 @@
 import { Link } from "react-router";
 import { fileAddress, runKey, type Program, type RunView, type StepView } from "../api/client";
 import { bytes } from "../lib/format";
+import { inPipeline } from "../lib/run";
 import { Software } from "./Software";
 import { Card } from "./ui/Card";
-
-/** A file that came with a pipeline is in elrio's own copy of it, at an
- * address that means nothing to a person: only the end of it does. */
-const inPipeline = (location: string) => /\/pipelines\/[0-9a-f]{64}\/(.+)$/.exec(location)?.[1];
 
 function Files({ v, files }: { v: RunView; files: RunView["sources"] }) {
   return (

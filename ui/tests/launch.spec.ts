@@ -348,3 +348,62 @@ test("the_review_lists_the_steps_in_the_order_they_run", async ({ page }) => {
   expect(at("transform")).toBeLessThan(at("count"));
   expect(at("count")).toBeLessThan(at("report"));
 });
+
+test("run_again_fills_in_the_form_with_what_the_run_was_given", async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = noBrowserErrors(page);
+  await page.goto("/pipelines/fanout/1.0/start");
+  await build(page, `${fixture().s3}fastq/`);
+  const rows = field(page, "samplesheet").locator("[data-row]");
+  await expect(rows).toHaveCount(2);
+  for (const i of [0, 1]) await rows.nth(i).getByLabel("mode", { exact: true }).selectOption("upper");
+  await next(page).click();
+  await field(page, "prefix").getByRole("textbox").fill(`${fixture().s3}good/prefix.txt`);
+  await next(page).click();
+  await next(page).click();
+  await page.getByLabel("Title").fill("Batch 7");
+  await page.getByRole("button", { name: "Start the run" }).click();
+  await expect(page.locator('[data-field="run-title"]')).toHaveText("Batch 7", { timeout: 60_000 });
+  const first = page.url();
+  // Only once it has ended.
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded", { timeout: 60_000 });
+  await page.getByRole("link", { name: "Run again" }).click();
+  await expect(page.locator('[data-field="like"]')).toContainText(/Filled in with what FANOUT-\d+ was given\. Every step runs again\./);
+  // The table built from the folder, as it was, and the other input.
+  await expect(field(page, "samplesheet").locator('[data-field="kept-sheet"]')).toContainText(/The samplesheet built for FANOUT-\d+: 2 rows/);
+  await next(page).click();
+  await expect(field(page, "prefix").getByRole("textbox")).toHaveValue(`${fixture().s3}good/prefix.txt`);
+  await next(page).click();
+  await expect(page.locator('[data-field="preview"]')).toContainText("samplesheet: 2 rows: alpha, beta");
+  await next(page).click();
+  await expect(page.getByLabel("Title")).toHaveValue("Batch 7");
+  await page.getByRole("button", { name: "Start the run" }).click();
+  await expect(page.locator('[data-field="run-title"]')).toHaveText("Batch 7", { timeout: 60_000 });
+  expect(page.url()).not.toBe(first);
+  // Every step ran: nothing came from the first run unasked.
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded", { timeout: 60_000 });
+  await expect(page.getByText("reused")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("run_again_says_which_file_was_on_a_computer", async ({ page }) => {
+  const run = fixture().runs.fanout;
+  await page.route(`**/api/v1/runs/${run}`, async (route) => {
+    const response = await route.fetch();
+    const view = (await response.json()) as object;
+    await route.fulfill({ response, json: { ...view, samplesheets: { samples: "/home/priya/batch/samples.csv" }, sources: [] } });
+  });
+  await page.goto(`/pipelines/fanout/1.0/start?like=${run}`);
+  const sheet = field(page, "samplesheet");
+  await expect(sheet.locator('[data-field="was-local"]')).toHaveText(
+    "The earlier run read /home/priya/batch/samples.csv from a computer. Here it has to be in S3.",
+  );
+  await sheet.getByRole("textbox").fill("s3://lab/samples.csv");
+  await expect(sheet.locator('[data-field="was-local"]')).toHaveCount(0);
+});
+
+test("a_run_that_cannot_be_read_leaves_the_form_usable", async ({ page }) => {
+  await page.goto("/pipelines/fanout/1.0/start?like=FANOUT-99999");
+  await expect(page.getByText("The form is empty, because the run to copy could not be read")).toBeVisible();
+  await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue("");
+});

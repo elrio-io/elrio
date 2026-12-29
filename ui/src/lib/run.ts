@@ -2,6 +2,18 @@
 import type { RunView, StepView } from "../api/client";
 import { toneOf, type Tone } from "./format";
 
+/** A file that came with a pipeline is in elrio's own copy of it, at an
+ * address that means nothing to a person: only the end of it does. */
+export function inPipeline(location: string): string | undefined {
+  return /\/pipelines\/[0-9a-f]{64}\/(.+)$/.exec(location)?.[1];
+}
+
+/** The fingerprint of a samplesheet that the launch form built, which elrio
+ * keeps at an address of its own. */
+export function builtSheet(location: string): string | undefined {
+  return /\/samplesheets\/([0-9a-f]{64})\.csv$/.exec(location)?.[1];
+}
+
 export interface RunShape {
   /** Each step's tasks that the history names: none of one still to come. */
   groups: Map<string, StepView[]>;

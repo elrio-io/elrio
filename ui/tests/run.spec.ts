@@ -390,3 +390,15 @@ test("a_step_says_how_many_of_its_rows_are_still_to_come", async ({ page }) => {
   await expect(page.locator(row("merge"))).toContainText("did not start");
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
+
+test("a_failed_run_says_how_to_carry_on", async ({ page }) => {
+  await page.goto(`/runs/${runAt("wide_failed")}`);
+  await expect(page.locator('[data-field="what-next"]')).toHaveText(
+    /^Run again opens the form with the same inputs, and runs every step\. To keep the steps that finished, ask your agent to resume this run, or type elrio run wide@1\.0 … --resume WIDE-\d+ with the same inputs\.$/,
+  );
+  await expect(page.getByRole("link", { name: "Run again" })).toHaveAttribute("href", /\/pipelines\/wide\/1\.0\/start\?like=wide-\d+$/i);
+  // A run that got to its end needs none of it.
+  await page.goto(`/runs/${runAt("wide_ok")}`);
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded");
+  await expect(page.locator('[data-field="what-next"]')).toHaveCount(0);
+});

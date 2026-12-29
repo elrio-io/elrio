@@ -1909,6 +1909,13 @@ locations only, browsed through `GET /api/v1/folders`; leaving a field
 empty keeps the spec's own file. It sends the preview, shows problems by
 field, and starts with `started_by: {type: "web_page"}`, which `elrio run`
 records as `Actor::WebPage` (`--started-from-web`).
+`?like=<run>` fills it in from that run's view: the `s3://` locations of its
+samplesheets and files, and its analysis, project and title. A samplesheet built
+in the form (`<store>/samplesheets/<digest>.csv`) is read back and sent again
+as text, so it gets the same fingerprint. The pipeline's own files stay empty, and
+a file on a computer is named but not filled in. It never resumes the run, because
+work is reused only when someone asks for that
+([issue 138](https://github.com/elrio-io/elrio/issues/138)).
 
 **Tables built from a folder** (`engine::sheets`). A table opts in with
 `TableSpec.from_folder` (`FromFolder::Fastq`, `"fastq"`, the only kind),

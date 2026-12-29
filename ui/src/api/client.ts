@@ -594,6 +594,13 @@ export async function getFile(
   return { text: new TextDecoder().decode(bytes), truncated, size, shownAs: res.headers.get("elrio-shown-as") ?? undefined };
 }
 
+/** All of a small file's text, such as a samplesheet that was built here. */
+export async function fileText(digest: string, signal?: AbortSignal): Promise<string> {
+  const res = await fetch(`${BASE}/files/${encodeURIComponent(digest)}`, { signal });
+  if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`);
+  return res.text();
+}
+
 /** Where the browser goes to save a file, under `name` when there is one. */
 export function downloadUrl(digest: string, name?: string): string {
   return `${BASE}/files/${encodeURIComponent(digest)}/download${name ? `?name=${encodeURIComponent(name)}` : ""}`;

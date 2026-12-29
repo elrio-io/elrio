@@ -330,6 +330,7 @@ fn s3_batches(fanout: &Path) -> String {
             std::fs::read(fanout.join("data/alpha_1.txt")).unwrap(),
         ),
         ("bad/prefix.txt".into(), Vec::new()),
+        ("good/prefix.txt".into(), b"GIVEN:\n".to_vec()),
         // For building a samplesheet: one file per sample, and a stray file.
         ("fastq/alpha.fastq.gz".into(), b"alpha reads".to_vec()),
         ("fastq/beta.fastq.gz".into(), b"beta reads".to_vec()),
