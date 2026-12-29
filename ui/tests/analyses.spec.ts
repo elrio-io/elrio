@@ -26,6 +26,9 @@ test("the_analyses_page_lists_each_analysis_and_its_runs", async ({ page }) => {
 test("an_analysis_is_added_renamed_and_filed_on_its_pages", async ({ page }) => {
   const errors = noBrowserErrors(page);
   await page.goto("/analyses");
+  await expect(page.locator('[data-analysis="1"]')).toBeVisible();
+  await expect(page.getByLabel("Name")).toHaveCount(0);
+  await page.getByRole("button", { name: "Add an analysis" }).click();
   await page.getByLabel("Name").fill("Which quantifier");
   await page.getByRole("button", { name: "Add the analysis" }).click();
   await expect(page).toHaveURL(/\/analyses\/\d+$/);
@@ -126,7 +129,8 @@ test("nothing_about_analyses_can_be_changed_without_allow_launch", async ({ page
   const f = fixture();
   await page.goto(`${f.url_no_launch}/analyses`);
   await expect(page.locator('[data-analysis="1"]')).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add the analysis" })).toHaveCount(0);
+  await expect(page.getByText("on the command line")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add an analysis" })).toHaveCount(0);
   await page.goto(`${f.url_no_launch}/analyses/1`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Batch 3 quantification");
   await expect(page.getByRole("button", { name: "Rename" })).toHaveCount(0);

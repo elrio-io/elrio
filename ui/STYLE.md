@@ -69,6 +69,7 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 |---|---|
 | `AppShell` | The sidebar (Runs, Pipelines, Start a run) and the page beside it; a menu button on a phone |
 | `PageHeader` | Breadcrumbs, the title with a short description beside it, a status badge, actions or steps on the right, and a line of facts; it stays in view as the page scrolls, and names the browser's tab |
+| `AddButton` | The button in a page's header that opens a form for adding something, with `useAdding`; the page opens on what is there already |
 | `Button` | `primary` (one per page), `secondary`, or a link styled as a button |
 | `Badge` | A state in words with its dot, such as "Failed" |
 | `Card` | A titled box, with optional actions in its header |

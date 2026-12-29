@@ -3,6 +3,7 @@
 // that each block is here, accessible in light and dark, and looks as it
 // did (screenshots, in CI).
 import { useState, type ReactNode } from "react";
+import { AddButton, useAdding } from "../components/ui/AddButton";
 import { AskFirst } from "../components/ui/AskFirst";
 import { Badge } from "../components/ui/Badge";
 import { Banner } from "../components/ui/Banner";
@@ -34,6 +35,7 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 const samples = Array.from({ length: 24 }, (_, i) => `SRX16034${String(i).padStart(2, "0")}_liver_rep${(i % 3) + 1}`);
 
 export function StyleGuide() {
+  const adding = useAdding();
   const [filter, setFilter] = useState<"all" | "failed" | "done">("all");
   const [open, setOpen] = useState<string | null>("salmon");
   const rows = samples
@@ -79,6 +81,10 @@ export function StyleGuide() {
             Disabled
           </Button>
           <Button to="/style">A link as a button</Button>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <AddButton adding={adding}>Add a project</AddButton>
+          {adding.open ? <Button onClick={adding.stop}>Cancel</Button> : <span className="text-muted">Opens the form for adding one.</span>}
         </div>
       </Section>
 

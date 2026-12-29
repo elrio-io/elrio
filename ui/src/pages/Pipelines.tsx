@@ -5,6 +5,7 @@ import { addVersion, allowed, getPermissions, listPipelines, whyNotStart, type P
 import type { LaunchOption, PipelineSource } from "../api/types";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
+import { AddButton, useAdding } from "../components/ui/AddButton";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
@@ -82,36 +83,29 @@ function Versions({ p, start }: { p: PipelineListing; start: boolean }) {
 
 /** Fetches a version from git and adds it, for those who may publish
  * versions; its images start building at once. */
-function AddVersion({ onAdded }: { onAdded: () => void }) {
+function AddVersion({ onAdded, onCancel }: { onAdded: (what: string) => void; onCancel: () => void }) {
   const [name, setName] = useState("");
   const [version, setVersion] = useState("");
   const [from, setFrom] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
-  const [done, setDone] = useState<string>();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(undefined);
-    setDone(undefined);
     try {
       const added = await addVersion(name.trim(), version.trim(), from.trim());
       if ("summary" in added) {
-        setDone(`Waiting for a person to approve it on Requests: ${added.summary}`);
+        onAdded(`Waiting for a person to approve it on Requests: ${added.summary}`);
       } else {
         const building = added.building?.length ?? 0;
-        setDone(
+        onAdded(
           `Added ${added.name} ${added.version}${added.default ? ", the default" : ""}.` +
             (building > 0 ? ` Building ${building === 1 ? "its image" : `its ${building} images`}: see Builds.` : ""),
         );
-        setName("");
-        setVersion("");
-        setFrom("");
       }
-      onAdded();
     } catch (err) {
       setError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
       setBusy(false);
     }
   };
@@ -124,7 +118,7 @@ function AddVersion({ onAdded }: { onAdded: () => void }) {
         </p>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field id="add-name" label="Pipeline" hint="A new name adds a new pipeline.">
-            <input id="add-name" className={inputClass} value={name} required onChange={(e) => setName(e.target.value)} />
+            <input id="add-name" autoFocus className={inputClass} value={name} required onChange={(e) => setName(e.target.value)} />
           </Field>
           <Field id="add-version-number" label="Version" hint="Such as 1.0.">
             <input id="add-version-number" className={inputClass} value={version} required onChange={(e) => setVersion(e.target.value)} />
@@ -137,7 +131,9 @@ function AddVersion({ onAdded }: { onAdded: () => void }) {
           <Button variant="primary" type="submit" disabled={busy || !name.trim() || !version.trim() || !from.trim()}>
             {busy ? "Fetching…" : "Add"}
           </Button>
-          {done && <p className="text-ink-2">{done}</p>}
+          <Button onClick={onCancel} disabled={busy}>
+            Cancel
+          </Button>
         </div>
         {error && <Problem error={error} />}
       </form>
@@ -150,10 +146,31 @@ export function Pipelines() {
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const mayAdd = !!permissions.data?.adds_versions && allowed(permissions.data, "publish-version");
   const start = !!permissions.data && whyNotStart(permissions.data) !== "role";
+  const adding = useAdding();
+  const [added, setAdded] = useState<string>();
   const n = pipelines.data?.length ?? 0;
   return (
     <section className="grid gap-4">
-      <PageHeader title="Pipelines" facts={pipelines.data ? [`${n} ${n === 1 ? "pipeline" : "pipelines"} in the catalogue`] : []} />
+      <PageHeader
+        title="Pipelines"
+        facts={pipelines.data ? [`${n} ${n === 1 ? "pipeline" : "pipelines"} in the catalogue`] : []}
+        actions={mayAdd && <AddButton adding={adding}>Add a version</AddButton>}
+      />
+      {mayAdd && adding.open && (
+        <AddVersion
+          onAdded={(what) => {
+            setAdded(what);
+            adding.stop();
+            pipelines.reload();
+          }}
+          onCancel={adding.stop}
+        />
+      )}
+      {added && !adding.open && (
+        <p data-field="version-added" role="status" className="text-ink-2">
+          {added}
+        </p>
+      )}
       {pipelines.error && <Problem error={pipelines.error} />}
       {!pipelines.data && !pipelines.error && <Loading />}
       {pipelines.data?.length === 0 && (
@@ -163,7 +180,6 @@ export function Pipelines() {
           </p>
         </Card>
       )}
-      {mayAdd && <AddVersion onAdded={pipelines.reload} />}
       {pipelines.data?.map((p) => (
         <div key={p.name} data-pipeline={p.name}>
           <Card title={<span className="font-mono">{p.name}</span>} flush>
