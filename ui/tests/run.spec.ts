@@ -51,14 +51,14 @@ test("a_run_that_does_not_stop_says_so", async ({ page }) => {
   test.setTimeout(90_000);
   const { run, done, release } = await startRun("held");
   // As one of an older elrio, which never hears that it should stop.
-  const stop = { by: { type: "operator" }, ts_ms: Date.now() - 5 * 60_000 };
+  const stop = { by: { type: "agent", name: "claude-code" }, approved_by: { type: "operator" }, ts_ms: Date.now() - 5 * 60_000 };
   await page.route(/\/api\/v1\/runs\/[^/]+$/, async (route) => {
     const response = await route.fetch();
     await route.fulfill({ response, json: { ...(await response.json()), stop } });
   });
   await page.goto(`/runs/${run}`);
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Stopping");
-  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Asked to stop by a person");
+  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Asked to stop by agent claude-code, approved by a person");
   await expect(page.locator('[data-field="still-stopping"]')).toContainText("older version of elrio");
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   release();

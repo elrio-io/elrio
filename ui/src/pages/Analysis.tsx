@@ -207,6 +207,7 @@ export function Analysis() {
       <Card title="Runs" flush>
         <ScrollTable
           label="Runs in this analysis"
+          wide
           height="none"
           rows={a.runs}
           rowKey={(r) => r.run_id}

@@ -46,7 +46,8 @@
   --spacing-text: 50vh;
   --spacing-sidebar: 13.5rem;
   --spacing-square: 14px;
-  --spacing-wide: 52rem;
+  /* What a table of many columns needs (`@wide:`). */
+  --container-wide: 52rem;
 
   --color-canvas: #f7f8fa;
   --color-surface: #ffffff;

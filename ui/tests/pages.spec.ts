@@ -94,8 +94,8 @@ test("no_page_scrolls_sideways_on_a_phone", async ({ page }) => {
 
 test("on_a_phone_every_cell_of_a_table_is_in_sight_under_its_label", async ({ page }) => {
   test.setTimeout(120_000);
-  // The second is a small laptop: the sidebar leaves a table little room there too.
-  for (const width of [390, 800]) {
+  // The others are small windows: the sidebar leaves a table little room there too.
+  for (const width of [390, 800, 1000]) {
     await page.setViewportSize({ width, height: 844 });
     let tables = 0;
     for (const [name, path] of await pages()) {

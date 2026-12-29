@@ -76,7 +76,7 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 | `Banner` | A message across a page, by tone, such as failures |
 | `AskFirst` | A question over the page before something hard to undo: what will happen, a button that does it, and one that changes nothing |
 | `Chips` | Filters that choose one of a few, such as "All 96 / Failed 3" |
-| `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; where there is no room for columns, as on a phone, each row is a block with its labels, and a column's `narrow` says which heads it. A `wide` one scrolls sideways in its box where its columns just don't fit |
+| `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; where there is no room for columns, as on a phone, each row is a block with its labels, and a column's `narrow` says which heads it. A `wide` one, with many columns, needs more room before it shows them |
 | `StepRows` | One row per step with its state, a progress bar, counts and time; a row opens to show what is inside it |
 | `ProgressBar` | A thin bar of done, running and failed parts |
 | `Field` | A label, a hint, the input, and its problems |
