@@ -1769,6 +1769,9 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     let server = sb.serve_with_logins(&sign_in);
     let lee = log_in(&server, "lee@example.com").await;
     assert!(!listed(&server, &lee).await.contains(&"COUNT-1".to_owned()));
+    // Nor does the count of runs give away that there is one.
+    let (_, counts) = get(&server, Some(&lee), "/api/v1/runs/counts").await;
+    assert_eq!(counts["total"], 0, "{counts}");
     for path in [
         "/api/v1/runs/COUNT-1",
         "/api/v1/runs/COUNT-1/events",
@@ -1793,6 +1796,8 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(listed(&server, &lee).await.contains(&"COUNT-1".to_owned()));
+    let (_, counts) = get(&server, Some(&lee), "/api/v1/runs/counts").await;
+    assert_eq!(counts["total"], 1, "{counts}");
     let (status, _) = get(&server, Some(&lee), "/api/v1/runs/COUNT-1").await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = get(&server, Some(&lee), "/api/v1/analyses/1").await;

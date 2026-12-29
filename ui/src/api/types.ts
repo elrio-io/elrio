@@ -45,6 +45,9 @@ export type Actor =
     };
 /**
  * A run's number from its pipeline, such as RNASEQ-14 or RNASEQ-DRAFT-7.
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[0-9A-HJKMNP-TV-Z]{26}$".
  */
 export type RunNumber = string;
 /**
@@ -771,6 +774,7 @@ export interface ApiTypes {
   run: RunView;
   run_analysis: RunAnalysis;
   run_changed: RunChanged;
+  run_counts: RunCounts;
   run_filing: RunFiling;
   run_stopping: RunStopping;
   run_title: RunTitle;
@@ -1926,6 +1930,14 @@ export interface Producer {
    */
   reused_by: RunId[];
   run_id: RunId;
+  /**
+   * The run's number, such as RNASEQ-14, if it has one.
+   */
+  run_number?: RunNumber | null;
+  /**
+   * The run's verdict within its analysis, if a person signed it off.
+   */
+  run_verdict?: Verdict | null;
   step: StepId;
   task_hash: Digest;
 }
@@ -2169,6 +2181,18 @@ export interface RunView {
    */
   no_workers?: string | null;
   number?: RunNumber | null;
+  /**
+   * The numbers of the other runs that this view names: the ones its
+   * steps were reused from, and the one that supersedes it.
+   */
+  numbers?: {
+    [k: string]: RunNumber;
+  };
+  /**
+   * The steps in the order that the history first names them, which is
+   * one they can run in. A step run once per row is here once.
+   */
+  order?: string[];
   /**
    * The supported pipeline it was launched as, if any.
    */
@@ -2420,6 +2444,17 @@ export interface RunChanged {
   project?: ProjectKey | null;
   run_id: RunId;
   title?: string | null;
+}
+/**
+ * How many runs stand at each state.
+ */
+export interface RunCounts {
+  cancelled: number;
+  failed: number;
+  lost: number;
+  running: number;
+  succeeded: number;
+  total: number;
 }
 /**
  * The project to file a run in, or none when `project` is absent

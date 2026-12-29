@@ -209,6 +209,7 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
                     project: project.clone(),
                     analysis,
                     seen: None,
+                    state: None,
                 };
                 runs(&cli, limit, &filter).await
             }

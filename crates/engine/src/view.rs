@@ -85,6 +85,19 @@ pub enum RunState {
     Lost,
 }
 
+impl RunState {
+    /// As the API and the history write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Lost => "lost",
+        }
+    }
+}
+
 /// How an attempt ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -433,6 +446,14 @@ pub struct RunView {
     pub no_workers: Option<String>,
     pub inputs: InputProgress,
     pub steps: BTreeMap<String, StepView>,
+    /// The steps in the order that the history first names them, which is
+    /// one they can run in. A step run once per row is here once.
+    #[serde(default)]
+    pub order: Vec<String>,
+    /// The numbers of the other runs that this view names: the ones its
+    /// steps were reused from, and the one that supersedes it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub numbers: BTreeMap<RunId, core_types::project::RunNumber>,
     /// The run it may reuse steps from, if it has a reuse plan.
     pub reuse_from: Option<RunId>,
     /// The supported pipeline it was launched as, if any.
@@ -468,6 +489,23 @@ impl RunView {
             }
         }
         steps
+    }
+
+    /// The other runs it names: those its steps may be or were reused from,
+    /// and the one that supersedes it.
+    pub fn other_runs(&self) -> Vec<RunId> {
+        let superseded_by = match self.verdict.as_ref().map(|v| &v.verdict) {
+            Some(core_types::event::Verdict::Superseded { by_run }) => Some(*by_run),
+            _ => None,
+        };
+        let runs: std::collections::BTreeSet<RunId> = self
+            .steps
+            .values()
+            .filter_map(|s| s.reused_from)
+            .chain(self.reuse_from)
+            .chain(superseded_by)
+            .collect();
+        runs.into_iter().collect()
     }
 
     pub fn summary(&self) -> RunSummary {
@@ -556,6 +594,7 @@ pub struct StreamWaiting {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct ApiTypes {
     pub runs: Vec<RunSummary>,
+    pub run_counts: RunCounts,
     pub run: RunView,
     pub projects: Vec<crate::projects::ProjectView>,
     /// An `entry` message of a run's stream.
@@ -664,6 +703,8 @@ impl RunFold {
                 last_seen_s: None,
                 inputs: InputProgress::default(),
                 steps: BTreeMap::new(),
+                order: Vec::new(),
+                numbers: BTreeMap::new(),
                 reuse_from: None,
                 pipeline: None,
                 started_by: None,
@@ -889,6 +930,9 @@ impl RunFold {
             .steps
             .entry(name.clone())
             .or_insert_with(|| StepView::new(&name));
+        if !self.view.order.contains(&s.group) {
+            self.view.order.push(s.group.clone());
+        }
         s.state = StepState::of(&next);
         if let Some(h) = next.task_hash() {
             s.task_hash = Some(h);
@@ -977,6 +1021,7 @@ impl RunFold {
     /// their counts.
     pub(crate) fn forget_steps(&mut self) {
         self.view.steps.clear();
+        self.view.order.clear();
         self.states.clear();
         self.step_of.clear();
     }
@@ -1113,6 +1158,44 @@ pub struct RunFilter {
     /// On a server with logins, the only projects whose runs the caller
     /// sees, besides runs in no project; `None` sees every project.
     pub seen: Option<Vec<core_types::project::ProjectKey>>,
+    /// Only runs that stand here now.
+    pub state: Option<RunState>,
+}
+
+/// How many runs stand at each state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunCounts {
+    pub total: i64,
+    pub running: i64,
+    pub succeeded: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+    pub lost: i64,
+}
+
+/// How many runs there are in all, and at each state, whatever
+/// `filter.state` says.
+pub async fn count_runs(
+    engine: &crate::run::Engine,
+    filter: &RunFilter,
+) -> Result<RunCounts, EngineError> {
+    let by_state = engine
+        .log()
+        .count_runs(
+            filter.project.as_ref(),
+            filter.analysis,
+            filter.seen.as_deref(),
+        )
+        .await?;
+    let at = |s: RunState| by_state.get(s.name()).copied().unwrap_or(0);
+    Ok(RunCounts {
+        total: by_state.values().sum(),
+        running: at(RunState::Running),
+        succeeded: at(RunState::Succeeded),
+        failed: at(RunState::Failed),
+        cancelled: at(RunState::Cancelled),
+        lost: at(RunState::Lost),
+    })
 }
 
 /// Runs newest first, a page at a time: at most `limit`, started before
