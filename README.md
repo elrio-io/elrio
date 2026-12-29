@@ -181,9 +181,11 @@ has the scripts to repeat it.
 - It doesn't read Nextflow, Snakemake or WDL pipelines. You would have to
   rewrite yours in elrio's format.
 - The only ready-made pipelines are two small examples, for gene expression and
-  for finding mutations.
+  for finding mutations, and the RNA-seq pipeline we used for the comparison
+  above.
 - A run survives losing a worker machine, but it stops if the computer that
-  started it does. Finished steps are kept, and you resume the run yourself.
+  started it does. On AWS that is the server machine. Finished steps are kept,
+  and you resume the run yourself.
 - The only cloud is AWS, and the only remote storage is S3.
 - There is no program for ARM Linux. On Windows it should work inside WSL2,
   but nobody has tried.
