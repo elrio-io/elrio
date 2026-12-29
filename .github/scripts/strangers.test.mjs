@@ -33,7 +33,14 @@ test('only these jobs may write, and to nothing else', () => {
   const writes = workflows.flatMap(([name, text]) =>
     [...text.matchAll(/^ +([a-z-]+): *["']?write\b|(write-all)/gm)].map((m) => `${name}: ${m[1] ?? m[2]}`),
   );
-  assert.deepEqual(writes.sort(), ['ci.yml: issues', 'ci.yml: pull-requests', 'release.yml: contents']);
+  // The release runs ci.yml, so it has to pass on what that asks for.
+  assert.deepEqual(writes.sort(), [
+    'ci.yml: issues',
+    'ci.yml: pull-requests',
+    'release.yml: contents',
+    'release.yml: issues',
+    'release.yml: pull-requests',
+  ]);
 });
 
 test("a stranger's code never runs with this repository's rights or secrets", () => {

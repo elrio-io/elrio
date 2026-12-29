@@ -4,22 +4,25 @@ name: Release
 # orchestrator machine and Linux laptops. Static, so it runs on any Linux
 # regardless of glibc. And a binary for each kind of Mac.
 #
-# The Mac programs are built on every merge once the repository is public.
-# While it is private, GitHub bills a macOS minute as ten, so they are built
-# only when this workflow is started by hand, which adds them to the release
-# of the newest commit on main.
+# A developer starts it by hand, on GitHub's Actions page: Release, then "Run
+# workflow". Merging to main releases nothing, so that a piece of work can go
+# in over several pull requests and reach people once it is whole.
 #
-# Every merge to main is a numbered release, 0.2.N, where N is the number
-# of commits on main (ARCHITECTURE.md §14.7). It carries
-# the program, a small script that keeps the worker pool's old name
-# (deploy/aws/scripts/elrio-pool), the setup's CloudFormation template
+# It releases the newest commit on main as 0.2.N, where N is the number of
+# commits on main, so numbers are skipped between releases (ARCHITECTURE.md
+# §14.3). Every check runs first, unless all have passed on that commit, and
+# nothing is published if one fails: a pull request's own run leaves some
+# checks out, and never sees the pull requests merged after it. Started on
+# another branch, it tests and builds, and publishes nothing.
+#
+# A release carries the programs, a small script that keeps the worker pool's
+# old name (deploy/aws/scripts/elrio-pool), the setup's CloudFormation template
 # and their SHA-256 checksums, which `elrio cloud up` and `upgrade` check
-# before using them, and the licence notices of what the program contains. GitHub adds to its notes the title of each pull request
-# in it, with a link: that is how people see what changed.
+# before using them, and the licence notices of what the program contains.
+# GitHub adds to its notes the title of each pull request since the last
+# release, with a link: that is how people see what changed.
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 # Each job can only read the code, unless it says otherwise.
@@ -29,23 +32,50 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
-# One release at a time, in order of merges.
+# One release at a time, in the order they were started.
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  build:
+  start:
+    # The release's number, and whether its commit still needs testing. Stops
+    # here if that commit is already released.
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # to see whether the commit has been tested
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.start.outputs.version }}
+      tested: ${{ steps.start.outputs.tested }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: The release's number
-        id: version
-        run: echo "version=0.2.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+      - id: start
+        run: |
+          node .github/scripts/release.mjs > start
+          tee -a "$GITHUB_OUTPUT" < start
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  tests:
+    needs: start
+    if: needs.start.outputs.tested != 'true'
+    uses: ./.github/workflows/ci.yml
+    # All that ci.yml's jobs ask for, or GitHub refuses to start it. The two
+    # that write do so only for a pull request or a scheduled run.
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: write
+      issues: write
+
+  build:
+    needs: start
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add x86_64-unknown-linux-musl
       - run: sudo apt-get update && sudo apt-get install -y musl-tools cmake
@@ -61,11 +91,11 @@ jobs:
       - run: pnpm --filter ui build
       - run: cargo build --release --locked -p cli --target x86_64-unknown-linux-musl
         env:
-          ELRIO_VERSION: ${{ steps.version.outputs.version }}
+          ELRIO_VERSION: ${{ needs.start.outputs.version }}
       - name: Check it is static and runs
         run: |
           file target/x86_64-unknown-linux-musl/release/elrio
-          target/x86_64-unknown-linux-musl/release/elrio --version | grep -qx "elrio ${{ steps.version.outputs.version }}"
+          target/x86_64-unknown-linux-musl/release/elrio --version | grep -qx "elrio ${{ needs.start.outputs.version }}"
       - name: Check it embeds the user interface, not the notice
         run: grep -a -c 'assets/index-' target/x86_64-unknown-linux-musl/release/elrio
       - uses: actions/upload-artifact@v4
@@ -91,15 +121,14 @@ jobs:
           path: release/
 
   mac:
-    if: ${{ github.event_name == 'workflow_dispatch' || !github.event.repository.private }}
+    needs: start
     runs-on: macos-latest
     env:
       # The oldest macOS the programs run on.
       MACOSX_DEPLOYMENT_TARGET: "12.0"
+      ELRIO_VERSION: ${{ needs.start.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
@@ -113,7 +142,6 @@ jobs:
       - run: pnpm --filter ui build
       - name: Build for Apple Silicon and Intel
         run: |
-          export ELRIO_VERSION="0.2.$(git rev-list --count HEAD)"
           mkdir release
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
             cargo build --release --locked -p cli --target "$target"
@@ -132,33 +160,25 @@ jobs:
           path: release/
 
   publish:
-    needs: [build, mac]
-    # A release needs its Linux program. It has no Mac programs when they
-    # were not asked for, but is not published if building them failed.
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.mac.result != 'failure' }}
+    needs: [start, tests, build, mac]
+    # The tests are skipped only when they have all passed on this commit.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.tests.result == 'success' || needs.start.outputs.tested == 'true') && needs.build.result == 'success' && needs.mac.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      VERSION: ${{ needs.build.outputs.version }}
+      VERSION: ${{ needs.start.outputs.version }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
           merge-multiple: true
           path: release
-      - name: Publish the release, or add the Mac programs to it
+      - name: Publish the release
         run: |
           cd release
-          if gh release view "v$VERSION" >/dev/null 2>&1; then
-            # Published when it was merged: its other files stay as they are.
-            gh release download "v$VERSION" --pattern SHA256SUMS --output old
-            { grep -v apple-darwin old || true; sha256sum elrio-*-apple-darwin; } > SHA256SUMS
-            gh release upload "v$VERSION" --clobber elrio-*-apple-darwin SHA256SUMS
-          else
-            sha256sum elrio* install.sh THIRD-PARTY-NOTICES.txt > SHA256SUMS
-            gh release create "v$VERSION" ./* --target "$GITHUB_SHA" \
-              --title "elrio $VERSION" --generate-notes --notes "Built from $GITHUB_SHA. On a laptop, install it with install.sh; on AWS, with: elrio cloud upgrade --version $VERSION"
-          fi
+          sha256sum elrio* install.sh THIRD-PARTY-NOTICES.txt > SHA256SUMS
+          gh release create "v$VERSION" ./* --target "$GITHUB_SHA" \
+            --title "elrio $VERSION" --generate-notes --notes "Built from $GITHUB_SHA. On a laptop, install it with install.sh; on AWS, with: elrio cloud upgrade --version $VERSION"
