@@ -52,7 +52,9 @@ fn runtime_error(message: String) -> ExecError {
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long a step may carry on after the kernel killed one of its tools for
-/// memory. It fails either way; this lets it log its own error first.
+/// memory. It fails either way; this lets it log its own error first, unless
+/// the kernel kills the step's own shell too, as it sometimes does on a busy
+/// machine that is slow to free the first one's memory.
 const LAST_WORDS: Duration = Duration::from_secs(10);
 
 /// Why a container runtime cannot be used.

@@ -173,10 +173,15 @@ async fn a_tool_whose_helper_ran_out_of_memory_has_time_to_say_so() {
         return;
     };
     let d = workdir();
+    // dd is killed at once, and the shell hears of it 3 s later. It starts
+    // nothing in between: on a busy machine Linux can take a moment to free a
+    // killed program's memory, and if the shell asks for some before that, as
+    // it does to start a program, Linux kills the shell too.
     let r = req(
         d.path(),
         &pinned,
-        "dd if=/dev/zero of=/dev/null bs=1G count=1 || { sleep 3; echo 'sorting chr1 failed' >&2; exit 2; }",
+        "sleep 3 & pause=$!; dd if=/dev/zero of=/dev/null bs=1G count=1 & helper=$!; \
+         wait $pause; wait $helper || { echo 'sorting chr1 failed' >&2; exit 2; }",
         256,
     );
     let (outcome, _) = run_for_a_minute(&ContainerExecutor::new(rt), r).await;
