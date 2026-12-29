@@ -72,7 +72,7 @@ interface Draft {
   project: string;
   analysis: string;
   title: string;
-  /** Start was pressed, and this form never heard what came of it. */
+  /** Start was pressed, and no answer has come. */
   starting?: true;
 }
 
@@ -407,9 +407,9 @@ function LaunchForm({
   /** A start is on its way. Only its own answer ends it: with the review's
    * check ending it too, going back and on again could start a second run. */
   const [starting, setStarting] = useState(false);
-  // The page was left or reloaded before the start was answered, so a run may
-  // have started all the same.
-  const unanswered = saved?.starting === true;
+  /** A start was asked for and its answer never came: the page was left or
+   * reloaded first, or the connection broke. A run may have started. */
+  const [unanswered, setUnanswered] = useState(saved?.starting === true);
   const [error, setError] = useState<Error>();
   const projects = useFetch("projects", (signal) => listProjects(signal));
   const [chosen, setChosen] = useState(from.project);
@@ -595,6 +595,14 @@ function LaunchForm({
       navigate(`/runs/${run}`);
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)));
+      if (e instanceof Error && isAway(e)) {
+        setUnanswered(true);
+      } else if (!unanswered) {
+        // elrio refused, so nothing started. Said here too, for a form that
+        // was left meanwhile and is opened again.
+        const now = savedDraft(draftKey);
+        if (now) saveDraft(draftKey, JSON.stringify({ ...now, starting: undefined }));
+      }
       // Not after a run started: the form would be kept once more.
       setStarting(false);
     }
@@ -689,13 +697,13 @@ function LaunchForm({
         </p>
       )}
       {unanswered && (
-        <Banner tone="warn" title="This form was already being started when you left it">
+        <Banner tone="warn" title="This form's run may have started already">
           <p data-field="unanswered" className="border-t border-warn-line px-4 py-2 text-ink-2">
-            Its run may have started. Look for it in{" "}
+            elrio was asked to start it, and its answer never came. Look for the run in{" "}
             <Link to="/" className="text-link">
               Runs
             </Link>{" "}
-            first: starting the form again starts a second run.
+            first: if it is there, starting this form again makes a second one.
           </p>
         </Banner>
       )}

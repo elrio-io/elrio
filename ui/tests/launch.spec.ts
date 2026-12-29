@@ -610,13 +610,62 @@ test("a_form_left_while_its_run_was_starting_says_so", async ({ page }) => {
   await expect.poll(() => asked).toBe(true);
   await page.reload();
   const warning = page.locator('[data-field="unanswered"]');
-  await expect(warning).toContainText("Its run may have started.");
+  await expect(warning).toContainText("its answer never came");
   await expect(warning.getByRole("link", { name: "Runs" })).toHaveAttribute("href", "/");
   // Also after a change and another look.
   await page.goto("/pipelines/fanout/1.0/start");
   await useFile(page, "samplesheet", `${fixture().s3}good/other.csv`);
   await page.reload();
   await expect(warning).toBeVisible();
+});
+
+test("an_open_form_whose_start_got_no_answer_says_its_run_may_have_started", async ({ page }) => {
+  let answer = { status: 422, json: { error: "a file changed" } };
+  await page.route("**/api/v1/runs", (route) => (route.request().method() === "POST" ? route.fulfill(answer) : route.continue()));
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
+  for (let i = 0; i < 3; i++) await next(page).click();
+  const start = page.getByRole("button", { name: "Start the run" });
+  const warning = page.locator('[data-field="unanswered"]');
+  // Refused: nothing started, now or after a reload.
+  await start.click();
+  await expect(page.getByText("a file changed")).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('[data-field="draft"]')).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await next(page).click();
+  // Lost on the way: elrio may have started it.
+  answer = { status: 504, json: { error: "no answer in time" } };
+  await start.click();
+  await expect(warning).toBeVisible();
+  await page.goBack();
+  await expect(warning).toBeVisible();
+  await page.reload();
+  await expect(warning).toBeVisible();
+});
+
+test("a_start_refused_after_the_form_was_left_leaves_no_warning", async ({ page }) => {
+  let hold: (() => void) | undefined;
+  await page.route("**/api/v1/runs", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await new Promise<void>((resolve) => (hold = resolve));
+    return route.fulfill({ status: 422, json: { error: "a file changed" } });
+  });
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
+  for (let i = 0; i < 3; i++) await next(page).click();
+  await page.getByRole("button", { name: "Start the run" }).click();
+  await expect.poll(() => hold !== undefined).toBe(true);
+  await page.locator("nav:visible").getByRole("link", { name: "Projects" }).click();
+  await expect(page.locator('[data-project="ATLAS"]')).toBeVisible();
+  const answered = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/api/v1/runs"));
+  hold?.();
+  await answered;
+  await page.waitForTimeout(300);
+  await page.goto("/pipelines/fanout/1.0/start");
+  await expect(page.locator('[data-field="draft"]')).toBeVisible();
+  await expect(page.locator('[data-field="unanswered"]')).toHaveCount(0);
 });
 
 test("an_address_opens_no_step_after_one_that_is_not_complete", async ({ page }) => {
