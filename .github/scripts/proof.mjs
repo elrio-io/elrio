@@ -1,17 +1,16 @@
 // Runs the Rust tests for CI with cargo-nextest, and records each one's result.
 //
-//   node .github/scripts/proof.mjs collect [docker|s3] [--partition <k>/<n>] [--out <file>] [--quick] [--prebuilt]
+//   node .github/scripts/proof.mjs collect [--partition <k>/<n>] [--out <file>] [--quick] [--prebuilt]
 //                                    run the Rust tests and write their results to target/proof.json;
-//                                    CI runs the S3 tests in one job and the Docker ones split over
-//                                    several (--partition); --quick leaves out the tests that
-//                                    .config/nextest.toml calls slow
+//                                    CI splits them over several machines (--partition); --quick
+//                                    leaves out the tests that .config/nextest.toml calls slow
 //   node .github/scripts/proof.mjs build <folder>
 //                                    build every Rust test once and pack the programs into <folder>
 //   node .github/scripts/proof.mjs unpack <folder>
 //                                    put them in target/, for collect --prebuilt, on another
 //                                    machine with the repository at the same path
 //   node .github/scripts/proof.mjs merge <file>...
-//                                    combine those halves into target/proof.json
+//                                    combine the machines' results into target/proof.json
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -102,7 +101,7 @@ export function merge(a, b) {
   return out;
 }
 
-/** The proof files of CI's two jobs, combined into one. */
+/** The proof files of CI's machines, combined into one. */
 export function mergeProofs(proofs) {
   const commits = new Set(proofs.map((p) => p.commit));
   if (commits.size !== 1) throw new Error(`results from different commits: ${[...commits].join(', ')}`);
@@ -189,10 +188,11 @@ function unpack(folder) {
   fs.copyFileSync(path.join(folder, packed.sources), path.join(unpacked, packed.sources));
 }
 
-/** One test run with cargo-nextest: the binaries' source files, then the tests' results. */
-function testRun({ packages, tests = [] }, env, { partition, quick, prebuilt }) {
-  const only = tests.flatMap((t) => ['--test', t]);
-  const what = `${[...packages, ...only].join(' ')} (${Object.keys(env).join(' ')})`;
+/** cargo's names for the tests of a run. */
+const cargoArgs = ({ packages, tests = [] }) => [...packages, ...tests.flatMap((t) => ['--test', t])];
+
+/** nextest's options that choose the tests of a run. */
+export function testArgs({ packages, tests = [] }, { quick, prebuilt }) {
   // Built tests are chosen by name: cargo's own options would build again.
   const args = prebuilt
     ? [
@@ -200,17 +200,25 @@ function testRun({ packages, tests = [] }, env, { partition, quick, prebuilt }) 
         '--binaries-metadata', path.join(unpacked, 'binaries-metadata.json'),
         ...(tests.length ? ['-E', tests.map((t) => `binary(=${t})`).join(' + ')] : []),
       ]
-    : [...packages, ...only];
+    : cargoArgs({ packages, tests });
   if (!quick) args.push('--ignore-default-filter');
+  return args;
+}
+
+/** One test run with cargo-nextest: the binaries' source files, then the tests' results. */
+function testRun(run, { partition, quick, prebuilt }) {
+  const { env } = run;
+  const what = `${cargoArgs(run).join(' ')} (${Object.keys(env).join(' ')})`;
+  const args = testArgs(run, { quick, prebuilt });
   const artifacts = prebuilt
     ? new Map(JSON.parse(fs.readFileSync(path.join(unpacked, packed.sources), 'utf8')))
-    : timed(`build ${what}`, () => build([...packages, ...only], env));
+    : timed(`build ${what}`, () => build(cargoArgs(run), env));
   const suites = suitesFrom(nextest(['list', ...args, '--profile', 'proof', '--message-format', 'json'], env), artifacts, repoRoot);
   const junit = path.join(repoRoot, 'target/nextest/proof/junit.xml');
   fs.rmSync(junit, { force: true });
   // nextest's output goes straight to the log: each test as it ends, slow ones flagged.
   const { status } = timed(`run ${what}`, () =>
-    spawnSync('cargo-nextest', ['nextest', 'run', ...args, '--profile', 'proof', ...(partition ? ['--partition', `hash:${partition}`] : [])], {
+    spawnSync('cargo-nextest', ['nextest', 'run', ...args, '--profile', 'proof', ...(partition ? ['--partition', `hash:${partition}`, '--no-tests=pass'] : [])], {
       cwd: repoRoot,
       env: { ...process.env, ...env },
       stdio: 'inherit',
@@ -225,28 +233,20 @@ function testRun({ packages, tests = [] }, env, { partition, quick, prebuilt }) 
 }
 
 /**
- * The test files that need S3, by name: those that read ELRIO_TEST_S3. Found
- * rather than listed, because without it their tests return early and count
- * as passed, so a file left off a list would never be noticed.
+ * What to run: every test once, with Docker and, where LocalStack is set up,
+ * with S3. A test that needs S3 returns early without it and counts as
+ * passed, so giving S3 to all of them leaves none out. The tests in these two
+ * files keep all their results in S3 when they have it, so they run again
+ * without it, as elrio does on a laptop.
  */
-export function s3Tests(root = repoRoot) {
-  const crates = path.join(root, 'crates');
-  const files = fs
-    .globSync('*/tests/*.rs', { cwd: crates })
-    .filter((f) => fs.readFileSync(path.join(crates, f), 'utf8').includes('ELRIO_TEST_S3'));
-  return [...new Set(files.map((f) => path.basename(f, '.rs')))].sort();
+export function runsFor({ s3 }) {
+  const docker = { ELRIO_TEST_DOCKER: '1' };
+  if (!s3) return [{ packages: everything, env: docker }];
+  return [
+    { packages: everything, env: { ...docker, ELRIO_TEST_S3: '1' } },
+    { packages: ['--locked', '-p', 'cli'], tests: ['acceptance', 'distributed'], env: docker },
+  ];
 }
-
-/** The two runs: the whole workspace with Docker, and the S3 tests against LocalStack. */
-const halves = {
-  docker: (options) => testRun({ packages: everything }, { ELRIO_TEST_DOCKER: '1' }, options),
-  s3: ({ quick, prebuilt }) =>
-    testRun(
-      { packages: ['--locked', '-p', 'cas', '-p', 'cli', '-p', 'engine'], tests: s3Tests() },
-      { ELRIO_TEST_S3: '1' },
-      { quick, prebuilt },
-    ),
-};
 
 /** Writes the results, and fails if any test failed. */
 function write(proof, file) {
@@ -261,9 +261,9 @@ function write(proof, file) {
 }
 
 /**
- * `collect [docker|s3] [--partition <k>/<n>] [--out <file>] [--quick] [--prebuilt]`: one half, or
- * both (S3 only when LocalStack is set up). `--partition 2/3` runs the second
- * of three parts of the Docker half, so CI can run the parts at once.
+ * `collect [--partition <k>/<n>] [--out <file>] [--quick] [--prebuilt]`: runs the tests, with S3
+ * when LocalStack is set up. `--partition 2/3` runs the second of three parts,
+ * so that CI can run the parts at once.
  */
 function collect(args) {
   const outAt = args.indexOf('--out');
@@ -273,16 +273,12 @@ function collect(args) {
   if (partition !== undefined && !/^[1-9]\d*\/[1-9]\d*$/.test(partition)) {
     throw new Error(`--partition takes <k>/<n>, such as 2/3, not ${partition}`);
   }
-  const which = args.find((a) => Object.hasOwn(halves, a));
-  const docker = !which || which === 'docker';
-  const s3 = which ? which === 's3' : Boolean(process.env.AWS_ENDPOINT_URL);
+  const s3 = Boolean(process.env.AWS_ENDPOINT_URL);
   const options = { partition, quick: args.includes('--quick'), prebuilt: args.includes('--prebuilt') };
-  let results = {};
-  if (docker) results = merge(results, halves.docker(options));
-  if (s3) results = merge(results, halves.s3(options));
+  const results = runsFor({ s3 }).reduce((all, run) => merge(all, testRun(run, options)), {});
   const commit =
     process.env.GITHUB_SHA ?? execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
-  write({ commit, time: new Date().toISOString(), environment: { docker, s3 }, results }, out);
+  write({ commit, time: new Date().toISOString(), environment: { docker: true, s3 }, results }, out);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -294,7 +290,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     write(mergeProofs(process.argv.slice(3).map((f) => JSON.parse(fs.readFileSync(f, 'utf8')))), proofFile);
   }
   else {
-    console.error('usage: node .github/scripts/proof.mjs collect [docker|s3] [--partition <k>/<n>] [--out <file>] [--quick] [--prebuilt] | build <folder> | unpack <folder> | merge <file>...');
+    console.error('usage: node .github/scripts/proof.mjs collect [--partition <k>/<n>] [--out <file>] [--quick] [--prebuilt] | build <folder> | unpack <folder> | merge <file>...');
     process.exit(2);
   }
 }

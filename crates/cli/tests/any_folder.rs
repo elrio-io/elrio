@@ -180,7 +180,7 @@ fn results_kept_in_a_folder_before_are_still_used() {
 #[test]
 fn turning_on_s3_copies_the_results_in_earlier_folders_too() {
     let Some(base) = testkit::s3_base() else {
-        return; // run by CI's proof job, which sets ELRIO_TEST_S3
+        return; // run by CI, which sets ELRIO_TEST_S3
     };
     let cas = format!("{}/{}", base.trim_end_matches('/'), ulid::Ulid::generate());
     let laptop = Laptop::new();

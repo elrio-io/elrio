@@ -1236,7 +1236,7 @@ Additions:
 No templating or ORM crates. The only HTTP server is `elrio serve`.
 
 Tools that build or test elrio but are not part of it: `cargo-nextest`
-runs the Rust tests in CI's proof jobs, from programs its `build` job packs
+runs the Rust tests in CI, from programs its `build` job packs
 once for all of them, because it runs every test binary at once where `cargo test` runs them one
 after another. Its version is pinned in `.github/workflows/ci.yml`, and its
 settings are in `.config/nextest.toml`. Plain
@@ -1539,8 +1539,8 @@ and `cancel_orphans` never runs late. The scale hook runs only after the
 database has answered.
 
 **Versions.** `core_types::VERSION` is the release number CI builds in
-(`ELRIO_VERSION`, `0.2.N` for the Nth commit on `main`), or the crate
-version with `-dev`. `RunStarted.engine_version` records it. Every job in
+(`ELRIO_VERSION`, the one after the last release's, such as `0.2.5`), or the
+crate version with `-dev`. `RunStarted.engine_version` records it. Every job in
 `elrio_tasks` carries the `version` of the process that queued it, and
 `claim_with` takes only jobs of the worker's own version (or `''`, queued
 before versions), so a run finishes on the version it started with across
@@ -3125,3 +3125,8 @@ Hijacked releases have mostly been found within days. Install scripts run only
 for packages we list. Fixes arrive a week later, unless an exception names one
 version. For the same reason `ui/` ships few libraries, and we write small
 things ourselves.
+
+**Rust package versions wait 7 days too.** CI refuses a pull request whose
+`Cargo.lock` gains a newer one (`.github/scripts/crate-ages.mjs`). On
+2026-12-29 an update that Dependabot described as `tokio` 1.55.0 locked 1.55.1,
+which was 2 days old.

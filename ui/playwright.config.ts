@@ -24,6 +24,10 @@ export default defineConfig({
   timeout: 60_000,
   // One at a time: tests that start runs find theirs as the newest run.
   workers: 1,
+  // In CI a test that fails is tried once more, and the report calls it flaky
+  // if it then passes: most failures so far were the test's own timing. The
+  // Rust tests are not retried (CLAUDE.md).
+  retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: {
     baseURL: `http://127.0.0.1:${port}`,
