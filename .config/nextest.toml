@@ -13,7 +13,7 @@ slow-timeout = "30s"
 # The first line's build containers, up to a 1.4 GB R image, or fetch software.
 # The others wait up to a minute for elrio to give up on something.
 default-filter = '''not (
-  binary(=expression) + binary(=variants) + binary(=pixi)
+  binary(=expression) + binary(=variants) + (binary(=pixi) & package(=cli))
   + test(=the_rnaseq_pipeline_can_be_added_to_the_catalogue)
   + test(=a_launch_that_did_not_start_never_starts_later)
   + test(=a_launch_with_a_large_image_is_given_time_to_start)

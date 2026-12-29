@@ -11,11 +11,11 @@ import { checksFor } from './changes.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const needed = (...files) => Object.entries(checksFor(files)).filter(([, on]) => on).map(([check]) => check);
-/** The tests that .config/nextest.toml leaves out: each one's file, and its name or its file's. */
+/** The tests that .config/nextest.toml leaves out: the files each entry matches, and its name. */
 const sources = ['cli', 'engine'].flatMap((c) => fs.readdirSync(path.join(root, 'crates', c, 'tests')).filter((f) => f.endsWith('.rs')).map((f) => `crates/${c}/tests/${f}`));
 const filter = fs.readFileSync(path.join(root, '.config/nextest.toml'), 'utf8').match(/^default-filter = '''([\s\S]*?)'''/m)?.[1] ?? '';
-const slowTests = [...filter.matchAll(/\b(binary|test)\(=(\w+)\)/g)].map(([, kind, name]) => [
-  sources.find((f) => (kind === 'binary' ? f.endsWith(`/${name}.rs`) : fs.readFileSync(path.join(root, f), 'utf8').includes(`fn ${name}()`))),
+const slowTests = [...filter.matchAll(/\b(binary|test)\(=(\w+)\)(?: & package\(=(\w+)\))?/g)].map(([, kind, name, crate = '\\w+']) => [
+  sources.filter((f) => new RegExp(`^crates/${crate}/`).test(f) && (kind === 'binary' ? f.endsWith(`/${name}.rs`) : fs.readFileSync(path.join(root, f), 'utf8').includes(`fn ${name}()`))),
   name,
 ]);
 const everything = ['rust', 'slow', 'ui', 'docs', 'aws'];
@@ -63,7 +63,7 @@ test('the slow tests run when they, or what they cover, change', () => {
     'crates/cli/src/mcp.rs',
     'crates/engine/src/migrations.rs',
     'crates/engine/migrations/0003_new.sql',
-    ...slowTests.map(([file]) => file),
+    ...slowTests.flatMap(([files]) => files),
   ]) {
     assert.ok(needed(f).includes('slow'), f);
   }
@@ -72,9 +72,10 @@ test('the slow tests run when they, or what they cover, change', () => {
 test('the tests left out of a pull request exist, and are none of those that protect results', () => {
   // A name that matches nothing would leave its test in, without a word.
   assert.ok(slowTests.length > 5);
-  for (const [file, name] of slowTests) {
-    assert.ok(file, `no test is called ${name}`);
-    assert.doesNotMatch(`${file} ${name}`, /acceptance|distributed|machine_faults|failures|reuse|criterion|sigkill/);
+  for (const [files, name] of slowTests) {
+    // One that matches two files would leave out more than it means to.
+    assert.equal(files.length, 1, `${name} matches ${files.join(' and ') || 'nothing'}`);
+    assert.doesNotMatch(`${files[0]} ${name}`, /acceptance|distributed|machine_faults|failures|reuse|criterion|sigkill/);
   }
 });
 
