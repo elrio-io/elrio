@@ -376,7 +376,8 @@ fn elrio_pipelines_lists_each_pipeline_and_its_inputs() {
     assert_eq!(
         v["options"],
         json!([
-            { "option": "--samplesheet", "samplesheet": "samples", "must_be_given": true },
+            { "option": "--samplesheet", "samplesheet": "samples", "must_be_given": true,
+              "columns": [{ "name": "sample", "kind": "key" }, { "name": "text", "kind": "file" }] },
             { "option": "--header", "input": "header", "must_be_given": true }
         ])
     );

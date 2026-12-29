@@ -64,6 +64,9 @@ pub struct LaunchOption {
     /// pipeline allows that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_folder: Option<core_types::spec::FromFolder>,
+    /// For a samplesheet: its columns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<crate::sheets::SheetColumn>,
 }
 
 /// A pipeline in the catalogue, as `elrio pipelines` lists it.
@@ -170,6 +173,7 @@ pub fn launch_options(spec: &Spec, reserved: &[&str]) -> Result<Vec<LaunchOption
             must_be_given: table.path.is_none(),
             default: table.path.clone(),
             from_folder: table.from_folder,
+            columns: crate::sheets::columns(spec, name),
         });
     }
     for (name, input) in &spec.inputs {
@@ -180,6 +184,7 @@ pub fn launch_options(spec: &Spec, reserved: &[&str]) -> Result<Vec<LaunchOption
             must_be_given: input.path.is_none(),
             default: input.path.clone(),
             from_folder: None,
+            columns: Vec::new(),
         });
     }
     for (i, o) in options.iter().enumerate() {

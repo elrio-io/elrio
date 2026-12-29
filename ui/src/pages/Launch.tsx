@@ -27,7 +27,7 @@ import {
   type Permissions,
   type RunView,
 } from "../api/client";
-import type { LaunchOption } from "../api/types";
+import type { LaunchOption, SheetColumn } from "../api/types";
 import { isAway, useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
@@ -100,6 +100,30 @@ function optionOf(options: LaunchOption[], p: LaunchProblem): string | undefined
   return o?.option.replace(/^--/, "");
 }
 
+/** What a samplesheet's column holds. */
+function holds(c: SheetColumn): string {
+  if (c.kind === "key") return "a name for the row. Rows with the same name run together, such as two lanes of one sample";
+  if (c.kind === "file") return "a file: its s3:// address, or its path from the samplesheet's folder";
+  const choices = (c.choices ?? []).map((v) => v || "nothing");
+  if (choices.length === 0) return "a value that the pipeline uses";
+  return choices.length === 1 ? choices[0]! : `${choices.slice(0, -1).join(", ")} or ${choices[choices.length - 1]}`;
+}
+
+function Columns({ columns }: { columns: SheetColumn[] }) {
+  return (
+    <div data-field="columns" className="grid gap-1 rounded-md bg-subtle px-3 py-2">
+      <p>Its first line must name these columns:</p>
+      <ul className="grid gap-1">
+        {columns.map((c) => (
+          <li key={c.name} data-column={c.name} className="text-ink-2">
+            <span className="font-mono font-semibold text-ink">{c.name}</span>: {holds(c)}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function OptionField({
   option,
   value,
@@ -131,12 +155,11 @@ function OptionField({
   const id = `option-${name}`;
   const [browsing, setBrowsing] = useState<{ start: string } | { problem: string }>();
   const cannot = browsing && "problem" in browsing ? [browsing.problem] : [];
-  const hint = `${option.samplesheet ? "A table, one row per task, as a CSV file. " : ""}${
-    option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required."
-  }`;
+  const hint = option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required.";
+  const label = option.samplesheet == null ? name : building ? "FASTQ files in S3" : "CSV file in S3";
   if (kept) {
     return (
-      <Field id={id} option={name} label={name} hint={hint} problems={problems}>
+      <Field id={id} option={name} label="Rows" hint={hint} problems={problems}>
         <div data-field="kept-sheet" className="flex flex-wrap items-center gap-3">
           <span id={id}>
             The samplesheet built for {kept.run}: {kept.rows} {kept.rows === 1 ? "row" : "rows"}
@@ -147,7 +170,7 @@ function OptionField({
     );
   }
   return (
-    <Field id={id} option={name} label={name} hint={hint} problems={building ? problems : [...problems, ...cannot]}>
+    <Field id={id} option={name} label={label} hint={hint} problems={building ? problems : [...problems, ...cannot]}>
       {option.samplesheet != null && option.from_folder != null && (
         <div role="radiogroup" aria-label={`How to give ${name}`} className="flex flex-wrap gap-x-4 gap-y-1">
           <label className="flex items-center gap-1.5">
@@ -160,6 +183,7 @@ function OptionField({
           </label>
         </div>
       )}
+      {!building && (option.columns ?? []).length > 0 && <Columns columns={option.columns ?? []} />}
       {building && <SheetBuilder pipeline={pipeline} option={name} sheet={sheet ?? undefined} onChange={onSheet} />}
       <div className={cx("flex gap-2", building && "hidden")}>
         <input
@@ -250,7 +274,7 @@ function stepsFor(options: LaunchOption[]): WizardStep[] {
   const sheets = options.filter((o) => o.samplesheet != null);
   const inputs = options.filter((o) => o.samplesheet == null);
   return [
-    ...sheets.map((o) => ({ key: `sheet:${nameOf(o)}`, label: nameOf(o), options: [o] })),
+    ...sheets.map((o) => ({ key: `sheet:${nameOf(o)}`, label: sheets.length === 1 ? "Samplesheet" : `Samplesheet ${nameOf(o)}`, options: [o] })),
     ...(inputs.length ? [{ key: "inputs", label: "Inputs", options: inputs }] : []),
     { key: "review", label: "Review", options: [] },
     { key: "start", label: "Start", options: [] },
@@ -643,10 +667,9 @@ function LaunchForm({
           {step?.key.startsWith("sheet:") && (
             <>
               <div>
-                <h2 className="font-mono text-md font-semibold">{step.label}</h2>
+                <h2 className="text-md font-semibold">{step.label}</h2>
                 <p className="text-ink-2">
-                  A table, one row per task: a CSV file in S3
-                  {step.options[0]?.from_folder ? ", or rows built from a folder of FASTQ files" : ""}.
+                  A table with a row for each <Mono>{step.options[0]?.columns?.find((c) => c.kind === "key")?.name ?? "sample"}</Mono>.
                 </p>
               </div>
               {step.options.map(field)}

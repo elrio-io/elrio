@@ -35,8 +35,8 @@ test("a_launch_form_has_a_step_for_each_kind_of_input", async ({ page }) => {
   await expect(page).toHaveURL(/\/pipelines\/fanout\/1\.0\/start$/);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Start fanout 1.0");
   // Polled: the steps appear once the pipeline has loaded.
-  await expect.poll(() => steps(page)).toEqual(["samplesheet", "Inputs", "Review", "Start"]);
-  await expect(current(page)).toHaveAttribute("data-step-name", "samplesheet");
+  await expect.poll(() => steps(page)).toEqual(["Samplesheet", "Inputs", "Review", "Start"]);
+  await expect(current(page)).toHaveAttribute("data-step-name", "Samplesheet");
   // Not every pipeline takes a table: this one starts from its inputs.
   await page.goto("/pipelines/gated/1.0/start");
   // Polled: the steps appear once the pipeline has loaded.
@@ -52,7 +52,7 @@ test("only_s3_locations_are_accepted", async ({ page }) => {
   await expect(field(page, "samplesheet").getByRole("alert")).toHaveText(
     "Give an s3:// location, such as s3://lab-data/2026-11-10/samples.csv",
   );
-  await expect(current(page)).toHaveAttribute("data-step-name", "samplesheet");
+  await expect(current(page)).toHaveAttribute("data-step-name", "Samplesheet");
 });
 
 test("a_file_can_be_chosen_by_browsing_s3", async ({ page }) => {
@@ -165,7 +165,7 @@ test("starting_is_off_without_allow_launch_but_the_form_still_checks", async ({ 
   await page.goto(`${f.url_no_launch}/pipelines/fanout/1.0/start`);
   // Said before any work goes into the form.
   await expect(page.getByText("Starting runs is switched off")).toBeVisible();
-  await expect(current(page)).toHaveAttribute("data-step-name", "samplesheet");
+  await expect(current(page)).toHaveAttribute("data-step-name", "Samplesheet");
   await useFile(page, "samplesheet", `${f.s3}good/samples.csv`);
   await next(page).click();
   await next(page).click();
@@ -225,13 +225,13 @@ test("next_waits_until_nothing_is_missing", async ({ page }) => {
   await expect(sheet.locator("[data-row]")).toHaveCount(2);
   await next(page).click();
   await expect(sheet.getByRole("alert")).toHaveText("2 rows need a mode");
-  await expect(current(page)).toHaveAttribute("data-step-name", "samplesheet");
+  await expect(current(page)).toHaveAttribute("data-step-name", "Samplesheet");
   await sheet.getByLabel("Set mode for every row").selectOption("upper");
   await next(page).click();
   await expect(current(page)).toHaveAttribute("data-step-name", "Inputs");
   // A finished step can be gone back to.
-  await page.locator('[data-field="steps"]').getByRole("button", { name: /samplesheet/ }).click();
-  await expect(current(page)).toHaveAttribute("data-step-name", "samplesheet");
+  await page.locator('[data-field="steps"]').getByRole("button", { name: /Samplesheet/ }).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Samplesheet");
   await expect(sheet.locator("[data-row]")).toHaveCount(2);
 });
 
@@ -531,4 +531,18 @@ test("a_check_that_answers_after_a_change_is_not_used", async ({ page }) => {
   await next(page).click();
   await expect(page.locator('[data-field="problems"]')).toContainText("is empty");
   await expect(page.locator('[data-field="preview"]')).toHaveCount(0);
+});
+
+test("the_form_says_which_columns_a_samplesheet_has", async ({ page }) => {
+  await page.goto("/pipelines/fanout/1.0/start");
+  const sheet = field(page, "samplesheet");
+  await expect(page.getByText("A table with a row for each sample.")).toBeVisible();
+  await expect(sheet.locator("[data-column]")).toHaveText([
+    /^sample: a name for the row/,
+    "reads: a file: its s3:// address, or its path from the samplesheet's folder",
+    /^mode: /,
+  ]);
+  // Built from a folder, the rows have the columns already.
+  await sheet.getByRole("radio", { name: "Build it from a folder of FASTQ files" }).check();
+  await expect(sheet.locator("[data-column]")).toHaveCount(0);
 });

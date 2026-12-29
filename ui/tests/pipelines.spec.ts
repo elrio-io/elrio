@@ -19,8 +19,8 @@ test("the_pipelines_page_lists_every_pipeline_and_its_versions", async ({ page }
   await expect(fanout.locator('[data-version="2.0"]')).not.toContainText("default");
   // What a launch needs: the samplesheet and the prefix, which has a file
   // of its own in the pipeline.
-  await expect(fanout.locator('[data-version="1.0"]')).toContainText("--samplesheet");
-  await expect(fanout.locator('[data-version="1.0"]')).toContainText("--prefix");
+  await expect(fanout.locator('[data-version="1.0"]')).toContainText("samplesheet");
+  await expect(fanout.locator('[data-version="1.0"]')).toContainText("prefix");
   await expect(page.locator('[data-pipeline="gated"]')).toBeVisible();
   await fanout.locator('[data-version="2.0"]').getByRole("link", { name: "Graph of steps" }).click();
   await expect(page).toHaveURL(/\/pipelines\/fanout\/2\.0$/);
@@ -131,4 +131,14 @@ test("only_an_admin_sees_how_to_add_a_version", async ({ page }) => {
   await signIn(page, "/pipelines", "sam@example.com");
   await expect(page.locator('[data-pipeline="fanout"]')).toBeVisible();
   await expect(page.locator('[data-field="add-version"]')).toHaveCount(0);
+});
+
+test("a_pipeline_says_what_a_run_needs_in_words", async ({ page }) => {
+  await page.goto("/pipelines");
+  const needs = page.locator('[data-field="needs"]');
+  await expect(needs.filter({ hasText: "sample, reads" }).first()).toHaveText(
+    "A run needs nothing from you. The pipeline has its own samplesheet (columns sample, reads, mode) and prefix, which you can replace.",
+  );
+  await expect(page.locator('[data-pipeline="gated"]').locator(needs)).toHaveText("A run needs data.");
+  await expect(page.locator("main")).not.toContainText("--samplesheet");
 });

@@ -1944,7 +1944,9 @@ name. A `LaunchRequest` may give `tables: {option: csv}` instead of a location:
 `<store>/samplesheets/<digest>.csv`, so the lockfile's `samplesheets`
 names its fingerprint. `elrio mcp` has `table_from_folder`, and
 `preview_launch` takes `tables`. `LaunchOption.from_folder` tells the
-launch wizard which tables offer it.
+launch wizard which tables offer it, and `LaunchOption.columns` (the same
+`columns(spec, table)`) lets the form and the Pipelines page name the columns
+that a samplesheet needs.
 
 **Tasks, not samples**.
 The API and the interface add no noun to a pipeline: a step instance is a

@@ -2,7 +2,7 @@
 // where each came from, and what a launch of it needs.
 import { useState, type FormEvent } from "react";
 import { addVersion, allowed, getPermissions, listPipelines, whyNotStart, type PipelineListing } from "../api/client";
-import type { PipelineSource } from "../api/types";
+import type { LaunchOption, PipelineSource } from "../api/types";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { Badge } from "../components/ui/Badge";
@@ -15,6 +15,38 @@ export function source(s: PipelineSource): string {
   if (s.type === "local") return `the folder ${s.path}`;
   const folder = s.folder ? `//${s.folder}` : "";
   return `${s.repository}${folder}, ${s.asked_for} (commit ${s.commit.slice(0, 12)})`;
+}
+
+/** What a run of a pipeline needs, and what the pipeline brings itself. */
+function Needs({ options }: { options: LaunchOption[] }) {
+  const sheets = options.filter((o) => o.samplesheet != null).length;
+  const list = (some: LaunchOption[], a: string) =>
+    some.map((o, i) => (
+      <span key={o.option}>
+        {i > 0 && (i === some.length - 1 ? " and " : ", ")}
+        {o.samplesheet == null ? (
+          <Mono>{o.option.replace(/^--/, "")}</Mono>
+        ) : (
+          <>
+            {a}samplesheet{" "}
+            {sheets > 1 && (
+              <>
+                <Mono>{o.samplesheet}</Mono>{" "}
+              </>
+            )}
+            (columns <Mono>{(o.columns ?? []).map((c) => c.name).join(", ")}</Mono>)
+          </>
+        )}
+      </span>
+    ));
+  const needed = options.filter((o) => o.must_be_given);
+  const own = options.filter((o) => !o.must_be_given);
+  return (
+    <p data-field="needs" className="text-ink-2">
+      {needed.length > 0 ? <>A run needs {list(needed, "a ")}.</> : "A run needs nothing from you."}
+      {own.length > 0 && <> The pipeline has its own {list(own, "")}, which you can replace.</>}
+    </p>
+  );
 }
 
 function Versions({ p, start }: { p: PipelineListing; start: boolean }) {
@@ -39,17 +71,7 @@ function Versions({ p, start }: { p: PipelineListing; start: boolean }) {
             {v.error ? (
               <p className="wrap-anywhere text-bad-ink">Cannot be launched: {v.error}</p>
             ) : (
-              <p className="text-ink-2">
-                A launch takes{" "}
-                {v.options.map((o, i) => (
-                  <span key={o.option}>
-                    {i > 0 && ", "}
-                    <Mono>{o.option}</Mono>
-                    {o.must_be_given ? " (required)" : ""}
-                  </span>
-                ))}
-                {v.options.length === 0 && "no options"}.
-              </p>
+              <Needs options={v.options} />
             )}
           </li>
         );

@@ -82,7 +82,8 @@ Without `--allow-launch` the pages only show things. That is the default so that
 can leave the pages open, or show them to others, without worrying that somebody
 starts a run.
 
-To start a run, open a pipeline and press Start a run. Inputs you choose there have
+To start a run, open a pipeline and press Start a run. The form names the columns that
+the pipeline's samplesheet needs, and the values each may have. Inputs you choose there have
 to be in S3. Browse looks through a bucket once you have typed its address, such as
 `s3://lab-data/`, because elrio doesn't ask S3 which buckets you have. The next time, it
 opens the folder you looked in last. If the pipeline [allows it](writing-pipelines.md#name-the-inputs), you can
