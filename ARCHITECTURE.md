@@ -3051,3 +3051,8 @@ Hijacked releases have mostly been found within days. Install scripts run only
 for packages we list. Fixes arrive a week later, unless an exception names one
 version. For the same reason `ui/` ships few libraries, and we write small
 things ourselves.
+
+**Rust package versions wait 7 days too.** CI refuses a pull request whose
+`Cargo.lock` gains a newer one (`.github/scripts/crate-ages.mjs`). On
+2026-12-29 an update that Dependabot described as `tokio` 1.55.0 locked 1.55.1,
+which was 2 days old.

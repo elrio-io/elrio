@@ -13,7 +13,9 @@ export function app(): cdk.App {
     context: { "aws:cdk:enable-path-metadata": true },
   });
   // Every resource carries this tag: cost allocation and the strays check.
-  cdk.Tags.of(app).add("project", "elrio");
+  // Not the budget, which costs nothing: the elrio-install role may not tag
+  // one, so an upgrade would fail until an admin had changed the role.
+  cdk.Tags.of(app).add("project", "elrio", { excludeResourceTypes: ["AWS::Budgets::Budget"] });
   // The construct's name stays "Elrio" whatever the install is called: the
   // logical IDs are made from it, and the first install was made with it.
   new ElrioStack(app, "Elrio", {
