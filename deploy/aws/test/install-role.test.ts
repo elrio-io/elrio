@@ -96,3 +96,23 @@ test("the install role may make every kind of resource the setup has", () => {
     assert.ok(services.has(service[name]), `the role may use ${service[name]} for ${t}`);
   }
 });
+
+// AWS refuses to make or change a resource whose tags the role may not set,
+// and then the whole install or upgrade fails. An update of aws-cdk-lib can
+// start tagging another kind of resource, as 2.279.0 did with the budget.
+test("the install role may set the tags of every resource that has them", () => {
+  const right: Record<string, string> = {
+    EC2: "ec2:CreateTags", S3: "s3:PutBucketTagging", RDS: "rds:AddTagsToResource", IAM: "iam:TagRole",
+    SecretsManager: "secretsmanager:TagResource", Cognito: "cognito-idp:TagResource",
+    ElasticLoadBalancingV2: "elasticloadbalancing:AddTags", CertificateManager: "acm:AddTagsToCertificate",
+    Budgets: "budgets:TagResource",
+  };
+  const mayUse = allowed(install).flatMap(actions);
+  const tagged = Object.values(template().Resources as Record<string, { Type: string; Properties?: object }>)
+    .filter((r) => Object.keys(r.Properties ?? {}).some((p) => /^(\w*Tags|TagSpecifications)$/.test(p)))
+    .map((r) => (r.Type === "AWS::IAM::InstanceProfile" ? "iam:TagInstanceProfile" : right[r.Type.split("::")[1]] ?? `a right to tag ${r.Type}`));
+  assert.ok(new Set(tagged).size > 5, `found the tags: ${[...new Set(tagged)]}`);
+  for (const need of new Set(tagged)) {
+    assert.ok(mayUse.some((a) => a === need || (a.endsWith("*") && need.startsWith(a.slice(0, -1)))), `the role may use ${need}`);
+  }
+});
