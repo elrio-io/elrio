@@ -315,7 +315,20 @@ export function Launch() {
   const like = useFetch(`like:${name}:${version}:${run ?? ""}`, (signal) => (run ? likeRun(run, name, version, signal) : Promise.resolve(null)));
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const [round, setRound] = useState(0);
-  if ((like.data === undefined && !like.error) || (!permissions.data && !permissions.error)) return <Loading />;
+  // What is filled in is kept for one person, so the form waits to know who.
+  if (!permissions.data && permissions.error) {
+    return (
+      <section className="grid gap-4">
+        <PageHeader title={`Start ${name} ${version}`} />
+        <Banner tone="warn" title="This page can't tell who you are just now, so the form is not open yet.">
+          <p className="border-t border-warn-line px-4 py-2 text-ink-2">
+            {permissions.error.message}. {isAway(permissions.error) ? "This page keeps trying." : "Reload the page to try again."}
+          </p>
+        </Banner>
+      </section>
+    );
+  }
+  if ((like.data === undefined && !like.error) || !permissions.data) return <Loading />;
   // It is asked for again until there is an answer. An empty form meanwhile
   // would start a run on the pipeline's own files.
   if (like.data === undefined && like.error && isAway(like.error)) {
@@ -333,11 +346,14 @@ export function Launch() {
       </section>
     );
   }
-  // Each person's own: two may use one browser, one after the other.
-  const draftKey = ["elrio:start", permissions.data?.account?.number ?? "", name, version, run ?? "", search.get("analysis") ?? ""].join(":");
+  // Each person's own: two may use one browser, one after the other. A form
+  // that opened empty, because its run could not be read, is not one that was
+  // filled in from that run.
+  const from = run ? `${run}${like.data ? "" : " unread"}` : "";
+  const draftKey = ["elrio:start", permissions.data.account?.number ?? "", name, version, from, search.get("analysis") ?? ""].join(":");
   return (
     <LaunchForm
-      key={`${draftKey}:${like.data ? "filled" : "empty"}:${round}`}
+      key={`${draftKey}:${round}`}
       like={like.data ?? undefined}
       likeError={like.error}
       permissions={permissions.data}
@@ -384,7 +400,11 @@ function LaunchForm({
   const [problems, setProblems] = useState<Record<string, string[]>>({});
   const [general, setGeneral] = useState<string[]>([]);
   const [preview, setPreview] = useState<LaunchPreview>();
+  /** A check is on its way. */
   const [busy, setBusy] = useState(false);
+  /** A start is on its way. Only its own answer ends it: with the review's
+   * check ending it too, going back and on again could start a second run. */
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<Error>();
   const projects = useFetch("projects", (signal) => listProjects(signal));
   const [chosen, setChosen] = useState(from.project);
@@ -434,7 +454,11 @@ function LaunchForm({
 
   // The step in the address, but none after one that is not complete, or
   // Start before the check: an address can be opened with an empty form.
-  const asked = Math.max(0, steps.findIndex((s) => s.key === search.get("step")));
+  // A form with nothing kept opens at its first step, whatever the address
+  // says: Back from a run that has just started would otherwise lead to a
+  // review of the pipeline's own files, ready to start.
+  const [opening, setOpening] = useState(!saved && search.has("step"));
+  const asked = opening ? 0 : Math.max(0, steps.findIndex((s) => s.key === search.get("step")));
   const gap = steps.findIndex((s) => s.options.some((o) => local(o).problem !== undefined));
   const last = gap >= 0 ? gap : preview ? steps.length - 1 : steps.length - 2;
   const at = Math.min(asked, last);
@@ -509,6 +533,12 @@ function LaunchForm({
   useEffect(() => {
     if (moved) move.current(at, true);
   }, [moved, at]);
+  const named = search.has("step");
+  useEffect(() => {
+    if (!opening) return;
+    if (named) move.current(0, true);
+    else setOpening(false);
+  }, [opening, named]);
 
   const draft = JSON.stringify({ values, sheets, kept, project: chosen, analysis: analysisChosen, title } satisfies Draft);
   const untouched = draft === JSON.stringify(empty);
@@ -550,8 +580,8 @@ function LaunchForm({
   };
 
   const start = async () => {
-    if (!preview) return;
-    setBusy(true);
+    if (!preview || starting) return;
+    setStarting(true);
     setError(undefined);
     try {
       const run = await startLaunch(preview.preview, analysis ? { analysis: analysis.number, title } : { project, title });
@@ -561,7 +591,7 @@ function LaunchForm({
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)));
     } finally {
-      setBusy(false);
+      setStarting(false);
     }
   };
 
@@ -643,6 +673,7 @@ function LaunchForm({
           As you left it in this tab.
           <Button
             variant="quiet"
+            disabled={starting}
             onClick={() => {
               goTo(0, true);
               onStartAgain();
@@ -830,7 +861,7 @@ function LaunchForm({
                 </div>
               )}
               {error && <Problem error={error} />}
-              <Button variant="primary" onClick={() => void start()} disabled={busy || !preview.can_start || whyNot !== undefined}>
+              <Button variant="primary" onClick={() => void start()} disabled={busy || starting || !preview.can_start || whyNot !== undefined}>
                 Start the run
               </Button>
             </div>
@@ -851,7 +882,7 @@ function LaunchForm({
               variant="primary"
               className="ml-auto"
               onClick={onNext}
-              disabled={busy || (step?.key === "review" && !preview)}
+              disabled={busy || starting || (step?.key === "review" && !preview)}
             >
               {nextStep.key === "review" ? "Check and review ›" : `Next: ${nextStep.label} ›`}
             </Button>

@@ -1923,8 +1923,13 @@ The step is in the address (`?step=`), so the browser's Back goes one step
 back. An address that names a step after one that is not complete opens the
 incomplete one. What is filled in is kept in the tab's `sessionStorage`, by
 account and pipeline version, until the run starts, the person empties the form
-or signs out. The preview is not kept: opening the review checks again, and an
-answer that comes after a change is thrown away.
+or signs out in any tab. The form waits until it knows the account, because one kept
+under no account would be shown to the next person. One that opened empty, because its
+`?like=` run could not be read, is kept apart from one filled in from that run. With nothing kept,
+the form opens at its first step, whatever the address says. The preview is
+not kept: opening the review checks again, and an answer that comes after a
+change is thrown away. A start on its way is ended only by its own answer, so
+that one form can't start two runs.
 
 **Tables built from a folder** (`engine::sheets`). A table opts in with
 `TableSpec.from_folder` (`FromFolder::Fastq`, `"fastq"`, the only kind),

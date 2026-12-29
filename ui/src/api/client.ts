@@ -495,6 +495,18 @@ export async function answerRequest(request: string, approved: boolean): Promise
   return (await res.json()) as RequestAnswered;
 }
 
+/** Changes in every tab of this browser when somebody signs out. */
+const SIGNED_OUT = "elrio:signed-out";
+
+/** Empties this tab, too, when its person signs out in another one. */
+export function followSignOut() {
+  window.addEventListener("storage", (e) => {
+    if (e.key !== SIGNED_OUT) return;
+    sessionStorage.clear();
+    window.location.assign("/sign-in");
+  });
+}
+
 /** Ends this browser's login, and goes to sign in again. */
 export async function signOut(): Promise<void> {
   const res = await postJson("/sign-out", {});
@@ -502,6 +514,7 @@ export async function signOut(): Promise<void> {
   try {
     // Forms that this person left half filled in.
     sessionStorage.clear();
+    localStorage.setItem(SIGNED_OUT, String(Date.now()));
   } catch {
     // Nothing is kept in this browser.
   }

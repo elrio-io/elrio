@@ -2,7 +2,7 @@
 // pipeline allows it (ARCHITECTURE.md §15): elrio pairs the files into
 // rows, and the person edits keys, removes rows and fills in the other
 // columns the pipeline reads, one row at a time or for every row at once.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { tableFromFolder, type BuiltTable } from "../api/client";
 import { Problem } from "./common";
 import { browseFrom, S3Browser } from "./S3Browser";
@@ -105,6 +105,15 @@ export function SheetBuilder({
   const [error, setError] = useState<Error>();
   const [browsing, setBrowsing] = useState<string>();
   const id = `folder-${option}`;
+  // Rows that arrive once the person has chosen a file instead, or gone to
+  // another step, are not used: they would take that file's place.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
 
   const browse = () => {
     const from = browseFrom(folder, true);
@@ -122,6 +131,7 @@ export function SheetBuilder({
     setBusy(true);
     try {
       const built = await tableFromFolder(pipeline, option, location);
+      if (gone.current) return;
       onChange({ built, rows: built.rows.map((r) => ({ id: r.files.join("|"), key: r.key, files: r.files, values: {} })) });
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)));

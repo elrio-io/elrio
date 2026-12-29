@@ -6,7 +6,7 @@
 // `fastq/` and `wide-batch/`.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { fixture, noBrowserErrors } from "./fixture";
+import { fixture, noBrowserErrors, runs, signIn } from "./fixture";
 
 const field = (page: Page, option: string) => page.locator(`[data-option="${option}"]`);
 const current = (page: Page) => page.locator('[data-field="steps"] [aria-current="step"]');
@@ -502,6 +502,10 @@ test("a_form_that_started_a_run_is_empty_again", async ({ page }) => {
   await page.goBack();
   await expect(page.locator('[data-field="steps"]')).toBeVisible();
   await expect(page.getByRole("button", { name: "Start the run" })).toHaveCount(0);
+  // It opens at its first step, and not at a review of the pipeline's own
+  // files, ready to start.
+  await expect(current(page)).toHaveAttribute("data-step-name", "Samplesheet");
+  await expect(page).toHaveURL(/\/start$/);
   await page.goto("/pipelines/fanout/1.0/start");
   await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue("");
 });
@@ -510,11 +514,11 @@ test("a_check_that_answers_after_a_change_is_not_used", async ({ page }) => {
   let hold: (() => void) | undefined;
   let held = false;
   await page.route("**/api/v1/launches/preview", async (route) => {
-    if (!held) {
-      held = true;
-      await new Promise<void>((resolve) => (hold = resolve));
-    }
-    await route.continue();
+    const first = !held;
+    held = true;
+    const response = await route.fetch();
+    if (first) await new Promise<void>((resolve) => (hold = resolve));
+    await route.fulfill({ response });
   });
   await page.goto("/pipelines/fanout/1.0/start");
   await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
@@ -524,13 +528,171 @@ test("a_check_that_answers_after_a_change_is_not_used", async ({ page }) => {
   // Changed while the first check is still on its way.
   await page.goBack();
   await field(page, "prefix").getByRole("textbox").fill(`${fixture().s3}bad/prefix.txt`);
+  await next(page).click();
+  const problems = page.locator('[data-field="problems"]');
+  await expect(problems).toContainText("is empty");
+  // Only now does the first check answer: all was well with the old files.
   const answered = page.waitForResponse("**/api/v1/launches/preview");
   hold?.();
   await answered;
-  await page.waitForTimeout(300);
-  await next(page).click();
-  await expect(page.locator('[data-field="problems"]')).toContainText("is empty");
+  await page.waitForTimeout(500);
+  await expect(problems).toContainText("is empty");
   await expect(page.locator('[data-field="preview"]')).toHaveCount(0);
+  await expect(next(page)).toBeDisabled();
+});
+
+test("a_change_takes_the_old_check_away", async ({ page }) => {
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
+  for (let i = 0; i < 3; i++) await next(page).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Start");
+  await page.goBack();
+  // Checked again, so that there is a check to take away.
+  await expect(page.locator('[data-field="preview"]')).toBeVisible();
+  await page.goBack();
+  await field(page, "prefix").getByRole("textbox").fill(`${fixture().s3}good/prefix.txt`);
+  // Straight to Start: the form stops at the review, and checks the new file.
+  const checked = page.waitForRequest("**/api/v1/launches/preview");
+  await page.evaluate(() => history.go(2));
+  expect((await checked).postData()).toContain("good/prefix.txt");
+  await expect(current(page)).toHaveAttribute("data-step-name", "Review");
+  await expect(page.locator('[data-field="preview"]')).toContainText("good/prefix.txt");
+});
+
+test("one_form_starts_one_run_though_a_person_goes_back_meanwhile", async ({ page }) => {
+  test.setTimeout(90_000);
+  const title = `Once ${Date.now()}`;
+  let asked = 0;
+  let hold: (() => void) | undefined;
+  await page.route("**/api/v1/runs", async (route) => {
+    if (route.request().method() === "POST") {
+      asked += 1;
+      if (asked === 1) await new Promise<void>((resolve) => (hold = resolve));
+    }
+    await route.continue();
+  });
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
+  for (let i = 0; i < 3; i++) await next(page).click();
+  await page.getByLabel("Title").fill(title);
+  const start = page.getByRole("button", { name: "Start the run" });
+  await start.click();
+  await expect.poll(() => hold !== undefined).toBe(true);
+  // Back at the review, which checks again while the start is on its way.
+  await page.goBack();
+  await expect(page.locator('[data-field="preview"]')).toBeVisible();
+  await expect(next(page)).toBeDisabled();
+  await page.goForward();
+  await expect(start).toBeVisible();
+  await expect(start).toBeDisabled();
+  hold?.();
+  await expect(page).toHaveURL(/\/runs\/fanout-\d+$/, { timeout: 45_000 });
+  expect(asked).toBe(1);
+  const listed = (await runs()) as unknown as { title?: string }[];
+  expect(listed.filter((r) => r.title === title)).toHaveLength(1);
+});
+
+test("an_address_opens_no_step_after_one_that_is_not_complete", async ({ page }) => {
+  // Its file must be given, so there is nothing to review yet.
+  await page.goto("/pipelines/gated/1.0/start");
+  await field(page, "data").getByRole("textbox").fill("not in S3");
+  for (const step of ["review", "start"]) {
+    await page.goto(`/pipelines/gated/1.0/start?step=${step}`);
+    await expect(field(page, "data").getByRole("textbox")).toHaveValue("not in S3");
+    await expect(current(page)).toHaveAttribute("data-step-name", "Inputs");
+    await expect(page).toHaveURL(/\/start$/);
+  }
+});
+
+test("each_version_of_a_pipeline_has_a_form_of_its_own", async ({ page }) => {
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", "s3://lab/for-1.0.csv");
+  await page.goto("/pipelines/fanout/2.0/start");
+  await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue("");
+  await expect(page.locator('[data-field="draft"]')).toHaveCount(0);
+  await page.goto("/pipelines/fanout/1.0/start");
+  await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue("s3://lab/for-1.0.csv");
+});
+
+test("two_people_in_one_tab_never_see_each_others_form", async ({ page }) => {
+  const start = `${fixture().url_logins}/pipelines/fanout/1.0/start`;
+  await signIn(page, "/pipelines/fanout/1.0/start", "priya@example.com");
+  await useFile(page, "samplesheet", "s3://lab/priya.csv");
+  // Priya's login ends without signing out, as when it is too old.
+  await page.context().clearCookies();
+  await signIn(page, "/pipelines/fanout/1.0/start", "sam@example.com");
+  await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue("");
+  await expect(page.locator('[data-field="draft"]')).toHaveCount(0);
+  await page.context().clearCookies();
+  await signIn(page, "/pipelines", "priya@example.com");
+  await page.goto(start);
+  await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue("s3://lab/priya.csv");
+});
+
+test("signing_out_empties_the_forms_in_every_tab", async ({ page, context }) => {
+  await signIn(page, "/pipelines/fanout/1.0/start", "priya@example.com");
+  await useFile(page, "samplesheet", "s3://lab/priya.csv");
+  const kept = () => page.evaluate(() => JSON.stringify({ ...sessionStorage }));
+  expect(await kept()).toContain("priya.csv");
+  const other = await context.newPage();
+  await other.goto(`${fixture().url_logins}/runs`);
+  await other.locator("nav:visible").getByRole("button", { name: "Sign out" }).click();
+  await expect(other.getByRole("heading", { name: "Stand-in sign-in" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Stand-in sign-in" })).toBeVisible();
+  await page.goto(`${fixture().url_logins}/sign-in`);
+  expect(await kept()).not.toContain("priya.csv");
+});
+
+test("the_form_waits_until_it_knows_whose_it_is", async ({ page }) => {
+  await signIn(page, "/", "priya@example.com");
+  let away = true;
+  await page.route("**/api/v1/permissions", (route) =>
+    away ? route.fulfill({ status: 503, json: { error: "the database is away" } }) : route.continue(),
+  );
+  await page.goto(`${fixture().url_logins}/pipelines/fanout/1.0/start`);
+  await expect(page.getByText("This page can't tell who you are just now")).toBeVisible();
+  // Nothing can be filled in that would be lost when the answer comes.
+  await expect(field(page, "samplesheet")).toHaveCount(0);
+  away = false;
+  await expect(field(page, "samplesheet")).toBeVisible({ timeout: 10_000 });
+});
+
+test("a_form_that_opened_empty_is_not_called_a_copy_later", async ({ page }) => {
+  const s3 = fixture().s3;
+  const run = fixture().runs.fanout;
+  let broken = true;
+  await page.route(`**/api/v1/runs/${run}`, async (route) => {
+    if (broken) return route.fulfill({ status: 500, json: { error: "oops" } });
+    const response = await route.fetch();
+    const view = (await response.json()) as object;
+    return route.fulfill({ response, json: { ...view, samplesheets: { samples: `${s3}good/samples.csv` }, sources: [] } });
+  });
+  await page.goto(`/pipelines/fanout/1.0/start?like=${run}`);
+  await expect(page.getByText("The form is empty, because the run to copy could not be read")).toBeVisible();
+  await next(page).click();
+  await field(page, "prefix").getByRole("textbox").fill(`${s3}good/prefix.txt`);
+  broken = false;
+  await page.goto(`/pipelines/fanout/1.0/start?like=${run}`);
+  await expect(page.locator('[data-field="like"]')).toBeVisible();
+  await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue(`${s3}good/samples.csv`);
+});
+
+test("rows_that_arrive_after_a_file_was_chosen_are_not_used", async ({ page }) => {
+  let hold: (() => void) | undefined;
+  await page.route("**/api/v1/tables/from-folder**", async (route) => {
+    await new Promise<void>((resolve) => (hold = resolve));
+    await route.continue();
+  });
+  await page.goto("/pipelines/fanout/1.0/start");
+  await build(page, `${fixture().s3}fastq/`);
+  await expect.poll(() => hold !== undefined).toBe(true);
+  await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
+  const answered = page.waitForResponse("**/api/v1/tables/from-folder**");
+  hold?.();
+  await answered;
+  await page.waitForTimeout(500);
+  await expect(field(page, "samplesheet").getByRole("radio", { name: "Use a CSV file" })).toBeChecked();
+  await expect(field(page, "samplesheet").getByRole("textbox")).toHaveValue(`${fixture().s3}good/samples.csv`);
 });
 
 test("the_form_says_which_columns_a_samplesheet_has", async ({ page }) => {
