@@ -403,6 +403,24 @@ test("a_failed_run_says_how_to_carry_on", async ({ page }) => {
   await expect(page.locator('[data-field="what-next"]')).toHaveCount(0);
 });
 
+test("editing_details_keeps_what_somebody_else_changed_meanwhile", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  const { run, done, release } = await startRun("held");
+  await page.goto(`/runs/${run}`);
+  await page.getByRole("button", { name: "Edit details" }).click();
+  await expect(page.getByLabel("Title")).toHaveValue("");
+  const named = await request.post(`${fixture().url}/api/v1/runs/${run}/title`, { data: { title: "Named by Sam", by: { type: "operator" } } });
+  expect(named.ok()).toBe(true);
+  await expect(page.locator('[data-field="run-title"]')).toHaveText("Named by Sam", { timeout: 10_000 });
+  await page.getByLabel("Project").selectOption("ATLAS");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator('[data-field="run-project"]')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('[data-field="run-title"]')).toHaveText("Named by Sam");
+  release();
+  await done;
+});
+
 test("a_step_with_no_rows_to_run_for_says_so", async ({ page }) => {
   await page.route(/\/api\/v1\/runs\/[^/?]+$/, async (route) => {
     const response = await route.fetch();

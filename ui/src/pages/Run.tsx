@@ -385,9 +385,12 @@ function EditDetails({
   onChanged: () => void;
   onClose: () => void;
 }) {
-  const [title, setTitle] = useState(v.title ?? "");
-  const [project, setProject] = useState(v.project ?? "");
-  const [analysis, setAnalysis] = useState(v.analysis ? String(v.analysis) : "");
+  // What they were when the form opened. Only what is changed here is sent,
+  // so that a title that somebody else gives the run meanwhile stays.
+  const [was] = useState({ title: v.title ?? "", project: v.project ?? "", analysis: v.analysis ? String(v.analysis) : "" });
+  const [title, setTitle] = useState(was.title);
+  const [project, setProject] = useState(was.project);
+  const [analysis, setAnalysis] = useState(was.analysis);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
   const run = v.number ?? v.run_id;
@@ -397,10 +400,10 @@ function EditDetails({
     setBusy(true);
     setError(undefined);
     try {
-      if (title.trim() !== (v.title ?? "")) await setRunTitle(run, title);
-      if (analysis !== (v.analysis ? String(v.analysis) : "")) await setRunAnalysis(run, analysis);
+      if (title.trim() !== was.title) await setRunTitle(run, title);
+      if (analysis !== was.analysis) await setRunAnalysis(run, analysis);
       // A run in an analysis is in the analysis's project.
-      if (analysis === "" && project !== (v.project ?? "")) await fileRun(run, project);
+      if (analysis === "" && project !== was.project) await fileRun(run, project);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err : new Error(String(err)));
