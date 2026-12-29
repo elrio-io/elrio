@@ -72,6 +72,8 @@ interface Draft {
   project: string;
   analysis: string;
   title: string;
+  /** Start was pressed, and this form never heard what came of it. */
+  starting?: true;
 }
 
 function savedDraft(key: string): Draft | undefined {
@@ -405,6 +407,9 @@ function LaunchForm({
   /** A start is on its way. Only its own answer ends it: with the review's
    * check ending it too, going back and on again could start a second run. */
   const [starting, setStarting] = useState(false);
+  // The page was left or reloaded before the start was answered, so a run may
+  // have started all the same.
+  const unanswered = saved?.starting === true;
   const [error, setError] = useState<Error>();
   const projects = useFetch("projects", (signal) => listProjects(signal));
   const [chosen, setChosen] = useState(from.project);
@@ -540,7 +545,7 @@ function LaunchForm({
     else setOpening(false);
   }, [opening, named]);
 
-  const draft = JSON.stringify({ values, sheets, kept, project: chosen, analysis: analysisChosen, title } satisfies Draft);
+  const draft = JSON.stringify({ values, sheets, kept, project: chosen, analysis: analysisChosen, title, starting: starting || unanswered || undefined } satisfies Draft);
   const untouched = draft === JSON.stringify(empty);
   useEffect(() => saveDraft(draftKey, untouched ? undefined : draft), [draftKey, draft, untouched]);
 
@@ -590,7 +595,7 @@ function LaunchForm({
       navigate(`/runs/${run}`);
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)));
-    } finally {
+      // Not after a run started: the form would be kept once more.
       setStarting(false);
     }
   };
@@ -682,6 +687,17 @@ function LaunchForm({
             {like ? `Fill it in from ${runName(like.run)} again` : "Empty the form"}
           </Button>
         </p>
+      )}
+      {unanswered && (
+        <Banner tone="warn" title="This form was already being started when you left it">
+          <p data-field="unanswered" className="border-t border-warn-line px-4 py-2 text-ink-2">
+            Its run may have started. Look for it in{" "}
+            <Link to="/" className="text-link">
+              Runs
+            </Link>{" "}
+            first: starting the form again starts a second run.
+          </p>
+        </Banner>
       )}
       {likeError && <Banner tone="warn" title={`The form is empty, because the run to copy could not be read: ${likeError.message}`} />}
       {v.error && <Banner tone="bad" title={`This version cannot be launched: ${v.error}`} />}

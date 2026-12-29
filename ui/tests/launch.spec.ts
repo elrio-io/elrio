@@ -592,6 +592,33 @@ test("one_form_starts_one_run_though_a_person_goes_back_meanwhile", async ({ pag
   expect(listed.filter((r) => r.title === title)).toHaveLength(1);
 });
 
+test("a_form_left_while_its_run_was_starting_says_so", async ({ page }) => {
+  let asked = false;
+  // Never answered: the page is reloaded first.
+  await page.route("**/api/v1/runs", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    asked = true;
+  });
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${fixture().s3}good/samples.csv`);
+  await page.reload();
+  // Only left half filled in: nothing to warn about.
+  await expect(page.locator('[data-field="draft"]')).toBeVisible();
+  await expect(page.locator('[data-field="unanswered"]')).toHaveCount(0);
+  for (let i = 0; i < 3; i++) await next(page).click();
+  await page.getByRole("button", { name: "Start the run" }).click();
+  await expect.poll(() => asked).toBe(true);
+  await page.reload();
+  const warning = page.locator('[data-field="unanswered"]');
+  await expect(warning).toContainText("Its run may have started.");
+  await expect(warning.getByRole("link", { name: "Runs" })).toHaveAttribute("href", "/");
+  // Also after a change and another look.
+  await page.goto("/pipelines/fanout/1.0/start");
+  await useFile(page, "samplesheet", `${fixture().s3}good/other.csv`);
+  await page.reload();
+  await expect(warning).toBeVisible();
+});
+
 test("an_address_opens_no_step_after_one_that_is_not_complete", async ({ page }) => {
   // Its file must be given, so there is nothing to review yet.
   await page.goto("/pipelines/gated/1.0/start");

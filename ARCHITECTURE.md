@@ -1929,7 +1929,8 @@ under no account would be shown to the next person. One that opened empty, becau
 the form opens at its first step, whatever the address says. The preview is
 not kept: opening the review checks again, and an answer that comes after a
 change is thrown away. A start on its way is ended only by its own answer, so
-that one form can't start two runs.
+that an open form can't start two runs. A form left before that answer is
+kept with a mark, and says when it is opened again that its run may have started.
 
 **Tables built from a folder** (`engine::sheets`). A table opts in with
 `TableSpec.from_folder` (`FromFolder::Fastq`, `"fastq"`, the only kind),
