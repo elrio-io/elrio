@@ -16,10 +16,13 @@ const RULES = [
   // Changes to CI itself try everything.
   [/^\.github\/|^\.config\//, ALL],
   // The packaged-up example pipelines, and what builds and runs their
-  // containers. The slow test (.config/nextest.toml) covers these.
+  // containers; the files of the other slow tests (.config/nextest.toml);
+  // and the code whose long waits those are about.
   [/^examples\/.*\.md$/, ['docs']],
-  [/^examples\/expression\//, ['rust', 'slow']],
-  [/^crates\/cli\/tests\/expression\.rs$/, ['rust', 'slow', 'docs']],
+  [/^examples\/(expression|variants)\//, ['rust', 'slow']],
+  [/^tests\/fixtures\/rnaseq\//, ['rust', 'slow', 'ui', 'docs']],
+  [/^crates\/cli\/tests\/(expression|variants|pixi|launch|agent|serve|first_use)\.rs$|^crates\/engine\/tests\/database_restart\.rs$/, ['rust', 'slow', 'ui', 'docs']],
+  [/^crates\/cli\/src\/(serve|db|local)\.rs$|^crates\/engine\/src\/session\.rs$/, ['rust', 'slow', 'ui', 'docs']],
   [/^crates\/engine\/src\/(pixi|builds|images)\.rs$|^crates\/executor-local\/src\/container/, ['rust', 'slow', 'ui', 'docs', 'aws']],
   [/^examples\//, ['rust']],
   // The AWS setup's tests read crates/cli/src/cloud.rs, and the program

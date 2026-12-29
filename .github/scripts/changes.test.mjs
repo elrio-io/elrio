@@ -11,6 +11,13 @@ import { checksFor } from './changes.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const needed = (...files) => Object.entries(checksFor(files)).filter(([, on]) => on).map(([check]) => check);
+/** The tests that .config/nextest.toml leaves out: each one's file, and its name or its file's. */
+const sources = ['cli', 'engine'].flatMap((c) => fs.readdirSync(path.join(root, 'crates', c, 'tests')).filter((f) => f.endsWith('.rs')).map((f) => `crates/${c}/tests/${f}`));
+const filter = fs.readFileSync(path.join(root, '.config/nextest.toml'), 'utf8').match(/^default-filter = '''([\s\S]*?)'''/m)?.[1] ?? '';
+const slowTests = [...filter.matchAll(/\b(binary|test)\(=(\w+)\)/g)].map(([, kind, name]) => [
+  sources.find((f) => (kind === 'binary' ? f.endsWith(`/${name}.rs`) : fs.readFileSync(path.join(root, f), 'utf8').includes(`fn ${name}()`))),
+  name,
+]);
 const everything = ['rust', 'slow', 'ui', 'docs', 'aws'];
 
 test('a change to the docs alone runs only the docs checks', () => {
@@ -43,9 +50,27 @@ test('the AWS setup is checked when it, or the code its tests read, changes', ()
   assert.ok(needed('crates/cli/src/cloud.rs').includes('aws'));
 });
 
-test('the slow test runs when what it covers changes', () => {
-  for (const f of ['examples/expression/pixi.lock', 'crates/engine/src/pixi.rs', 'crates/executor-local/src/container.rs', 'crates/cli/tests/expression.rs']) {
+test('the slow tests run when they, or what they cover, change', () => {
+  for (const f of [
+    'examples/expression/pixi.lock',
+    'examples/variants/spec.json',
+    'tests/fixtures/rnaseq/spec.json',
+    'crates/engine/src/pixi.rs',
+    'crates/engine/src/session.rs',
+    'crates/executor-local/src/container.rs',
+    'crates/cli/src/serve.rs',
+    ...slowTests.map(([file]) => file),
+  ]) {
     assert.ok(needed(f).includes('slow'), f);
+  }
+});
+
+test('the tests left out of a pull request exist, and are none of those that protect results', () => {
+  // A name that matches nothing would leave its test in, without a word.
+  assert.ok(slowTests.length > 5);
+  for (const [file, name] of slowTests) {
+    assert.ok(file, `no test is called ${name}`);
+    assert.doesNotMatch(`${file} ${name}`, /acceptance|distributed|machine_faults|failures|reuse|criterion|sigkill/);
   }
 });
 
@@ -58,7 +83,7 @@ test('CI itself, the dependencies, an unknown file and no files at all run every
 });
 
 test('the files that the rules name still exist', () => {
-  for (const f of ['crates/engine/src/pixi.rs', 'crates/engine/src/builds.rs', 'crates/engine/src/images.rs', 'crates/executor-local/src/container.rs', 'crates/cli/src/cloud.rs', 'crates/cli/tests/expression.rs', 'examples/expression']) {
+  for (const f of ['crates/engine/src/pixi.rs', 'crates/engine/src/builds.rs', 'crates/engine/src/images.rs', 'crates/engine/src/session.rs', 'crates/cli/src/serve.rs', 'crates/cli/src/db.rs', 'crates/cli/src/local.rs', 'tests/fixtures/rnaseq', 'examples/variants', 'crates/executor-local/src/container.rs', 'crates/cli/src/cloud.rs', 'crates/cli/tests/expression.rs', 'examples/expression']) {
     assert.ok(fs.existsSync(path.join(root, f)), f);
   }
 });

@@ -1236,7 +1236,7 @@ Additions:
 No templating or ORM crates. The only HTTP server is `elrio serve`.
 
 Tools that build or test elrio but are not part of it: `cargo-nextest`
-runs the Rust tests in CI's proof jobs, from programs its `build` job packs
+runs the Rust tests in CI, from programs its `build` job packs
 once for all of them, because it runs every test binary at once where `cargo test` runs them one
 after another. Its version is pinned in `.github/workflows/ci.yml`, and its
 settings are in `.config/nextest.toml`. Plain
