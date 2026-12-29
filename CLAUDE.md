@@ -94,6 +94,17 @@ skipped. CI runs only the checks a pull request's files can affect
 everything on `main` early on Mondays and Thursdays, which opens an issue if it
 fails. Start CI by hand on a branch to run everything there.
 
+**Releases are made by hand.** Merging to `main` releases nothing, so that work
+split over several pull requests reaches people once it is whole. To release
+what is on `main`, a developer opens
+[Release](https://github.com/elrio-io/elrio/actions/workflows/release.yml) on
+GitHub and presses **Run workflow**. The release takes the next number, such as
+0.2.5 after 0.2.4, unless they choose a bigger step. It runs every check, unless
+all have passed on that commit, and publishes only if they pass. An agent starts
+a release only when a developer asks for that release in chat. Between releases
+the docs on `main` can describe something that the newest release doesn't have
+yet.
+
 ### Stop and ask a developer first when
 
 - the change alters what the product promises: a new or removed capability,

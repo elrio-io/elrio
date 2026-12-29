@@ -1,9 +1,9 @@
 name: CI
 
 # Not on merges to main, for speed while elrio is young: the pull request's
-# run tests the same code just before. It is to come back, with releases
-# waiting for it, but not yet (issue 81, "Make the
-# repository ready for strangers").
+# run tests the same code just before. It is to come back, but not yet (issue
+# 81, "Make the repository ready for strangers"). A release does wait for
+# everything here to pass (release.yml).
 #
 # Nor on each push to a pull request: adding the label "run CI" to it starts
 # a run of its newest commit, merged into main. The run takes the label off,
@@ -19,6 +19,7 @@ on:
   pull_request:
     types: [labeled]
   workflow_dispatch:
+  workflow_call: # by release.yml, for everything
   schedule:
     - cron: "23 2 * * 1,4" # UTC
 

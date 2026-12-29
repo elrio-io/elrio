@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 export const TITLE = 'The scheduled run of every check on main failed';
 
 /** The GitHub API, through `gh`. */
-const github = (path, { method = 'GET', body } = {}) => {
+export const github = (path, { method = 'GET', body } = {}) => {
   const args = ['api', '-X', method, path, ...(body ? ['--input', '-'] : [])];
   return JSON.parse(execFileSync('gh', args, { encoding: 'utf8', input: body && JSON.stringify(body) }) || 'null');
 };
