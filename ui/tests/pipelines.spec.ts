@@ -1,7 +1,7 @@
 // The pipelines page and a version's graph of steps, over the fixture's
 // catalogue: `fanout` 1.0 (the default) and 2.0, and `gated` 1.0.
-import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, noBrowserErrors } from "./fixture";
+import { expect, test, type Locator } from "@playwright/test";
+import { fixture, noBrowserErrors, signIn } from "./fixture";
 
 async function box(l: Locator) {
   const b = await l.boundingBox();
@@ -99,12 +99,6 @@ test("an_unknown_pipeline_says_so", async ({ page }) => {
   await page.goto("/pipelines/nope/1.0");
   await expect(page.locator('[data-field="not-found"]')).toContainText("nope 1.0");
 });
-
-async function signIn(page: Page, path: string, email: string) {
-  await page.goto(`${fixture().url_logins}${path}`);
-  await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByRole("button", { name: "Sign in" }).click();
-}
 
 test("an_admin_adds_a_pipeline_version_from_git_on_the_pipelines_page", async ({ page }) => {
   await signIn(page, "/pipelines", "priya@example.com");
