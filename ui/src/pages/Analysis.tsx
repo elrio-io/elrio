@@ -216,6 +216,7 @@ export function Analysis() {
             {
               key: "run",
               label: "Run",
+              narrow: "title",
               width: 1.6,
               cell: (r) => (
                 <Link to={runAddress(r)} className="font-mono font-semibold text-ink hover:underline">
@@ -223,7 +224,7 @@ export function Analysis() {
                 </Link>
               ),
             },
-            { key: "title", label: "Title", width: 2, cell: (r) => <span className="block wrap-anywhere text-ink-2">{r.title ?? "–"}</span> },
+            { key: "title", label: "Title", narrow: "whole", width: 2, cell: (r) => <span className="block wrap-anywhere text-ink-2">{r.title ?? "–"}</span> },
             {
               key: "pipeline",
               label: "Pipeline",

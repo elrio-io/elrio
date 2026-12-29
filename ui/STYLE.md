@@ -20,8 +20,9 @@ are for and the rules that keep the interface consistent.
   to screen readers.
 - **Monospace for what a machine named:** sample names, step names, run
   ids, file locations. Everything else is Inter.
-- **Every page works on a phone:** the sidebar becomes a menu, wide tables
-  scroll inside their box.
+- **Every page works on a phone:** the sidebar becomes a menu, and each row
+  of a table becomes a block with its labels, because columns that scroll
+  sideways hide a run's status.
 - **Pages fit the window.** On a laptop the window never scrolls: the
   sidebar stays put and only the page's content scrolls, under its header,
   which stays in view. A task page, such as the launch wizard, also keeps
@@ -74,7 +75,7 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 | `Banner` | A message across a page, by tone, such as failures |
 | `AskFirst` | A question over the page before something hard to undo: what will happen, a button that does it, and one that changes nothing |
 | `Chips` | Filters that choose one of a few, such as "All 96 / Failed 3" |
-| `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; a `wide` one scrolls sideways in its box on a phone |
+| `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; where there is no room for columns, as on a phone, each row is a block with its labels, and a column's `narrow` says which heads it. A `wide` one scrolls sideways in its box where its columns just don't fit |
 | `StepRows` | One row per step with its state, a progress bar, counts and time; a row opens to show what is inside it |
 | `ProgressBar` | A thin bar of done, running and failed parts |
 | `Field` | A label, a hint, the input, and its problems |

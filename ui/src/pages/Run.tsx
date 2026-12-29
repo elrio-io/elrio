@@ -329,6 +329,7 @@ function StepTasks({
             {
               key: "task",
               label: "Task",
+              narrow: "title",
               width: 2.4,
               cell: (s) => (
                 <Link to={taskPath(run, s)} className="block truncate font-mono text-link">
@@ -357,6 +358,7 @@ function StepTasks({
             {
               key: "reason",
               label: "Reason",
+              narrow: "whole",
               width: 2,
               cell: (s) => <span className="block truncate text-ink-2">{s.failure ? failure(s.failure) : ""}</span>,
             },

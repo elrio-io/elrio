@@ -86,6 +86,7 @@ export function Analyses() {
               {
                 key: "name",
                 label: "Analysis",
+                narrow: "title",
                 width: 2.4,
                 cell: (a) => (
                   <Link to={analysisAddress(a.number)} className="font-semibold text-ink hover:underline">

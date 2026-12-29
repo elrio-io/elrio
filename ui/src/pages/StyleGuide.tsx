@@ -130,7 +130,7 @@ export function StyleGuide() {
             rows={rows}
             rowKey={(r) => r.sample}
             columns={[
-              { key: "task", label: "Task", width: 3, cell: (r) => <span className="font-mono">{r.sample}</span> },
+              { key: "task", label: "Task", narrow: "title", width: 3, cell: (r) => <span className="font-mono">{r.sample}</span> },
               { key: "state", label: "salmon", width: 1, cell: (r) => <Badge tone={r.state === "failed" ? "bad" : "ok"}>{r.state}</Badge> },
               { key: "mem", label: "Peak memory", width: 1, align: "end", cell: () => "2,840 MB" },
             ]}
@@ -143,8 +143,21 @@ export function StyleGuide() {
             </Card>
           }
           side={
-            <Card title="Beside it">
-              <p>Split puts a side panel beside the main column; they stack on a phone.</p>
+            <Card title="Beside it" flush>
+              <p className="border-b border-line p-4">
+                Split puts a side panel beside the main column; they stack on a phone. A table with no room for columns shows each row as a block.
+              </p>
+              <ScrollTable
+                label="Tasks in a narrow space"
+                height="none"
+                rows={rows.slice(0, 2)}
+                rowKey={(r) => r.sample}
+                columns={[
+                  { key: "task", label: "Task", narrow: "title", cell: (r) => <span className="font-mono">{r.sample}</span> },
+                  { key: "state", label: "salmon", cell: (r) => <Badge tone={r.state === "failed" ? "bad" : "ok"}>{r.state}</Badge> },
+                  { key: "mem", label: "Peak memory", align: "end", cell: () => "2,840 MB" },
+                ]}
+              />
             </Card>
           }
         />

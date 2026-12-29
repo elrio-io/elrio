@@ -254,11 +254,12 @@ export function Accounts() {
             rowProps={(p) => ({ "data-account": p.email })}
             empty="Nobody yet."
             columns={[
-              { key: "name", label: "Name", width: 1.6, cell: (p) => <span className="font-semibold text-ink">{p.name}</span> },
-              { key: "email", label: "Email", width: 2, cell: (p) => <Mono>{p.email}</Mono> },
+              { key: "name", label: "Name", narrow: "title", width: 1.6, cell: (p) => <span className="font-semibold text-ink">{p.name}</span> },
+              { key: "email", label: "Email", narrow: "whole", width: 2, cell: (p) => <Mono>{p.email}</Mono> },
               {
                 key: "role",
                 label: "Role",
+                narrow: "whole",
                 width: manage ? 2.6 : 1,
                 cell: (p) =>
                   p.removed ? (

@@ -346,6 +346,7 @@ export function Runs() {
               {
                 key: "run",
                 label: "Run",
+                narrow: "title",
                 width: 3,
                 cell: (r) => (
                   <Link to={runAddress(r)} className="grid min-w-0 gap-0.5 hover:underline">

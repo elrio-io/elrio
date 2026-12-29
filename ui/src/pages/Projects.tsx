@@ -82,6 +82,7 @@ export function Projects() {
               {
                 key: "name",
                 label: "Project",
+                narrow: "title",
                 width: 2.4,
                 cell: (p) => (
                   <Link to={projectAddress(p.key)} className="font-semibold text-ink hover:underline">

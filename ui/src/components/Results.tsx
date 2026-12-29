@@ -50,6 +50,7 @@ export function Results({ v, tasks }: { v: RunView; /** In the order they run in
             {
               key: "file",
               label: "File",
+              narrow: "title",
               width: 2.4,
               cell: ({ task, o }) => (
                 <Link to={fileAddress(o.digest, { run, step: task.name })} className="font-mono text-link wrap-anywhere">
@@ -61,6 +62,7 @@ export function Results({ v, tasks }: { v: RunView; /** In the order they run in
             {
               key: "step",
               label: "Made by",
+              narrow: "whole",
               width: 2,
               cell: ({ task }) => (
                 <Link to={`${runAddress(v)}/steps/${stepPath(task.name)}`} className="block truncate font-mono text-ink-2 hover:underline">

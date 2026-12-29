@@ -127,6 +127,7 @@ export function Agents() {
               {
                 key: "agent",
                 label: "Agent",
+                narrow: "title",
                 width: 1.6,
                 cell: (k) =>
                   k.as_person ? (
