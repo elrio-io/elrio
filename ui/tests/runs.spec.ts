@@ -1,7 +1,7 @@
 // The runs list (ARCHITECTURE.md §15): one row per run with its
 // pipeline and version, status, progress, samples, who started it, when
 // and how long it took; filters by status; a running run's row updates.
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { fixture, noBrowserErrors, runAt, startRun } from "./fixture";
 
 const row = (run: string) => `[data-run="${run}"]`;
@@ -79,10 +79,9 @@ test("every_run_can_be_reached_and_the_counts_are_of_all_of_them", async ({ page
   await expect(page.locator("[data-run]")).toHaveCount(50);
   await expect(page.getByRole("button", { name: `All ${every.length}`, exact: true })).toBeVisible();
   await expect(page.locator(row(fixture().runs.oldest))).toHaveCount(0);
-  const older = page.getByRole("button", { name: /^Show \d+ older/ });
-  while (await older.isVisible()) {
+  while (await older(page).isVisible()) {
     const shown = await page.locator("[data-run]").count();
-    await older.click();
+    await older(page).click();
     await expect.poll(() => page.locator("[data-run]").count()).toBeGreaterThan(shown);
   }
   // Every run once, in the server's order.
@@ -92,33 +91,48 @@ test("every_run_can_be_reached_and_the_counts_are_of_all_of_them", async ({ page
   expect(errors).toEqual([]);
 });
 
-test("a_run_that_newer_ones_push_off_the_first_page_stays_and_keeps_up", async ({ page }) => {
-  // The server's answers are made up: starting 51 runs takes minutes.
-  const made = (n: number, state = "succeeded") => ({
-    run_id: `run-${n}`,
-    number: `TOY-${n}`,
-    project: null,
-    title: null,
-    plan_hash: null,
-    started_ms: 1_800_000_000_000 + n,
-    ended_ms: state === "running" ? null : 1_800_000_001_000 + n,
-    state,
-    steps: { total: 1, pending: 0, queued: 0, running: 0, done: 1, reused: 0, failed: 0, skipped: 0, cancelled: 0 },
-    reuse_from: null,
-    pipeline: "toy",
-    started_by: null,
-    approved_by: null,
-    pipeline_version: null,
-  });
-  let all = Array.from({ length: 60 }, (_, i) => made(60 - i, i === 49 ? "running" : "succeeded"));
+/** A made-up run: starting more runs than fit on a page takes minutes. */
+const made = (n: number, state = "succeeded") => ({
+  run_id: `run-${n}`,
+  number: `TOY-${n}`,
+  project: null,
+  title: null,
+  plan_hash: null,
+  started_ms: 1_800_000_000_000 + n,
+  ended_ms: state === "running" ? null : 1_800_000_001_000 + n,
+  state,
+  steps: { total: 1, pending: 0, queued: 0, running: 0, done: 1, reused: 0, failed: 0, skipped: 0, cancelled: 0 },
+  reuse_from: null,
+  pipeline: "toy",
+  started_by: null,
+  approved_by: null,
+  pipeline_version: null,
+  verdict: null as unknown,
+});
+type Made = ReturnType<typeof made>;
+/** Run `n` down to run 1, each at the state that `at` gives it. */
+const many = (n: number, at: (n: number) => string = () => "succeeded") => Array.from({ length: n }, (_, i) => made(n - i, at(n - i)));
+
+/** Answers the list and the counts from `all`, as the server does. */
+async function answerFrom(page: Page, all: () => Made[]) {
   await page.route("**/api/v1/runs?*", async (route) => {
     const q = new URL(route.request().url()).searchParams;
-    const from = q.get("before") ? all.findIndex((r) => r.run_id === q.get("before")) + 1 : 0;
-    await route.fulfill({ json: all.slice(from, from + Number(q.get("limit") ?? 50)) });
+    const from = q.get("before") ? all().findIndex((r) => r.run_id === q.get("before")) + 1 : 0;
+    const at = all().slice(from).filter((r) => !q.get("state") || r.state === q.get("state"));
+    await route.fulfill({ json: at.slice(0, Math.min(200, Number(q.get("limit") ?? 50))) });
   });
-  await page.route("**/api/v1/runs/counts*", (route) =>
-    route.fulfill({ json: { total: all.length, running: 0, succeeded: all.length, failed: 0, cancelled: 0, lost: 0 } }),
-  );
+  await page.route("**/api/v1/runs/counts*", (route) => {
+    const of = (state: string) => all().filter((r) => r.state === state).length;
+    const [running, succeeded, failed, cancelled, lost] = ["running", "succeeded", "failed", "cancelled", "lost"].map(of);
+    return route.fulfill({ json: { total: all().length, running, succeeded, failed, cancelled, lost } });
+  });
+}
+const listed = (page: Page) => page.locator("[data-run]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-run")));
+const older = (page: Page) => page.getByRole("button", { name: /^Show \d+ older/ });
+
+test("a_run_that_newer_ones_push_off_the_first_page_stays_and_keeps_up", async ({ page }) => {
+  let all = many(60, (n) => (n === 11 ? "running" : "succeeded"));
+  await answerFrom(page, () => all);
   await page.goto("/");
   await expect(page.locator("[data-run]")).toHaveCount(50);
   await page.getByRole("button", { name: "Show 10 older runs" }).click();
@@ -128,8 +142,58 @@ test("a_run_that_newer_ones_push_off_the_first_page_stays_and_keeps_up", async (
   all = [made(62), made(61), ...all.map((r) => (r.run_id === "run-11" ? made(11) : r))];
   await expect(page.locator("[data-run]")).toHaveCount(62, { timeout: 15_000 });
   await expect(page.locator(`${row("run-11")} [data-field="state"]`)).toHaveText("Succeeded", { timeout: 15_000 });
-  const ids = await page.locator("[data-run]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-run")));
-  expect(ids).toEqual(all.map((r) => r.run_id));
+  expect(await listed(page)).toEqual(all.map((r) => r.run_id));
+});
+
+test("an_older_run_that_ends_joins_the_filter_it_now_belongs_to_and_leaves_the_other", async ({ page }) => {
+  // Both run-15 and run-6 started before the newest 50.
+  let all = many(71, (n) => (n === 15 ? "running" : "succeeded"));
+  await answerFrom(page, () => all);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Succeeded 70" }).click();
+  await page.getByRole("button", { name: "Show 20 older runs" }).click();
+  await expect(page.locator("[data-run]")).toHaveCount(70);
+  all = many(71);
+  await expect(page.locator(row("run-15"))).toBeVisible({ timeout: 15_000 });
+  expect(await listed(page)).toEqual(all.map((r) => r.run_id));
+
+  all = many(70, (n) => (n % 7 === 0 ? "succeeded" : "running"));
+  await page.reload();
+  await page.getByRole("button", { name: "Running 60" }).click();
+  await older(page).click();
+  await expect(page.locator("[data-run]")).toHaveCount(60);
+  all = all.map((r) => (r.run_id === "run-6" ? made(6) : r));
+  await expect(page.locator(row("run-6"))).toHaveCount(0, { timeout: 15_000 });
+});
+
+test("a_verdict_given_to_an_older_run_shows_while_the_list_is_open", async ({ page }) => {
+  let all = many(60);
+  await answerFrom(page, () => all);
+  await page.goto("/");
+  await older(page).click();
+  await expect(page.locator("[data-run]")).toHaveCount(60);
+  all = all.map((r) => (r.run_id === "run-3" ? { ...r, verdict: { verdict: { type: "rejected", reason: "swapped" }, by: null, ts_ms: 1 } } : r));
+  await expect(page.locator(row("run-3"))).toContainText("Rejected", { timeout: 15_000 });
+});
+
+test("no_run_is_left_out_when_more_than_a_page_of_them_starts_at_once", async ({ page }) => {
+  let all = many(60);
+  await answerFrom(page, () => all);
+  await page.goto("/");
+  await older(page).click();
+  await expect(page.locator("[data-run]")).toHaveCount(60);
+  all = many(430);
+  await expect(page.locator("[data-run]").first()).toHaveAttribute("data-run", "run-430", { timeout: 15_000 });
+  // As many as are shown, with none missing between the new and the old.
+  const ids = await listed(page);
+  expect(ids).toEqual(all.slice(0, ids.length).map((r) => r.run_id));
+  // More rows than the server sends in one answer.
+  while (await older(page).isVisible()) {
+    const shown = (await listed(page)).length;
+    await older(page).click();
+    await expect.poll(async () => (await listed(page)).length).toBeGreaterThan(shown);
+  }
+  expect(await listed(page)).toEqual(all.map((r) => r.run_id));
 });
 
 test("a_status_filter_finds_runs_older_than_the_first_page", async ({ page }) => {

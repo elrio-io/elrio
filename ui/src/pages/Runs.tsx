@@ -229,55 +229,39 @@ function progress(r: RunSummary): string {
   return parts.join(" · ");
 }
 
-/** How many runs are fetched at a time. */
+/** How many more runs each press of the button shows. */
 const PAGE = 50;
+/** The most runs that the server sends at once. */
+const MOST = 200;
+
+/** The newest `want` runs, in as many answers as that takes. */
+async function newestRuns(opts: Parameters<typeof listRuns>[0], want: number, signal: AbortSignal) {
+  const runs: RunSummary[] = [];
+  while (runs.length < want) {
+    const limit = Math.min(MOST, want - runs.length);
+    const got = await listRuns({ ...opts, before: runs.at(-1)?.run_id, limit }, signal);
+    runs.push(...got);
+    if (got.length < limit) break;
+  }
+  return { want, runs };
+}
 
 /** The runs of a project, or all of them, at one state or any: the newest,
- * kept up to date, then the older ones that were asked for. */
+ * and as many older ones as were asked for. Each look asks for every run
+ * shown. Asking only for the newest left the older rows out of date, and
+ * left out an older run that came to be at the chosen state. */
 function useRuns(project: string | undefined, state: RunSummary["state"] | undefined) {
   const key = `runs:${project ?? ""}:${state ?? ""}`;
-  const newest = useFetch(key, (signal) => listRuns({ project, state, limit: PAGE }, signal));
-  // Every run shown when older ones were last asked for, and those. A run
-  // that newer ones push off the first page is still here.
-  const [kept, setKept] = useState<{ key: string; runs: RunSummary[] }>({ key, runs: [] });
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<Error>();
-  const first = newest.data ?? [];
-  const firstIds = new Set(first.map((r) => r.run_id));
-  const old = kept.key === key ? kept.runs : [];
-  // Nothing in common: more runs started than fit on a page since the last
-  // look, so what lies between is not known. Start again from the newest.
-  const rest = old.some((r) => firstIds.has(r.run_id)) ? old.filter((r) => !firstIds.has(r.run_id)) : [];
-  const runs = [...first, ...rest];
-
-  const showOlder = async () => {
-    const last = runs.at(-1);
-    if (!last) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const older = await listRuns({ project, state, before: last.run_id, limit: PAGE });
-      setKept({ key, runs: [...runs, ...older] });
-    } catch (e) {
-      setError(e instanceof Error ? e : new Error(String(e)));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  /** Asks again for each older run that had not ended. */
-  const refreshOlder = async () => {
-    for (const [i, r] of runs.entries()) {
-      if (firstIds.has(r.run_id) || r.state !== "running") continue;
-      const before = runs[i - 1]?.run_id;
-      // One that fails is asked for again next time.
-      const [now] = await listRuns({ project, before, limit: 1 }).catch(() => []);
-      if (now?.run_id !== r.run_id) continue;
-      setKept((k) => (k.key === key ? { key, runs: k.runs.map((x) => (x.run_id === now.run_id ? now : x)) } : k));
-    }
-  };
-  useInterval(() => void refreshOlder(), 5_000, rest.some((r) => r.state === "running"));
-  return { newest, runs, showOlder, busy, error };
+  const [asked, setAsked] = useState({ key, want: PAGE });
+  const want = asked.key === key ? asked.want : PAGE;
+  const list = useFetch(key, (signal) => newestRuns({ project, state }, want, signal));
+  const { reload } = list;
+  useEffect(() => {
+    if (want > PAGE) reload();
+  }, [want, reload]);
+  const runs = list.data?.runs ?? [];
+  const showOlder = () => setAsked({ key, want: Math.max(want, runs.length) + PAGE });
+  return { list, runs, showOlder, busy: (list.data?.want ?? 0) < want };
 }
 
 export function Runs() {
@@ -293,24 +277,24 @@ export function Runs() {
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const projectName = (k?: string | null) => projects.data?.find((p) => p.key === k)?.name ?? k ?? "–";
   const [filter, setFilter] = useState<Filter>("all");
-  const list = useRuns(key, filter === "all" ? undefined : filter);
-  const { newest } = list;
+  const { list, runs, showOlder, busy } = useRuns(key, filter === "all" ? undefined : filter);
   // How many there are of each: the rows shown cannot say.
   const counts = useFetch(`run-counts:${key ?? ""}`, (signal) => countRuns(key, signal));
-  const running = (counts.data?.running ?? 0) > 0 || list.runs.some((r) => r.state === "running");
-  useInterval(newest.poll, running ? 2_000 : 10_000, newest.data !== undefined);
+  const running = (counts.data?.running ?? 0) > 0 || runs.some((r) => r.state === "running");
+  // Many rows take several answers, so those are asked for less often.
+  useInterval(list.poll, running && runs.length <= MOST ? 2_000 : 10_000, list.data !== undefined);
   useInterval(counts.poll, 10_000, true);
   // A run that started or ended changes them at once.
-  const states = (newest.data ?? []).map((r) => `${r.run_id}:${r.state}`).join();
+  const states = runs.map((r) => `${r.run_id}:${r.state}`).join();
   const recount = counts.reload;
   useEffect(() => {
     if (states) recount();
   }, [states, recount]);
   const now = Date.now();
   const n = counts.data;
-  const none = n?.total === 0 && list.runs.length === 0;
+  const none = n?.total === 0 && runs.length === 0;
   // The list shows before its counts are known, and without them.
-  const any = list.runs.length > 0 || (n?.total ?? 0) > 0;
+  const any = runs.length > 0 || (n?.total ?? 0) > 0;
   // The chosen filter stays, though its last run may have moved on.
   const chips = [
     { value: "all" as const, label: n ? `All ${n.total}` : "All" },
@@ -319,7 +303,7 @@ export function Runs() {
       .map((f) => ({ value: f, label: `${STATE[f]} ${n?.[f] ?? 0}` })),
   ];
   const facts = n ? [n.running ? `${n.running} running` : "Nothing running", n.failed ? `${n.failed} failed` : ""].filter(Boolean) : [];
-  const more = (n ? (filter === "all" ? n.total : n[filter]) : 0) - list.runs.length;
+  const more = (n ? (filter === "all" ? n.total : n[filter]) : 0) - runs.length;
   const next = Math.min(PAGE, more);
   if (key && projects.data && !projects.data.some((p) => p.key === key)) {
     return <ErrorPage what="project" name={key} on={{ label: "See all projects", to: "/projects" }} />;
@@ -331,10 +315,10 @@ export function Runs() {
         title={key ? projectName(key) : "Runs"}
         facts={key ? [<Mono key="key">{key}</Mono>, ...facts] : facts}
       />
-      <NotUpdating late={newest.late ?? counts.late} />
-      {newest.error && <Problem error={newest.error} />}
-      {counts.error && !newest.error && <Problem error={counts.error} />}
-      {!any && !none && !newest.error && !counts.error && <Loading />}
+      <NotUpdating late={list.late ?? counts.late} />
+      {list.error && <Problem error={list.error} />}
+      {counts.error && !list.error && <Problem error={counts.error} />}
+      {!any && !none && !list.error && !counts.error && <Loading />}
       {none && (
         <Card>
           <p className="text-muted">
@@ -352,10 +336,10 @@ export function Runs() {
             label="Runs"
             height="none"
             wide
-            rows={list.runs}
+            rows={runs}
             rowKey={(r) => r.run_id}
             rowProps={(r) => ({ "data-run": r.run_id })}
-            empty={newest.data ? "No runs in this state." : "Loading…"}
+            empty={list.data ? "No runs in this state." : "Loading…"}
             columns={[
               {
                 key: "run",
@@ -457,15 +441,14 @@ export function Runs() {
               },
             ]}
           />
-          {(more > 0 || list.error) && newest.data && (
+          {more > 0 && list.data && (
             <div className="flex flex-wrap items-center gap-3 border-t border-line px-4 py-2">
-              <Button disabled={list.busy} onClick={() => void list.showOlder()}>
+              <Button disabled={busy} onClick={showOlder}>
                 Show {next} older {next === 1 ? "run" : "runs"}
               </Button>
               <span className="text-xs text-muted">
-                {list.runs.length} of {list.runs.length + more} shown
+                {runs.length} of {runs.length + more} shown
               </span>
-              {list.error && <Problem error={list.error} />}
             </div>
           )}
         </Card>
