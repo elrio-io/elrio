@@ -2675,7 +2675,8 @@ may do is not built (issue 97).
   token's `hd` (hosted domain) must also be that domain. Anyone else is
   refused with a page that says to ask an admin. `hd`, `xms_edov` and
   `name` are read from the ID token's payload after its signature and
-  claims are verified. `return` must be a path on this server.
+  claims are verified. `return` must be a path on this server, parsed as a
+  browser parses it (`sign_in::safe_path`).
 - **Requests.** With logins on, every `/api/v1/` request needs a login,
   or gets 401 `{ error, sign_in: "/sign-in" }`; the pages themselves load
   without one and send the browser to `/sign-in` on a 401. The caller of

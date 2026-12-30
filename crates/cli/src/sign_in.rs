@@ -128,12 +128,19 @@ impl std::fmt::Debug for SignIn {
     }
 }
 
-/// A path on this server to go back to after signing in, or `/`.
+/// A path on this server to go back to after signing in, or `/`. It is read
+/// as a browser reads it, and kept as it was understood: browsers drop some
+/// characters and take others for `/`, so the text alone can mislead.
 pub fn safe_path(p: Option<&str>) -> String {
-    match p {
-        Some(p) if p.starts_with('/') && !p.starts_with("//") && !p.contains('\\') => p.to_owned(),
-        _ => "/".to_owned(),
-    }
+    let read = |p: &str| {
+        let here = reqwest::Url::parse("http://here.invalid/").ok()?;
+        let to = here.join(p).ok()?;
+        let path = to.as_str().strip_prefix("http://here.invalid")?;
+        (path.starts_with('/') && !path.starts_with("//")).then(|| path.to_owned())
+    };
+    p.filter(|p| p.starts_with('/'))
+        .and_then(read)
+        .unwrap_or_else(|| "/".to_owned())
 }
 
 /// A cookie's value from the request's `Cookie` headers.
@@ -424,5 +431,39 @@ mod company_tests {
         assert_eq!(p["hd"], "example.com");
         assert_eq!(p["xms_edov"], true);
         assert!(base64url("a*b").is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signing_in_leads_back_to_a_page_here_and_nowhere_else() {
+        for here in ["/", "/runs/COUNT-1?tab=log", "/requests#r1", "/a%20b"] {
+            assert_eq!(safe_path(Some(here)), here);
+        }
+        let base = reqwest::Url::parse("https://elrio.example.com/sign-in/done").unwrap();
+        for p in [
+            "//other.example",
+            "/\\other.example",
+            "/\t/other.example",
+            "/\n/other.example",
+            "/\r\n/other.example",
+            "\t//other.example",
+            "/\t\\other.example",
+            "/.//other.example",
+            "/x/..//other.example",
+            "https://other.example",
+            "other",
+            "",
+        ] {
+            let kept = safe_path(Some(p));
+            // Where a browser goes, which reads an address as `Url` does.
+            let to = base.join(&kept).unwrap();
+            assert_eq!(to.origin(), base.origin(), "{p:?} was kept as {kept:?}");
+            assert!(!kept.starts_with("//"), "{p:?} was kept as {kept:?}");
+        }
+        assert_eq!(safe_path(None), "/");
     }
 }
