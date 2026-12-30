@@ -187,7 +187,20 @@ impl Sandbox {
         self.serve_with_logins_and(sign_in, &[], &[])
     }
 
+    /// The toy pipelines' steps run without a container, which such a server
+    /// has to be told to allow.
     fn serve_with_logins_and(
+        &self,
+        sign_in: &testkit::sign_in::SignIn,
+        extra: &[&str],
+        env: &[(&str, &str)],
+    ) -> Server {
+        let extra = [&["--allow-process-steps"], extra].concat();
+        self.serve_strictly(sign_in, &extra, env)
+    }
+
+    /// As people start it, without what the toy pipelines need.
+    fn serve_strictly(
         &self,
         sign_in: &testkit::sign_in::SignIn,
         extra: &[&str],
@@ -3746,6 +3759,112 @@ fn add_changed(sb: &Sandbox, version: &str, change: impl FnOnce(&mut Value)) {
     let source = format!("./pipelines/{version}");
     let add = ["pipelines", "add", "count", &source, "--version", version];
     sb.ok(&[&add[..], &["--no-build"]].concat());
+}
+
+#[tokio::test]
+async fn a_server_with_logins_runs_no_step_without_a_container_unless_told_to() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    let server = sb.serve_strictly(&sign_in, &["--allow-catalogue"], &[]);
+    let preview = "/api/v1/launches/preview";
+    let launch = json!({ "pipeline": "count" });
+    // Whatever their role: the pipeline is not theirs to vouch for.
+    for who in ["sam@example.com", "priya@example.com"] {
+        let login = log_in(&server, who).await;
+        let (status, body) = post(&server, Some(&login), preview, &launch).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let error = body["error"].as_str().unwrap();
+        assert!(
+            error.contains("count") && error.contains("container"),
+            "{error}"
+        );
+    }
+    // Nor is one added that nobody could start.
+    let priya = log_in(&server, "priya@example.com").await;
+    let add = json!({ "name": "fetched", "version": "2", "source": sb.git_source() });
+    let (status, body) = post(&server, Some(&priya), "/api/v1/pipelines", &add).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("container"), "{body}");
+    let (_, listed) = get(&server, Some(&priya), "/api/v1/pipelines").await;
+    assert!(!listed.to_string().contains("fetched"), "{listed}");
+    drop(server);
+
+    let server = sb.serve_with_logins(&sign_in);
+    let sam = log_in(&server, "sam@example.com").await;
+    let (status, body) = post(&server, Some(&sam), preview, &launch).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_pipeline_on_a_server_with_logins_names_no_file_outside_its_folder() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    let outside = sb.dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    for (name, text) in [
+        ("notes.txt", "kept-on-the-server\n"),
+        ("samples.csv", "sample,text\nkept,notes.txt\n"),
+        ("pixi.toml", "kept-on-the-server"),
+        ("pixi.lock", "kept-on-the-server"),
+    ] {
+        std::fs::write(outside.join(name), text).unwrap();
+    }
+    let at = |name: &str| outside.join(name).display().to_string();
+    // From `<store>/pipelines/<tree>/`, where the server keeps a version's files.
+    let up = |name: &str| format!("data/../../../../outside/{name}");
+    let mut versions = Vec::new();
+    for (how, notes, sheet, folder) in [
+        ("full", at("notes.txt"), at("samples.csv"), at("")),
+        ("up", up("notes.txt"), up("samples.csv"), up("")),
+    ] {
+        add_changed(&sb, &format!("input-{how}"), |s| {
+            s["inputs"]["header"]["path"] = json!(notes);
+        });
+        add_changed(&sb, &format!("sheet-{how}"), |s| {
+            s["tables"]["samples"]["path"] = json!(sheet);
+        });
+        add_changed(&sb, &format!("pixi-{how}"), |s| {
+            s["steps"]["report"]["env"] = json!({ "pixi": folder });
+        });
+        versions.extend(["input", "sheet", "pixi"].map(|v| format!("{v}-{how}")));
+        // Named in the pipeline's own samplesheet.
+        let version = format!("row-{how}");
+        let row = if how == "up" {
+            format!("../{notes}")
+        } else {
+            notes
+        };
+        std::fs::write(
+            sb.dir.path().join("pipelines/count/data/rows.csv"),
+            format!("sample,text\nkept,{row}\n"),
+        )
+        .unwrap();
+        add_changed(&sb, &version, |s| {
+            s["tables"]["samples"]["path"] = json!("data/rows.csv");
+        });
+        versions.push(version);
+    }
+    // One that goes up and stays inside is fine.
+    add_changed(&sb, "inside", |s| {
+        s["inputs"]["header"]["path"] = json!("data/../data/words.txt");
+    });
+    let server = sb.serve_with_logins(&sign_in);
+    let sam = log_in(&server, "sam@example.com").await;
+    let preview = "/api/v1/launches/preview";
+    let mut let_in = Vec::new();
+    for v in &versions {
+        let launch = json!({ "pipeline": format!("count@{v}") });
+        let (status, body) = post(&server, Some(&sam), preview, &launch).await;
+        if status.is_success() || !body.to_string().contains("outside the pipeline's folder") {
+            let_in.push(format!("{v}: {status} {body}"));
+        }
+    }
+    assert!(let_in.is_empty(), "{}", let_in.join("\n"));
+    let launch = json!({ "pipeline": "count@inside" });
+    let (status, body) = post(&server, Some(&sam), preview, &launch).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // On a laptop, a pipeline still reads what its person can.
+    sb.ok(&["plan", "count@input-full"]);
 }
 
 /// Reads an answer as it comes, until it ends: how much came, and whether it

@@ -2692,8 +2692,21 @@ may do is not built (issue 97).
 - **Files a launch may read.** With logins, `Launch.s3_only` is set:
   a launch's inputs and tables, and every file named in a table it gives or
   in one read from S3, must be `s3://` addresses. The pipeline's own files,
-  from the catalogue, are allowed: an admin published them. Without logins,
+  from the catalogue, are allowed, but only those in its folder: an admin
+  vouched for the pipeline, whose author may be someone else. So an input,
+  samplesheet, pixi folder or row of its own samplesheet whose path is
+  absolute or leads out with `..` is refused (`resolve::leads_outside`; the
+  path alone tells, because a version holds no links). Without logins,
   local paths work, as an agent on a laptop needs.
+- **Steps without a container.** With logins, a pipeline with a
+  `{ "process": {} }` step is refused, on workers too, since such a step
+  runs as elrio's own user and could read its passwords and use its access
+  to the database. `elrio serve --allow-process-steps` allows them.
+  `checks::not_for_a_shared_server` holds this rule and the one on paths.
+  `launch_args` applies it to every preview, launch and approval,
+  `add_version` when the API adds a version, and `start_version_builds`
+  before it reads a pixi folder. `elrio run` on the server's own terminal is
+  its operator's, and is not limited.
 - **Open streams.** A run's events and a step's log check their reader again
   every 2 s (`access_ends`), with the same key or cookie and the same project
   rule as when they opened, and end once it no longer passes. A stream can

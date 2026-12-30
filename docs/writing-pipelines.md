@@ -44,7 +44,8 @@ building the container again.
 A path is relative to `pipeline.json`, or an `s3://` address. Leave the path out,
 as in `"genes": {}`, and whoever starts a run has to give the file. That is right
 for a genome, where you don't want to guess. With a path, the person can still give
-another file.
+another file. Keep the files you name inside the pipeline's folder or in S3, because [a
+shared server](running.md#what-a-pipeline-may-do-on-a-shared-server) refuses any others.
 
 `tables` lists the samplesheets. `key` is the column that names a sample. `files`
 lists the columns that hold file names, so elrio checks those files exist before it

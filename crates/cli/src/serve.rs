@@ -254,6 +254,9 @@ impl Pending {
 pub struct Launching {
     /// On workers, as `elrio run --workers`.
     pub workers: bool,
+    /// `--allow-process-steps`: with logins, too, steps may run without a
+    /// container.
+    pub process_steps: bool,
 }
 
 /// A preview, kept until it is started or an hour has passed.
@@ -1829,6 +1832,7 @@ async fn add_and_build(
         &req.version,
         None,
         by.clone(),
+        &|spec| welcome(app, spec),
     )
     .await
     .map_err(|e| Fail::Bad(format!("{e:#}")))?;
@@ -1890,6 +1894,16 @@ async fn catalogue_target(app: &App, pipeline: &str) -> Result<crate::launch::Ta
         .map_err(|e| Fail::Bad(format!("{e:#}")))
 }
 
+/// Refuses a pipeline that this server does not run for anyone.
+fn welcome(app: &App, spec: &core_types::spec::Spec) -> Result<(), String> {
+    // On a laptop, a pipeline runs as whoever starts it.
+    if app.sign_in.is_none() {
+        return Ok(());
+    }
+    let process_steps = app.launching.is_some_and(|l| l.process_steps);
+    engine::checks::not_for_a_shared_server(spec, process_steps).map_or(Ok(()), Err)
+}
+
 /// The pipeline a launch names, and its options as `elrio run` takes them.
 /// A samplesheet given as text is kept in the store first.
 /// It reaches only what the person behind it may (ARCHITECTURE.md §19):
@@ -1902,6 +1916,7 @@ async fn launch_args(
 ) -> Result<(crate::launch::Target, crate::launch::LaunchArgs), Fail> {
     let target = catalogue_target(app, &req.pipeline).await?;
     let name = &req.pipeline;
+    welcome(app, &target.spec).map_err(|e| Fail::Bad(format!("{name}: {e}")))?;
     let options =
         crate::launch::options_for(&target.spec).map_err(|e| Fail::Bad(format!("{name}: {e}")))?;
     let seen = seeing_as(app, person_behind(app, by).await?.as_ref()).await?;
@@ -2463,7 +2478,7 @@ async fn launch_preview(
         title: req.title.clone(),
         // Workers have their own machines; only a run here is checked.
         warnings: match app.launching {
-            Some(Launching { workers: true }) => Vec::new(),
+            Some(Launching { workers: true, .. }) => Vec::new(),
             _ => app.engine.memory_warnings(&lock),
         },
         waiting_for,
@@ -3313,6 +3328,8 @@ async fn start_version_builds(
             "{named:?} is not a pipeline in the catalogue"
         )));
     }
+    let target = catalogue_target(app, &named).await?;
+    welcome(app, &target.spec).map_err(|e| Fail::Bad(format!("{named}: {e}")))?;
     let wanted = crate::commands::version_images(&app.cli, &app.engine, name, version)
         .await
         .map_err(|e| Fail::NotFound(format!("{e:#}")))?;
