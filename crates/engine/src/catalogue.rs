@@ -591,6 +591,12 @@ impl GitAddress {
         if repo.is_empty() || revision.is_empty() {
             return Err(bad("an empty part"));
         }
+        // git would take it for one of its options.
+        for part in [repo, revision] {
+            if part.starts_with('-') {
+                return Err(bad(&format!("{part} starts with `-`")));
+            }
+        }
         if folder.split('/').any(|p| p == "..") {
             return Err(bad("`..` in the folder"));
         }
@@ -628,9 +634,55 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// Refuses a symbolic link at `folder`, or anywhere in it, that doesn't lead
+/// to something in the checkout `root`: opening it would read this machine's
+/// own files as if they were the pipeline's. A link in the folder must also
+/// lead to a file, because a snapshot holds no links.
+fn check_links(root: &Path, folder: &Path) -> Result<()> {
+    let io = |at: &Path, e: std::io::Error| {
+        CatalogueError::Source(format!("read {}: {e}", at.display()))
+    };
+    let real_root = root.canonicalize().map_err(|e| io(root, e))?;
+    // Where a path leads, if that is in the checkout and not git's own files.
+    let leads_to = |path: &Path| {
+        let real = path.canonicalize().ok()?;
+        let inside = real.strip_prefix(&real_root).ok()?;
+        (!inside.starts_with(".git")).then_some(real)
+    };
+    let refused = |path: &Path| {
+        let link = path.strip_prefix(root).unwrap_or(path).display();
+        CatalogueError::Source(format!(
+            "{link} is a symbolic link that doesn't lead to a file in its own repository, so elrio can't use it; put the file itself there"
+        ))
+    };
+    // The folder may be a link, or be reached through one.
+    if folder.symlink_metadata().is_ok() && leads_to(folder).is_none() {
+        return Err(refused(folder));
+    }
+    let mut todo = vec![folder.to_owned()];
+    while let Some(dir) = todo.pop() {
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir).map_err(|e| io(&dir, e))? {
+            let entry = entry.map_err(|e| io(&dir, e))?;
+            let (path, kind) = (entry.path(), entry.file_type().map_err(|e| io(&dir, e))?);
+            if kind.is_symlink() {
+                if !leads_to(&path).is_some_and(|real| real.is_file()) {
+                    return Err(refused(&path));
+                }
+            } else if kind.is_dir() && path != root.join(".git") {
+                todo.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Fetches one commit of a repository into `work` (an empty folder) with
 /// the machine's own `git`, and returns the pipeline's folder in it and its
-/// source. Blocking.
+/// source. Whoever wrote the repository may not be trusted with this
+/// machine's files, so its links are checked before anything is read. Blocking.
 pub fn fetch_git(address: &GitAddress, work: &Path) -> Result<(PathBuf, PipelineSource)> {
     git(work, &["init", "-q"])?;
     git(
@@ -640,6 +692,7 @@ pub fn fetch_git(address: &GitAddress, work: &Path) -> Result<(PathBuf, Pipeline
             "-q",
             "--depth",
             "1",
+            "--",
             &address.url,
             &address.revision,
         ],
@@ -656,6 +709,7 @@ pub fn fetch_git(address: &GitAddress, work: &Path) -> Result<(PathBuf, Pipeline
         ],
     )?;
     let folder = work.join(&address.folder);
+    check_links(work, &folder)?;
     if !folder.join(PIPELINE_FILE).is_file() {
         return Err(CatalogueError::Source(format!(
             "{}//{} at {} has no {PIPELINE_FILE}",

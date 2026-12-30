@@ -195,6 +195,129 @@ fn adding_a_version_from_git_keeps_a_snapshot_of_that_commit() {
     assert_ne!(commit, moved);
 }
 
+/// Commits everything in the repository.
+fn commit_all(repo: &Path) {
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", "change"]);
+}
+
+#[test]
+fn a_git_source_holds_only_files_from_its_own_repository() {
+    use std::os::unix::fs::symlink;
+
+    let sb = Sandbox::new();
+    std::fs::write(sb.path("outside.txt"), "OUTSIDE\n").unwrap();
+    std::fs::create_dir(sb.path("outside")).unwrap();
+    std::fs::copy(
+        sb.path("pipelines/count/pipeline.json"),
+        sb.path("outside/pipeline.json"),
+    )
+    .unwrap();
+    let outside = sb.path("outside.txt");
+    // What a branch links, and to what; the link is refused by its name.
+    let cases: &[(&str, &str, &Path)] = &[
+        ("absolute", "count/extra.txt", &outside),
+        (
+            "relative",
+            "count/extra.txt",
+            Path::new("../../outside.txt"),
+        ),
+        ("deeper", "count/lib/a/extra.txt", &outside),
+        ("folder", "count/extra", Path::new("../../outside")),
+        ("own-git", "count/extra.txt", Path::new("../.git/config")),
+        ("missing", "count/extra.txt", Path::new("nowhere.txt")),
+        ("spec", "count/pipeline.json", &outside),
+        ("whole", "count", Path::new("../outside")),
+    ];
+    for (branch, link, target) in cases {
+        git(&sb.repo, &["checkout", "-q", "-b", branch, "count-v1"]);
+        let at = sb.repo.join(link);
+        if at.is_dir() {
+            std::fs::remove_dir_all(&at).unwrap();
+        } else {
+            let _ = std::fs::remove_file(&at);
+        }
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        symlink(target, &at).unwrap();
+        commit_all(&sb.repo);
+        let out = sb.add(&sb.source(branch), branch);
+        assert_eq!(out.status.code(), Some(2), "{branch}: {}", stderr(&out));
+        let said = stderr(&out);
+        assert!(
+            said.contains(&format!("{link} is a symbolic link")),
+            "{branch}: {said}"
+        );
+        assert!(!said.contains("OUTSIDE"), "{branch}: {said}");
+    }
+    // A link to a link is followed to its end.
+    git(&sb.repo, &["checkout", "-q", "-b", "chain", "count-v1"]);
+    symlink(&outside, sb.repo.join("first")).unwrap();
+    symlink("../first", sb.repo.join("count/extra.txt")).unwrap();
+    commit_all(&sb.repo);
+    let out = sb.add(&sb.source("chain"), "chain");
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+
+    // A draft run fetches the same way.
+    let out = sb.elrio(&["run", &sb.source("absolute")]);
+    assert!(
+        stderr(&out).contains("count/extra.txt is a symbolic link"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(sb.json(&["pipelines", "--json"]), json!([]));
+}
+
+#[test]
+fn a_git_source_may_link_to_files_in_its_own_repository() {
+    use std::os::unix::fs::symlink;
+
+    let sb = Sandbox::new();
+    std::fs::create_dir(sb.repo.join("shared")).unwrap();
+    std::fs::write(sb.repo.join("shared/helper.txt"), "shared\n").unwrap();
+    symlink("../shared/helper.txt", sb.repo.join("count/helper.txt")).unwrap();
+    symlink("count", sb.repo.join("newest")).unwrap();
+    commit_all(&sb.repo);
+    for folder in ["count", "newest"] {
+        let source = format!("{}//{folder}@main", sb.repo.display());
+        let out = sb.add(&source, folder);
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    // The snapshot holds the file itself.
+    let report = sb.run("count@count");
+    assert_eq!(report["status"], "succeeded", "{report}");
+    let tree = sb.json(&["pipelines", "--json"])[0]["versions"][0]["tree"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let helper = sb.path("store/pipelines").join(tree).join("helper.txt");
+    assert!(!helper.is_symlink());
+    assert_eq!(std::fs::read_to_string(helper).unwrap(), "shared\n");
+}
+
+#[test]
+fn no_part_of_a_git_source_is_an_option_to_git() {
+    let sb = Sandbox::new();
+    let ran = sb.path("ran");
+    let option = format!("--upload-pack=touch {};:", ran.display());
+    let repo = sb.repo.display();
+    for source in [
+        format!("{repo}//count@{option}"),
+        format!("file://{repo}//count@{option}"),
+        format!("{option}//count@{repo}"),
+    ] {
+        let add = ["pipelines", "add", "--version", "1.0", "--", "count"];
+        let out = sb.elrio(&[&add[..], &[&source]].concat());
+        assert!(!ran.exists(), "{source}: {}", stderr(&out));
+        assert_eq!(out.status.code(), Some(2), "{source}: {}", stderr(&out));
+        assert!(
+            stderr(&out).contains("starts with `-`"),
+            "{source}: {}",
+            stderr(&out)
+        );
+    }
+    assert_eq!(sb.json(&["pipelines", "--json"]), json!([]));
+}
+
 #[test]
 fn a_version_that_does_not_load_is_refused() {
     let sb = Sandbox::new();
