@@ -361,7 +361,7 @@ pub fn resolve_launch(
                     table: name.clone(),
                     message: format!(
                         "the pipeline's input {input} is the same file as this samplesheet, and \
-                         only one of the two was replaced, so steps would read two different \
+                         only one of the two was replaced, so steps could read two different \
                          samplesheets. In pipeline.json, write tables.{name} instead of \
                          inputs.{input}, or give a file for both when you start the run"
                     ),

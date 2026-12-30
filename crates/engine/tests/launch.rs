@@ -288,6 +288,31 @@ fn a_step_that_takes_a_table_gets_the_samplesheet_as_it_was_given() {
 }
 
 #[test]
+fn a_table_that_only_a_variant_takes_is_part_of_the_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(tmp.path());
+    let mut spec = launch_spec();
+    spec["steps"]["count"]["variants"] = json!({
+        "by": "row.sample",
+        "cases": {
+            "A": { "inputs": { "sheet": { "from": "tables.samples" } } },
+            "B": {}
+        }
+    });
+    let l = launch(
+        tmp.path(),
+        &[("words", "batch/words.txt")],
+        &[("samples", "batch/samples.csv")],
+    );
+    let lock = resolve_with(&spec, &tmp.path().join("pipeline"), &l, &NoRemote).unwrap();
+    let step = &lock.plan.steps[&"count[A]".parse().unwrap()];
+    let from = &step.inputs[&"sheet".parse().unwrap()].items[0].from;
+    assert_eq!(from.to_string(), "inputs.tables/samples");
+    let id = "tables/samples".parse().unwrap();
+    assert!(lock.plan.sources.contains_key(&id) && lock.bindings.contains_key(&id));
+}
+
+#[test]
 fn a_table_and_an_input_may_have_the_same_name() {
     let tmp = tempfile::tempdir().unwrap();
     write_files(tmp.path());

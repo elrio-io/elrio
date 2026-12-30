@@ -121,7 +121,8 @@ Don't list the samplesheet a second time under the pipeline's `inputs`. A new
 samplesheet given at the start replaces only the table, so the comparison would go on
 using the groups in the old file. That gave a wrong answer in one of our trials, in a
 run that said "Succeeded". elrio now refuses to start such a run if both name the same
-file. It can't tell if the second one is a copy under another name.
+file. It can't tell if the second one is a copy under another name, or is listed as a
+second table.
 
 elrio can't tell which columns your script reads. If it needs `group`, list the values
 that column may have under [`accepts`](#handle-samples-that-differ), and elrio refuses a

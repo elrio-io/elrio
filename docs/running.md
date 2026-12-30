@@ -260,6 +260,10 @@ version, and on AWS `elrio cloud upgrade` does it. If you run your own Postgres,
 stops and asks you to run `elrio db migrate`, because other people may be using that
 database.
 
+Before you add a pipeline that uses `"from": "tables.…"`, update every computer and
+server that shares your database. elrio 0.2.4 and older can't read such a pipeline, and
+once one is in the catalogue they can't list or start any pipeline.
+
 In versions after 0.2.4, a pipeline that names its samplesheet's file a second time,
 under `inputs`, no longer starts with a new samplesheet alone. Before, the steps that
 read that input used the old one. elrio says which input it is. Give the new file for
