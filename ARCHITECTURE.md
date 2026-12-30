@@ -2694,6 +2694,10 @@ may do is not built (issue 97).
   in one read from S3, must be `s3://` addresses. The pipeline's own files,
   from the catalogue, are allowed: an admin published them. Without logins,
   local paths work, as an agent on a laptop needs.
+- **Open streams.** A run's events and a step's log check their reader again
+  every 2 s (`access_ends`), with the same key or cookie and the same project
+  rule as when they opened, and end once it no longer passes. A stream can
+  stay open for as long as a run does, which can be days.
 - **API.** `GET /api/v1/permissions` adds `person` (`Account { number,
   name, email, role }`, or none without logins) and `can` (the actions
   this caller may take: every action with `--allow-launch` and no logins,

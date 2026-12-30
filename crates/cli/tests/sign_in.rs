@@ -3734,3 +3734,146 @@ async fn a_member_cannot_browse_s3_or_preview_a_launch() {
     let (status, body) = post(&server, Some(&lee), "/api/v1/launches/preview", &launch).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
+
+/// Changes `count`'s pipeline.json with `change`, and adds it as `version`.
+fn add_changed(sb: &Sandbox, version: &str, change: impl FnOnce(&mut Value)) {
+    let folder = sb.dir.path().join("pipelines").join(version);
+    copy_dir(&sb.dir.path().join("pipelines/count"), &folder);
+    let file = folder.join("pipeline.json");
+    let mut spec: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    change(&mut spec);
+    std::fs::write(&file, spec.to_string()).unwrap();
+    let source = format!("./pipelines/{version}");
+    let add = ["pipelines", "add", "count", &source, "--version", version];
+    sb.ok(&[&add[..], &["--no-build"]].concat());
+}
+
+/// Reads an answer as it comes, until it ends: how much came, and whether it
+/// has ended.
+struct Listener {
+    text: std::sync::Arc<std::sync::Mutex<String>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn listen(req: reqwest::RequestBuilder) -> Listener {
+    let mut res = req.send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let kept = text.clone();
+    let task = tokio::spawn(async move {
+        while let Ok(Some(more)) = res.chunk().await {
+            kept.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&more));
+        }
+    });
+    Listener { text, task }
+}
+
+/// Someone may keep a run's page open for hours.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_live_stream_ends_when_its_reader_loses_access() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    let gate = testkit::Gate::new(sb.dir.path());
+    add_changed(&sb, "held", |s| {
+        s["steps"]["report"]["command"] = json!({ "script": format!(
+            "echo first; toytool use --hold-until {} /dev/null; echo through-the-gate; toytool concat {{outputs.out}} {{inputs.header}} {{inputs.counts}}",
+            gate.path()
+        ) });
+    });
+    for name in ["gone", "out", "key"] {
+        let email = format!("{name}@example.com");
+        sb.ok(&[
+            "accounts", "add", &email, "--name", name, "--role", "launch",
+        ]);
+        sb.ok(&["projects", "members", "ATLAS", "add", &email]);
+    }
+    for email in ["sam@example.com", "lee@example.com"] {
+        sb.ok(&["projects", "members", "ATLAS", "add", email]);
+    }
+    let server = sb.serve_with_logins(&sign_in);
+    let sam = log_in(&server, "sam@example.com").await;
+    let lee = log_in(&server, "lee@example.com").await;
+    let gone = log_in(&server, "gone@example.com").await;
+    let out = log_in(&server, "out@example.com").await;
+    let owner = log_in(&server, "key@example.com").await;
+    let (_, made) = post(
+        &server,
+        Some(&owner),
+        "/api/v1/keys",
+        &json!({ "agent": "claude-code" }),
+    )
+    .await;
+    let launch = json!({ "pipeline": "count@held", "project": "ATLAS" });
+    let (_, preview) = post(&server, Some(&sam), "/api/v1/launches/preview", &launch).await;
+    let start = json!({ "preview": preview["preview"] });
+    let (status, started) = post(&server, Some(&sam), "/api/v1/runs", &start).await;
+    assert_eq!(status, StatusCode::CREATED, "{started}");
+    let run = format!("/api/v1/runs/{}", started["run_id"].as_str().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let (_, view) = get(&server, Some(&sam), &run).await;
+        if view["steps"]["report"]["state"] == "running" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{view}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    let cookie = |l: &str| (COOKIE, format!("elrio_login={l}"));
+    let bearer = format!("Bearer {}", made["token"].as_str().unwrap());
+    let mut open = Vec::new();
+    for (who, (header, value)) in [
+        ("a member", cookie(&sam)),
+        ("taken off the project", cookie(&lee)),
+        ("account removed", cookie(&gone)),
+        ("signed out", cookie(&out)),
+        ("key cancelled", (reqwest::header::AUTHORIZATION, bearer)),
+    ] {
+        for path in ["events", "steps/report/log?follow=true"] {
+            let req = http()
+                .get(format!("{}{run}/{path}", server.base))
+                .header(header.clone(), &value);
+            open.push((format!("{who}, {path}"), listen(req).await));
+        }
+    }
+    // Every one is open and has had what there is so far.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while open.iter().any(|(_, l)| l.text.lock().unwrap().is_empty()) {
+        assert!(Instant::now() < deadline, "a stream sent nothing");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    sb.ok(&["projects", "members", "ATLAS", "remove", "lee@example.com"]);
+    sb.ok(&["accounts", "remove", "gone@example.com"]);
+    let (status, _) = post(&server, Some(&out), "/api/v1/sign-out", &json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let cancel = format!(
+        "/api/v1/keys/{}/cancel",
+        made["key"]["id"].as_str().unwrap()
+    );
+    let (status, body) = post(&server, Some(&owner), &cancel, &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The step still runs, so nothing else ends them.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let still: Vec<&String> = open
+        .iter()
+        .filter(|(_, l)| !l.task.is_finished())
+        .map(|(who, _)| who)
+        .collect();
+    assert_eq!(
+        still,
+        ["a member, events", "a member, steps/report/log?follow=true"]
+    );
+    gate.open();
+    for (who, l) in open {
+        tokio::time::timeout(Duration::from_secs(60), l.task)
+            .await
+            .unwrap()
+            .unwrap();
+        let text = l.text.lock().unwrap().clone();
+        let to_the_end = text.contains("through-the-gate") || text.contains("run_finished");
+        assert_eq!(to_the_end, who.starts_with("a member"), "{who}: {text}");
+    }
+}

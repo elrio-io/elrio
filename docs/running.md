@@ -214,7 +214,8 @@ company's directory.
 
 A project's runs, logs and files are visible only to its members and to admins. To
 everyone else they don't seem to exist. A run in no project is visible to everybody
-who can sign in. An admin can also list a project's S3 folders, so that only its
+who can sign in. If you take someone off a project, remove their account or cancel
+their key, any live log they have open stops within a few seconds. An admin can also list a project's S3 folders, so that only its
 members can browse them.
 
 ### Connect your terminal or your agent
