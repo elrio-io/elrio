@@ -880,8 +880,10 @@ For one attempt of task `T` in run `R`:
 1. Stage inputs (from `R`'s area) and execute.
 2. If the outcome is not `Exited{0}`: emit `TaskFailed` and set the scratch
    directory aside (below). **Stop. Nothing has been recorded.**
-3. Check that every declared output exists with the declared kind. Undeclared
-   files are ignored.
+3. Check that every declared output exists with the declared kind, and that
+   the way to it stays in the step's working directory once links are followed
+   (`run::stays_in`), because elrio reads it with its own rights, outside the
+   container. Undeclared files are ignored.
 4. Hash each output, building a Tree for directories. Apply the determinism
    hook (§8).
 5. `put_file` every blob into `R`'s area. Orphans from a crash at this point

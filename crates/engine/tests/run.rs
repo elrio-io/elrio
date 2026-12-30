@@ -276,3 +276,36 @@ async fn failure_reports_reason_and_stderr() {
             .exists()
     );
 }
+
+#[tokio::test]
+async fn an_output_is_only_ever_a_file_of_its_own_step() {
+    let env = Env::new().await;
+    let elsewhere = env.dir.path().join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("sub")).unwrap();
+    std::fs::write(elsewhere.join("notes.txt"), "not the step's\n").unwrap();
+    std::fs::write(elsewhere.join("sub/notes.txt"), "not the step's\n").unwrap();
+    let step = |script: String, path: &str, kind: &str| {
+        json!({
+            "env": { "process": {} },
+            "command": { "script": script },
+            "outputs": { "out": { "path": path, "kind": kind } }
+        })
+    };
+    let away = elsewhere.display();
+    let to_there = format!("rm -rf out/d; ln -s {away} out/d");
+    let spec = json!({ "scheme": 1, "steps": {
+        "file": step(to_there.clone(), "d/notes.txt", "file"),
+        "folder": step(to_there.clone(), "d/sub", "dir"),
+        "deeper": step(format!("rm -rf out/a/d; mkdir -p out/a; ln -s {away} out/a/d"), "a/d/sub/notes.txt", "file"),
+        "itself": step(format!("ln -s {away}/notes.txt out/d"), "d", "file"),
+        // A link to the step's own files still works.
+        "own": step("rm -rf out/latest; mkdir out/one; echo mine > out/one/x; ln -s one out/latest".into(), "latest/x", "file"),
+    } });
+    let r = env.run(&spec).await;
+    assert_eq!(env.read_output(&r, "own", "out"), "mine\n");
+    for name in ["file", "folder", "deeper", "itself"] {
+        let s = &r.steps[&name.parse().unwrap()];
+        assert_eq!((s.state, s.outputs.len()), ("failed", 0), "{name}");
+    }
+    assert_eq!(env.committed(r.run_id).await, 1);
+}
