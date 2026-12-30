@@ -261,6 +261,10 @@ elrio pipelines add rnaseq github.com/your-lab/pipelines//rnaseq@rnaseq-v1.1 --v
 elrio pipelines default rnaseq 1.1
 ```
 
+A symbolic link in a pipeline from git must lead to a file in the same repository, or
+elrio refuses the version. Otherwise a link could lead to a private file on the machine
+that adds the pipeline, and that file would be copied into the version for others to read.
+
 The first version you add is the default. Later ones aren't until you say so, because
 adding a version shouldn't change what a colleague gets when they run `rnaseq`
 tomorrow. A version you no longer want can be retired. It can't be deleted, because
