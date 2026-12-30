@@ -1,14 +1,8 @@
 // The Accounts page (ARCHITECTURE.md §19): an admin adds an account,
 // changes its role and removes it; nobody else sees those controls.
 // On the fixture's server with logins, through the stand-in sign-in service.
-import { expect, test, type Page } from "@playwright/test";
-import { fixture, noBrowserErrors } from "./fixture";
-
-async function signIn(page: Page, path: string, email: string) {
-  await page.goto(`${fixture().url_logins}${path}`);
-  await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByRole("button", { name: "Sign in" }).click();
-}
+import { expect, test } from "@playwright/test";
+import { fixture, noBrowserErrors, signIn } from "./fixture";
 
 test("an_admin_adds_an_account_changes_its_role_and_removes_it", async ({ page }) => {
   await signIn(page, "/runs", "priya@example.com");

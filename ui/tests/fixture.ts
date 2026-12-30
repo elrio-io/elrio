@@ -149,3 +149,14 @@ export function noBrowserErrors(page: Page): string[] {
 }
 
 export { expect };
+
+/** Opens `path` on the server with logins, and logs in as `email`. */
+export async function signIn(page: Page, path: string, email: string) {
+  await page.goto(`${fixture().url_logins}${path}`);
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  // Back on elrio's pages. A route set up while the browser is still on its
+  // way there sometimes misses the new page's requests: one that a test
+  // meant to answer itself then really removed an account.
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
+}
