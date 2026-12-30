@@ -2275,12 +2275,13 @@ a repository.
   wrote the repository or the address may not be trusted with the machine
   that fetches it, so neither `<url>` nor `<revision>` may start with `-`,
   and a symbolic link in the folder must lead to a file in the same
-  checkout (`check_links`, before anything is read); a snapshot then holds
-  that file. A local folder's links are followed anywhere, because the
-  person who names the folder reads it with their own rights. The spec must
-  load and its options must not clash (below) before the version is stored. With `--api`, `elrio serve --allow-catalogue` does
-  this itself (`POST /api/v1/pipelines {name, version, source}`, git only,
-  under the launch guards of §15); on AWS its git uses a read-only deploy
+  checkout. `without_links` puts a copy of that file in the link's place
+  before anything is read, so nothing follows a link later. A local
+  folder's links are followed anywhere, because the person who names the
+  folder reads it with their own rights. The spec must load and its options
+  must not clash (below) before the version is stored. With `--api`,
+  `elrio serve --allow-catalogue` does this itself (`POST
+  /api/v1/pipelines {name, version, source}`, git only, under the launch guards of §15); on AWS its git uses a read-only deploy
   key from the secret `elrio/pipelines-deploy-key` (`GIT_SSH_COMMAND`).
   The caller needs `publish-version` (admins only); `VersionAdded.by` is
   the caller (`Caller::by`), not `Operator`. An agent's request is held

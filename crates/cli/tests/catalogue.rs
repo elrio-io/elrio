@@ -224,6 +224,7 @@ fn a_git_source_holds_only_files_from_its_own_repository() {
         ),
         ("deeper", "count/lib/a/extra.txt", &outside),
         ("folder", "count/extra", Path::new("../../outside")),
+        ("inner-folder", "count/extra", Path::new("../count")),
         ("own-git", "count/extra.txt", Path::new("../.git/config")),
         ("missing", "count/extra.txt", Path::new("nowhere.txt")),
         ("spec", "count/pipeline.json", &outside),
@@ -282,6 +283,17 @@ fn a_git_source_may_link_to_files_in_its_own_repository() {
         let out = sb.add(&source, folder);
         assert!(out.status.success(), "{}", stderr(&out));
     }
+    // Once fetched, nothing is a link: what was checked is what is read.
+    let address =
+        engine::catalogue::GitAddress::parse(&format!("{}//newest@main", sb.repo.display()))
+            .unwrap();
+    let work = sb.path("work");
+    std::fs::create_dir(&work).unwrap();
+    let (folder, _) = engine::catalogue::fetch_git(&address, &work).unwrap();
+    assert_eq!(folder, folder.canonicalize().unwrap());
+    let helper = folder.join("helper.txt");
+    assert!(!helper.is_symlink());
+    assert_eq!(std::fs::read_to_string(helper).unwrap(), "shared\n");
     // The snapshot holds the file itself.
     let report = sb.run("count@count");
     assert_eq!(report["status"], "succeeded", "{report}");
