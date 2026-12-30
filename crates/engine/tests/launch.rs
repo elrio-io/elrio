@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use core_types::event::Event;
 use core_types::exec::{NoImages, NoRemote, RemoteObject, RemoteSources};
-use core_types::plan::Lockfile;
+use core_types::plan::{Lockfile, SourcePin};
 use core_types::spec::Spec;
 use engine::resolve::{Launch, ResolveError, ResolveOptions, resolve, resolve_launch};
 use serde_json::{Value, json};
@@ -240,6 +240,161 @@ fn the_same_files_at_another_location_make_the_same_plan() {
         Path::new(sheets),
         std::fs::canonicalize(a.join("batch/samples.csv")).unwrap()
     );
+}
+
+/// `launch_spec`, with a step that takes the whole samplesheet.
+fn whole_sheet_spec() -> Value {
+    let mut spec = launch_spec();
+    spec["steps"]["compare"] = json!({
+        "env": { "process": {} },
+        "command": { "script": "toytool concat {outputs.out} {inputs.sheet}" },
+        "inputs": { "sheet": { "from": "tables.samples" } },
+        "outputs": { "out": { "path": "out.txt" } }
+    });
+    spec
+}
+
+#[test]
+fn a_step_that_takes_a_table_gets_the_samplesheet_as_it_was_given() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(tmp.path());
+    // A comment column, stray spaces and Windows line endings are kept.
+    let bytes = b"sample, text,note\r\nA,reads/a.txt,x y\r\nB,reads/b.txt,\r\n";
+    std::fs::write(tmp.path().join("batch/samples.csv"), bytes).unwrap();
+    let l = launch(
+        tmp.path(),
+        &[("words", "batch/words.txt")],
+        &[("samples", "batch/samples.csv")],
+    );
+    let lock =
+        |spec: &Value| resolve_with(spec, &tmp.path().join("pipeline"), &l, &NoRemote).unwrap();
+    let with = lock(&whole_sheet_spec());
+    let id = "tables/samples".parse().unwrap();
+    assert_eq!(
+        with.plan.sources[&id],
+        SourcePin::Content {
+            digest: core_types::Digest::from(blake3::hash(bytes)),
+            size: bytes.len() as u64
+        }
+    );
+    assert!(with.bindings[&id].ends_with("batch/samples.csv"));
+    let input = &with.plan.steps[&"compare".parse().unwrap()].inputs[&"sheet".parse().unwrap()];
+    assert!(!input.list);
+    assert_eq!(input.items[0].from.to_string(), "inputs.tables/samples");
+    assert_eq!(input.items[0].stage_as.to_string(), "sheet");
+    // A plan in which no step takes it does not list it, so the plans of
+    // older pipelines stay as they were.
+    assert!(!lock(&launch_spec()).plan.sources.contains_key(&id));
+}
+
+#[test]
+fn a_table_and_an_input_may_have_the_same_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(tmp.path());
+    let mut spec = whole_sheet_spec();
+    spec["inputs"]["samples"] = json!({ "path": "extra.txt" });
+    spec["steps"]["compare"]["inputs"]["other"] = json!({ "from": "inputs.samples" });
+    let l = launch(
+        tmp.path(),
+        &[("words", "batch/words.txt")],
+        &[("samples", "batch/samples.csv")],
+    );
+    let lock = resolve_with(&spec, &tmp.path().join("pipeline"), &l, &NoRemote).unwrap();
+    let bound = |id: &str| &lock.bindings[&id.parse().unwrap()];
+    assert!(bound("samples").ends_with("pipeline/extra.txt"));
+    assert!(bound("tables/samples").ends_with("batch/samples.csv"));
+}
+
+#[test]
+fn a_whole_table_cannot_be_filtered_and_must_exist() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(tmp.path());
+    let l = launch(
+        tmp.path(),
+        &[("words", "batch/words.txt")],
+        &[("samples", "batch/samples.csv")],
+    );
+    let refused = |input: Value| {
+        let mut spec = whole_sheet_spec();
+        spec["steps"]["compare"]["inputs"]["sheet"] = input;
+        resolve_with(&spec, &tmp.path().join("pipeline"), &l, &NoRemote)
+            .unwrap_err()
+            .to_string()
+    };
+    // Left alone, `where` would do nothing, and the script would read rows
+    // that its author thought were gone.
+    for input in [
+        json!({ "from": "tables.samples", "where": { "sample": "A" } }),
+        json!({ "from": "tables.samples", "match": ["sample"] }),
+    ] {
+        let m = refused(input);
+        assert!(m.contains("gives the whole table"), "{m}");
+    }
+    let m = refused(json!({ "from": "tables.smaples" }));
+    assert!(m.contains("tables.smaples"), "{m}");
+}
+
+/// One samplesheet in S3, replaced after it has been read `reads` times.
+#[derive(Debug)]
+struct ReplacedSheet {
+    replace_after: usize,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl ReplacedSheet {
+    fn after(replace_after: usize) -> Self {
+        Self {
+            replace_after,
+            reads: 0.into(),
+        }
+    }
+
+    fn now(&self) -> (&'static str, Vec<u8>) {
+        if self.reads.load(std::sync::atomic::Ordering::SeqCst) < self.replace_after {
+            ("old", b"sample,text\nA,s3://lab/a.txt\n".to_vec())
+        } else {
+            ("new", b"sample,text\nB,s3://lab/a.txt\n".to_vec())
+        }
+    }
+}
+
+impl RemoteSources for ReplacedSheet {
+    fn head(&self, _: &str) -> Result<RemoteObject, String> {
+        let (etag, bytes) = self.now();
+        Ok(RemoteObject {
+            etag: etag.into(),
+            size: bytes.len() as u64,
+            version: None,
+        })
+    }
+
+    fn get(&self, _: &str, _: u64) -> Result<Vec<u8>, String> {
+        let (_, bytes) = self.now();
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(bytes)
+    }
+}
+
+#[test]
+fn a_samplesheet_replaced_in_s3_while_it_is_read_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(tmp.path());
+    let l = launch(
+        tmp.path(),
+        &[("words", "batch/words.txt")],
+        &[("samples", "s3://lab/samples.csv")],
+    );
+    let resolved = |s3: &ReplacedSheet| {
+        resolve_with(&whole_sheet_spec(), &tmp.path().join("pipeline"), &l, s3)
+    };
+    let lock = resolved(&ReplacedSheet::after(2)).unwrap();
+    let id = "tables/samples".parse().unwrap();
+    assert_eq!(lock.bindings[&id], "s3://lab/samples.csv");
+    assert!(matches!(&lock.plan.sources[&id], SourcePin::Remote { etag, .. } if etag == "old"));
+    // The steps were planned from the old rows, so a step must not be given
+    // the new ones.
+    let m = resolved(&ReplacedSheet::after(1)).unwrap_err().to_string();
+    assert!(m.contains("changed while elrio was reading it"), "{m}");
 }
 
 #[test]

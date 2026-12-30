@@ -306,6 +306,91 @@ fn a_spec_with_two_samplesheets_takes_one_option_each() {
     assert_eq!(report["status"], "succeeded", "{report:#}");
 }
 
+/// A pipeline in the shape of a comparison: `size` counts each sample, and
+/// `compare` takes the drug samples' lines from the control samples', with
+/// the groups read from `sheet`, an input of `compare`.
+fn comparison(sheet: &str, inputs: &Value) -> Value {
+    let script = "while IFS=, read -r sample text group; do \
+                    [ $sample != sample ] || continue; \
+                    read -r lines rest < in/sizes/$sample.txt; \
+                    if [ $group = drug ]; then d=$((d + lines)); else d=$((d - lines)); fi; \
+                  done < {inputs.sheet}; echo $d > {outputs.out}";
+    json!({
+        "scheme": 1,
+        "inputs": inputs,
+        "tables": {
+            "samples": { "path": "samples.csv", "key": "sample", "files": ["text"] }
+        },
+        "steps": {
+            "size": {
+                "for_each": "samples",
+                "env": { "process": {} },
+                "command": { "script": "toytool count {inputs.src} {outputs.out}" },
+                "inputs": { "src": { "from": "row.text", "stage_as": "{key}/{i}.txt" } },
+                "outputs": { "out": { "path": "size.txt" } }
+            },
+            "compare": {
+                "env": { "process": {} },
+                "command": { "script": format!("d=0; {script}") },
+                "inputs": {
+                    "sheet": { "from": sheet },
+                    "sizes": { "from": "steps.size[*].outputs.out", "stage_as": "sizes/{key}.txt" }
+                },
+                "outputs": { "out": { "path": "difference.txt" } }
+            }
+        }
+    })
+}
+
+/// Adds `comparison` to the catalogue as `screen` 1.0, whose own samplesheet
+/// has `a` (3 lines) on the drug and `b` (1 line) as control, and writes
+/// `swapped.csv`, with the two groups the other way round.
+fn add_screen(sb: &Sandbox, spec: &Value) {
+    sb.write_pipeline("screen", spec);
+    for dir in ["pipelines/screen", "."] {
+        std::fs::write(sb.path(dir).join("a.txt"), "1\n2\n3\n").unwrap();
+        std::fs::write(sb.path(dir).join("b.txt"), "1\n").unwrap();
+    }
+    std::fs::write(
+        sb.path("pipelines/screen/samples.csv"),
+        "sample,text,group\na,a.txt,drug\nb,b.txt,control\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sb.path("swapped.csv"),
+        "sample,text,group\na,a.txt,control\nb,b.txt,drug\n",
+    )
+    .unwrap();
+    let out = sb.elrio(&[
+        "pipelines",
+        "add",
+        "screen",
+        "./pipelines/screen",
+        "--version",
+        "1.0",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+/// What `compare` wrote in the run that `args` start.
+fn difference(sb: &Sandbox, args: &[&str]) -> String {
+    let report = sb.json(&[&["run", "screen", "--json"], args].concat());
+    assert_eq!(report["status"], "succeeded", "{report:#}");
+    let digest = report["steps"]["compare"]["outputs"]["out"]
+        .as_str()
+        .unwrap();
+    stdout(&sb.elrio(&["cat", digest])).trim().to_owned()
+}
+
+#[test]
+fn a_comparison_follows_the_groups_in_the_samplesheet_given_at_the_start() {
+    let sb = Sandbox::new();
+    add_screen(&sb, &comparison("tables.samples", &json!({})));
+    assert_eq!(difference(&sb, &[]), "2");
+    // The same samples and files, with the groups swapped.
+    assert_eq!(difference(&sb, &["--samplesheet", "swapped.csv"]), "-2");
+}
+
 #[test]
 fn an_input_named_like_an_elrio_option_is_refused() {
     let sb = Sandbox::new();

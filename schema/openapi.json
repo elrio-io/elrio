@@ -2224,7 +2224,7 @@
         "description": "From what a step reads, to the step.",
         "oneOf": [
           {
-            "description": "A source input, or a step that runs once.",
+            "description": "A source input, a whole table, or a step that runs once.",
             "properties": {
               "kind": {
                 "const": "one",

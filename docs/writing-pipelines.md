@@ -107,6 +107,30 @@ sample.
 You never write down the order of the steps. elrio works it out from the inputs, and
 runs whatever is ready at the same time.
 
+A script that compares groups also has to know which sample is in which group. Give
+it the whole samplesheet, with `tables` and the table's name:
+
+```json
+"inputs": {
+  "samplesheet": { "from": "tables.samples", "stage_as": "samples.csv" }
+}
+```
+
+The script reads the file that the run was started with, exactly as somebody wrote it.
+Don't list the samplesheet a second time under the pipeline's `inputs`. A new
+samplesheet given at the start replaces only the table, so the comparison would go on
+using the groups in the old file. That gave a wrong answer in one of our trials, in a
+run that said "Succeeded".
+
+elrio can't tell which columns your script reads. If it needs `group`, list the values
+that column may have under [`accepts`](#handle-samples-that-differ), and elrio refuses a
+samplesheet without them before anything runs.
+
+There is a cost when you reuse steps from an earlier run. A step that takes the whole
+samplesheet runs again after any change to that file, even in a column it doesn't read.
+If the step is slow, do what `examples/expression` does: `check_reads` gets its sample's
+group from `"{row.group}"` and writes it into its output.
+
 `resources` says how much to reserve. The default is 1 CPU and 1,024 MB. A container
 that goes over its memory is stopped, and elrio says that was the reason.
 

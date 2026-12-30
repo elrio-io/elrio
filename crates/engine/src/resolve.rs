@@ -315,6 +315,12 @@ pub fn resolve_launch(
         // The files a pipeline's own table names are the pipeline's.
         let s3_only =
             launch.s3_only && (launch.tables.contains_key(name) || location.starts_with("s3://"));
+        let whole = SourceId::table(name);
+        let taken = takes_table(spec, name);
+        let before = match taken {
+            true => Some(bindings.pin(&whole, &location, &base)?),
+            false => None,
+        };
         let (resolved, sheet, read_from) = read_table(
             name,
             table,
@@ -324,6 +330,17 @@ pub fn resolve_launch(
             &mut sources,
             &mut bindings,
         )?;
+        // A step that takes the table must get the rows the steps were
+        // planned from, so the file has to be the same after it was read.
+        if let Some(pin) = before {
+            if bindings.pin(&whole, &location, &base)? != pin {
+                return Err(ResolveError::Table {
+                    table: name.clone(),
+                    message: format!("{location} changed while elrio was reading it; try again"),
+                });
+            }
+            sources.insert(whole, pin);
+        }
         tables.insert(name.clone(), resolved);
         sheets.insert(name.clone(), sheet);
         samplesheets.insert(name.clone(), read_from);
@@ -435,6 +452,18 @@ pub fn resolve_launch(
         pipeline: spec.pipeline.clone(),
         samplesheets,
         pipeline_version: None,
+    })
+}
+
+/// Whether some step takes the whole of `table` as an input. Only then is its
+/// file one of the plan's sources, so other plans keep their hash.
+fn takes_table(spec: &Spec, table: &Name) -> bool {
+    spec.steps.values().any(|step| {
+        let cases = step.variants.iter().flat_map(|v| v.cases.values());
+        step.inputs
+            .values()
+            .chain(cases.flat_map(|c| c.inputs.values()))
+            .any(|i| matches!(&i.from, InputRef::Table(t) if t == table))
     })
 }
 
@@ -1024,6 +1053,17 @@ fn resolve_instance(
                     return Err(unknown());
                 }
                 (vec![(PlanRef::Source(s.clone().into()), None)], false)
+            }
+            InputRef::Table(t) => {
+                if !spec.tables.contains_key(t) {
+                    return Err(unknown());
+                }
+                if !input.matching.is_empty() || !input.only.is_empty() {
+                    return Err(invalid(format!(
+                        "input {name}: tables.{t} gives the whole table; drop match and where"
+                    )));
+                }
+                (vec![(PlanRef::Source(SourceId::table(t)), None)], false)
             }
             InputRef::Row(col) => {
                 let row = inst.row.as_ref().map(|r| &r.cells).ok_or_else(|| {
