@@ -334,6 +334,62 @@ fn a_whole_table_cannot_be_filtered_and_must_exist() {
     assert!(m.contains("tables.smaples"), "{m}");
 }
 
+/// A pipeline that lists its own samplesheet twice: as the table, and as the
+/// input `groups` of the step that compares.
+fn sheet_listed_twice(dir: &Path) -> Value {
+    write_files(dir);
+    std::fs::copy(
+        dir.join("batch/samples.csv"),
+        dir.join("pipeline/samples.csv"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("pipeline/reads")).unwrap();
+    for f in ["a.txt", "b.txt"] {
+        let reads = dir.join("batch/reads").join(f);
+        std::fs::copy(reads, dir.join("pipeline/reads").join(f)).unwrap();
+    }
+    std::fs::write(
+        dir.join("batch/new.csv"),
+        "sample,text\nA,reads/b.txt\nB,reads/a.txt\n",
+    )
+    .unwrap();
+    let mut spec = whole_sheet_spec();
+    spec["tables"]["samples"]["path"] = json!("samples.csv");
+    spec["inputs"]["groups"] = json!({ "path": "./samples.csv" });
+    spec["steps"]["compare"]["inputs"]["sheet"]["from"] = json!("inputs.groups");
+    spec
+}
+
+#[test]
+fn a_second_copy_of_the_samplesheet_that_would_stay_old_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let spec = sheet_listed_twice(tmp.path());
+    let start = |spec: &Value, inputs: &[(&str, &str)], tables: &[(&str, &str)]| {
+        let inputs = [&[("words", "batch/words.txt")], inputs].concat();
+        let l = launch(tmp.path(), &inputs, tables);
+        resolve_with(spec, &tmp.path().join("pipeline"), &l, &NoRemote).map_err(|e| e.to_string())
+    };
+    let new = "batch/new.csv";
+    for m in [
+        start(&spec, &[], &[("samples", new)]).unwrap_err(),
+        start(&spec, &[("groups", new)], &[]).unwrap_err(),
+    ] {
+        assert!(m.contains("input groups is the same file"), "{m}");
+        assert!(m.contains("tables.samples"), "says what to do: {m}");
+    }
+    // Neither is old: nothing was replaced, both were, or by the same rows.
+    start(&spec, &[], &[]).unwrap();
+    start(&spec, &[("groups", new)], &[("samples", new)]).unwrap();
+    start(&spec, &[], &[("samples", "batch/samples.csv")]).unwrap();
+    // Nor does it matter for an input that no step reads, or another file.
+    let mut unread = spec.clone();
+    unread["steps"]["compare"]["inputs"]["sheet"]["from"] = json!("tables.samples");
+    start(&unread, &[], &[("samples", new)]).unwrap();
+    let mut other = spec.clone();
+    other["inputs"]["groups"]["path"] = json!("other.txt");
+    start(&other, &[], &[("samples", new)]).unwrap();
+}
+
 /// One samplesheet in S3, replaced after it has been read `reads` times.
 #[derive(Debug)]
 struct ReplacedSheet {

@@ -392,6 +392,20 @@ fn a_comparison_follows_the_groups_in_the_samplesheet_given_at_the_start() {
 }
 
 #[test]
+fn a_pipeline_that_lists_its_samplesheet_twice_does_not_compare_the_old_groups() {
+    let sb = Sandbox::new();
+    let groups = json!({ "groups": { "path": "samples.csv" } });
+    add_screen(&sb, &comparison("inputs.groups", &groups));
+    assert_eq!(difference(&sb, &[]), "2");
+    let out = sb.elrio(&["run", "screen", "--samplesheet", "swapped.csv"]);
+    assert!(!out.status.success(), "{}", stdout(&out));
+    let m = stderr(&out);
+    assert!(m.contains("input groups is the same file"), "{m}");
+    let both = ["--samplesheet", "swapped.csv", "--groups", "swapped.csv"];
+    assert_eq!(difference(&sb, &both), "-2");
+}
+
+#[test]
 fn an_input_named_like_an_elrio_option_is_refused() {
     let sb = Sandbox::new();
     sb.write_pipeline(

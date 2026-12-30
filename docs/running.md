@@ -260,6 +260,11 @@ version, and on AWS `elrio cloud upgrade` does it. If you run your own Postgres,
 stops and asks you to run `elrio db migrate`, because other people may be using that
 database.
 
+In versions after 0.2.4, a pipeline that names its samplesheet's file a second time,
+under `inputs`, no longer starts with a new samplesheet alone. Before, the steps that
+read that input used the old one. elrio says which input it is. Give the new file for
+both, or [change the pipeline](writing-pipelines.md#combine-the-samples).
+
 ## Windows
 
 elrio should work in WSL2, the Linux that comes with Windows, but nobody has tried it.

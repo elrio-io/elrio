@@ -204,7 +204,10 @@ Plan {
   so other plans keep their hash. The file is pinned before and after it is
   parsed, and a difference is refused: otherwise a file replaced in between
   would give a step other rows than the ones the plan has. `match` and
-  `where` are refused on it, because they would do nothing.
+  `where` are refused on it, because they would do nothing. A spec may still
+  name the table's own file as an input too. If the launch then replaces only
+  one of the two, a step reads that input, and the contents differ, resolution
+  fails: the steps would read two samplesheets, and the run would succeed.
 - **Plan hash ≠ run ID.** The plan hash identifies *what* will be computed.
   Each execution attempt gets a fresh `RunId` (ULID). Two runs of the same plan
   share a plan hash and have different run IDs (flag F1).

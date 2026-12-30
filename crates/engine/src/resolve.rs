@@ -316,7 +316,7 @@ pub fn resolve_launch(
         let s3_only =
             launch.s3_only && (launch.tables.contains_key(name) || location.starts_with("s3://"));
         let whole = SourceId::table(name);
-        let taken = takes_table(spec, name);
+        let taken = takes(spec, &InputRef::Table(name.clone()));
         let before = match taken {
             true => Some(bindings.pin(&whole, &location, &base)?),
             false => None,
@@ -340,6 +340,33 @@ pub fn resolve_launch(
                 });
             }
             sources.insert(whole, pin);
+        }
+        for (input, own) in &spec.inputs {
+            let replaced = launch.tables.contains_key(name) != launch.inputs.contains_key(input);
+            if !replaced
+                || !same_file(&table.path, &own.path, opts.spec_dir)
+                || !takes(spec, &InputRef::Source(input.clone()))
+            {
+                continue;
+            }
+            // Pinned apart from the plan, only to compare.
+            let pin = Bindings {
+                paths: &mut BTreeMap::new(),
+                versions: &mut BTreeMap::new(),
+                remote: opts.remote,
+            }
+            .pin(&SourceId::table(name), &location, &base)?;
+            if sources.get(&SourceId::from(input.clone())) != Some(&pin) {
+                return Err(ResolveError::Table {
+                    table: name.clone(),
+                    message: format!(
+                        "the pipeline's input {input} is the same file as this samplesheet, and \
+                         only one of the two was replaced, so steps would read two different \
+                         samplesheets. In pipeline.json, write tables.{name} instead of \
+                         inputs.{input}, or give a file for both when you start the run"
+                    ),
+                });
+            }
         }
         tables.insert(name.clone(), resolved);
         sheets.insert(name.clone(), sheet);
@@ -455,15 +482,24 @@ pub fn resolve_launch(
     })
 }
 
-/// Whether some step takes the whole of `table` as an input. Only then is its
-/// file one of the plan's sources, so other plans keep their hash.
-fn takes_table(spec: &Spec, table: &Name) -> bool {
+/// Whether two of a spec's own locations are one file.
+fn same_file(a: &Option<String>, b: &Option<String>, spec_dir: &Path) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    let real = |l: &String| std::fs::canonicalize(spec_dir.join(l)).ok();
+    a == b || real(a).is_some_and(|a| Some(a) == real(b))
+}
+
+/// Whether some step has an input from `from`. A table's file is one of the
+/// plan's sources only then, so other plans keep their hash.
+fn takes(spec: &Spec, from: &InputRef) -> bool {
     spec.steps.values().any(|step| {
         let cases = step.variants.iter().flat_map(|v| v.cases.values());
         step.inputs
             .values()
             .chain(cases.flat_map(|c| c.inputs.values()))
-            .any(|i| matches!(&i.from, InputRef::Table(t) if t == table))
+            .any(|i| i.from == *from)
     })
 }
 
