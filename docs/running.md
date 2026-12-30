@@ -278,8 +278,10 @@ database.
 Versions after 0.2.4 are stricter about pipelines on a server with logins. If a
 pipeline there has a step without a container, or names a file outside its own folder,
 elrio now refuses to start it and says why. [What a pipeline may do on a shared
-server](#what-a-pipeline-may-do-on-a-shared-server) says what to change. Pipelines on
-your own laptop work as before.
+server](#what-a-pipeline-may-do-on-a-shared-server) says what to change. Neither rule
+applies on your own laptop. Everywhere, a step now fails if one of its outputs is
+reached through a link that leads out of the step's own folder. Write the file itself
+there instead.
 
 ## Windows
 
