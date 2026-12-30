@@ -3779,8 +3779,12 @@ async fn a_server_with_logins_runs_no_step_without_a_container_unless_told_to() 
             "{error}"
         );
     }
-    // Nor is one added that nobody could start.
+    // Nor are the images built of one that nobody could start, or one added.
     let priya = log_in(&server, "priya@example.com").await;
+    let builds = "/api/v1/pipelines/count/1.0/builds";
+    let (status, body) = post(&server, Some(&priya), builds, &json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("container"), "{body}");
     let add = json!({ "name": "fetched", "version": "2", "source": sb.git_source() });
     let (status, body) = post(&server, Some(&priya), "/api/v1/pipelines", &add).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
