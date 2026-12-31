@@ -1831,6 +1831,10 @@ export interface Resources1 {
  */
 export interface LaunchOption {
   /**
+   * For a samplesheet: its columns.
+   */
+  columns?: SheetColumn[];
+  /**
    * The spec's own location, which the option replaces.
    */
   default?: string | null;

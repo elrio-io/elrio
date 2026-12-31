@@ -82,14 +82,17 @@ Without `--allow-launch` the pages only show things. That is the default so that
 can leave the pages open, or show them to others, without worrying that somebody
 starts a run.
 
-To start a run, open a pipeline and press Start a run. Inputs you choose there have
+To start a run, open a pipeline and press Start a run. The form names the columns that
+the pipeline's samplesheet needs, and the values each may have. Inputs you choose there have
 to be in S3. Browse looks through a bucket once you have typed its address, such as
 `s3://lab-data/`, because elrio doesn't ask S3 which buckets you have. The next time, it
 opens the folder you looked in last. If the pipeline [allows it](writing-pipelines.md#name-the-inputs), you can
 pick a folder of FASTQ files and elrio
 pairs the files into a samplesheet by their names. It shows the files it couldn't
 pair, so that a sample doesn't go missing without anyone noticing. Before anything
-starts, you see how many times each step will run and which files it will read.
+starts, you see how many times each step will run and which files it will read. The
+form stays as you left it in that browser tab, also when you press Back or open the page
+again, until the run starts.
 
 These checks look at names and sizes. They can't tell that two samples' reads were
 swapped. Checks of [what is inside the files](https://github.com/elrio-io/elrio/issues/96)

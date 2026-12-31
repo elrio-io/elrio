@@ -1932,11 +1932,24 @@ pipeline's own files. It never resumes the run, because
 work is reused only when someone asks for that
 ([issue 138](https://github.com/elrio-io/elrio/issues/138)).
 
+The step is in the address (`?step=`), so the browser's Back goes one step
+back. An address that names a step after one that is not complete opens the
+incomplete one. What is filled in is kept in the tab's `sessionStorage`, by
+account and pipeline version, until the run starts, the person empties the form
+or signs out in any tab. The form waits until it knows the account, because one kept
+under no account would be shown to the next person. One that opened empty, because its
+`?like=` run could not be read, is kept apart from one filled in from that run. With nothing kept,
+the form opens at its first step, whatever the address says. The preview is
+not kept: opening the review checks again, and an answer that comes after a
+change is thrown away. A start on its way is ended only by its own answer, so
+that one form can't start two runs.
+
 **Tables built from a folder** (`engine::sheets`). A table opts in with
 `TableSpec.from_folder` (`FromFolder::Fastq`, `"fastq"`, the only kind),
 which is not part of the plan, so it changes no fingerprint. `columns(spec, table)` lists a
 samplesheet's columns: its key, its file columns, then every other column
-the spec reads (`row.<name>` anywhere in a step, and the columns derived
+the spec reads (an input `from` or variant `by` `row.<name>`, `{row.<name>}`
+where it is filled in, `per`, `where` and `match`, and the columns derived
 columns read) or lists in `accepts`, with `choices` from `accepts`, or else
 when a one-column `lookup` limits it to its map's keys. `pair(files, file_columns)` turns an S3 folder's FASTQ files
 (`.fastq`, `.fq`, either gzipped) into rows. A name ends, before its
@@ -1950,7 +1963,9 @@ name. A `LaunchRequest` may give `tables: {option: csv}` instead of a location:
 `<store>/samplesheets/<digest>.csv`, so the lockfile's `samplesheets`
 names its fingerprint. `elrio mcp` has `table_from_folder`, and
 `preview_launch` takes `tables`. `LaunchOption.from_folder` tells the
-launch wizard which tables offer it.
+launch wizard which tables offer it, and `LaunchOption.columns` (the same
+`columns(spec, table)`) lets the form and the Pipelines page name the columns
+that a samplesheet needs.
 
 **Tasks, not samples**.
 The API and the interface add no noun to a pipeline: a step instance is a

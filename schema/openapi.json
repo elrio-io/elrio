@@ -2635,6 +2635,13 @@
       "LaunchOption": {
         "description": "One option a launch can give: a samplesheet or an input.",
         "properties": {
+          "columns": {
+            "description": "For a samplesheet: its columns.",
+            "items": {
+              "$ref": "#/components/schemas/SheetColumn"
+            },
+            "type": "array"
+          },
           "default": {
             "description": "The spec's own location, which the option replaces.",
             "type": [

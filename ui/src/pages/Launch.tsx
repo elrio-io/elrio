@@ -5,8 +5,10 @@
 // everything and links each problem back to its step. Start asks which
 // analysis the run joins, if any (`?analysis=N` chooses it in advance), and
 // otherwise which project, remembering the last one, and for a title.
-// `?like=<run>` fills it in with what that run was given.
-import { useState } from "react";
+// `?like=<run>` fills it in with what that run was given. The step is in the
+// address (`?step=`), so that the browser's Back goes to the step before, and
+// what is filled in stays in this browser tab until the run starts.
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   fileText,
@@ -22,9 +24,10 @@ import {
   startLaunch,
   type LaunchPreview,
   type LaunchProblem,
+  type Permissions,
   type RunView,
 } from "../api/client";
-import type { LaunchOption } from "../api/types";
+import type { LaunchOption, SheetColumn } from "../api/types";
 import { isAway, useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
@@ -61,12 +64,64 @@ function rememberProject(key: string) {
   }
 }
 
+/** What a person has filled in. */
+interface Draft {
+  values: Record<string, string>;
+  sheets: Record<string, Sheet | undefined | null>;
+  kept: Record<string, string>;
+  project: string;
+  analysis: string;
+  title: string;
+}
+
+function savedDraft(key: string): Draft | undefined {
+  try {
+    const text = sessionStorage.getItem(key);
+    return text ? (JSON.parse(text) as Draft) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function saveDraft(key: string, draft: string | undefined) {
+  try {
+    if (draft === undefined) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, draft);
+  } catch {
+    // Not kept: the form is empty after the page is left.
+  }
+}
+
 /** The option a problem belongs to, by its input or samplesheet. */
 function optionOf(options: LaunchOption[], p: LaunchProblem): string | undefined {
   const o = options.find(
     (o) => (p.input != null && o.input === p.input) || (p.samplesheet != null && o.samplesheet === p.samplesheet),
   );
   return o?.option.replace(/^--/, "");
+}
+
+/** What a samplesheet's column holds. */
+function holds(c: SheetColumn): string {
+  if (c.kind === "key") return "a name for the row. Several rows may share one, such as two lanes of one sample";
+  if (c.kind === "file") return "a file: its s3:// address, or its path from the samplesheet's folder";
+  const choices = (c.choices ?? []).map((v) => v || "nothing");
+  if (choices.length === 0) return "a value that the pipeline uses";
+  return choices.length === 1 ? choices[0]! : `${choices.slice(0, -1).join(", ")} or ${choices[choices.length - 1]}`;
+}
+
+function Columns({ columns }: { columns: SheetColumn[] }) {
+  return (
+    <div data-field="columns" className="grid gap-1 rounded-md bg-subtle px-3 py-2">
+      <p>Its first line must name these columns:</p>
+      <ul className="grid gap-1">
+        {columns.map((c) => (
+          <li key={c.name} data-column={c.name} className="text-ink-2">
+            <span className="font-mono font-semibold text-ink">{c.name}</span>: {holds(c)}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function OptionField({
@@ -100,12 +155,11 @@ function OptionField({
   const id = `option-${name}`;
   const [browsing, setBrowsing] = useState<{ start: string } | { problem: string }>();
   const cannot = browsing && "problem" in browsing ? [browsing.problem] : [];
-  const hint = `${option.samplesheet ? "A table, one row per task, as a CSV file. " : ""}${
-    option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required."
-  }`;
+  const hint = option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required.";
+  const label = option.samplesheet == null ? name : building ? "FASTQ files in S3" : "CSV file in S3";
   if (kept) {
     return (
-      <Field id={id} option={name} label={name} hint={hint} problems={problems}>
+      <Field id={id} option={name} label="Rows" hint={hint} problems={problems}>
         <div data-field="kept-sheet" className="flex flex-wrap items-center gap-3">
           <span id={id}>
             The samplesheet built for {kept.run}: {kept.rows} {kept.rows === 1 ? "row" : "rows"}
@@ -116,7 +170,7 @@ function OptionField({
     );
   }
   return (
-    <Field id={id} option={name} label={name} hint={hint} problems={building ? problems : [...problems, ...cannot]}>
+    <Field id={id} option={name} label={label} hint={hint} problems={building ? problems : [...problems, ...cannot]}>
       {option.samplesheet != null && option.from_folder != null && (
         <div role="radiogroup" aria-label={`How to give ${name}`} className="flex flex-wrap gap-x-4 gap-y-1">
           <label className="flex items-center gap-1.5">
@@ -129,6 +183,7 @@ function OptionField({
           </label>
         </div>
       )}
+      {!building && (option.columns ?? []).length > 0 && <Columns columns={option.columns ?? []} />}
       {building && <SheetBuilder pipeline={pipeline} option={name} sheet={sheet ?? undefined} onChange={onSheet} />}
       <div className={cx("flex gap-2", building && "hidden")}>
         <input
@@ -219,7 +274,7 @@ function stepsFor(options: LaunchOption[]): WizardStep[] {
   const sheets = options.filter((o) => o.samplesheet != null);
   const inputs = options.filter((o) => o.samplesheet == null);
   return [
-    ...sheets.map((o) => ({ key: `sheet:${nameOf(o)}`, label: nameOf(o), options: [o] })),
+    ...sheets.map((o) => ({ key: `sheet:${nameOf(o)}`, label: sheets.length === 1 ? "Samplesheet" : `Samplesheet ${nameOf(o)}`, options: [o] })),
     ...(inputs.length ? [{ key: "inputs", label: "Inputs", options: inputs }] : []),
     { key: "review", label: "Review", options: [] },
     { key: "start", label: "Start", options: [] },
@@ -258,7 +313,22 @@ export function Launch() {
   const [search] = useSearchParams();
   const run = search.get("like");
   const like = useFetch(`like:${name}:${version}:${run ?? ""}`, (signal) => (run ? likeRun(run, name, version, signal) : Promise.resolve(null)));
-  if (like.data === undefined && !like.error) return <Loading />;
+  const permissions = useFetch("permissions", (signal) => getPermissions(signal));
+  const [round, setRound] = useState(0);
+  // What is filled in is kept for one person, so the form waits to know who.
+  if (!permissions.data && permissions.error) {
+    return (
+      <section className="grid gap-4">
+        <PageHeader title={`Start ${name} ${version}`} />
+        <Banner tone="warn" title="This page can't tell who you are just now, so the form is not open yet.">
+          <p className="border-t border-warn-line px-4 py-2 text-ink-2">
+            {permissions.error.message}. {isAway(permissions.error) ? "This page keeps trying." : "Reload the page to try again."}
+          </p>
+        </Banner>
+      </section>
+    );
+  }
+  if ((like.data === undefined && !like.error) || !permissions.data) return <Loading />;
   // It is asked for again until there is an answer. An empty form meanwhile
   // would start a run on the pipeline's own files.
   if (like.data === undefined && like.error && isAway(like.error)) {
@@ -276,62 +346,93 @@ export function Launch() {
       </section>
     );
   }
-  return <LaunchForm key={`${name}:${version}:${run ?? ""}:${like.data ? "filled" : "empty"}`} like={like.data ?? undefined} likeError={like.error} />;
+  // Each person's own: two may use one browser, one after the other. A form
+  // that opened empty, because its run could not be read, is not one that was
+  // filled in from that run.
+  const from = run ? `${run}${like.data ? "" : " unread"}` : "";
+  const draftKey = ["elrio:start", permissions.data.account?.number ?? "", name, version, from, search.get("analysis") ?? ""].join(":");
+  return (
+    <LaunchForm
+      key={`${draftKey}:${round}`}
+      like={like.data ?? undefined}
+      likeError={like.error}
+      permissions={permissions.data}
+      draftKey={draftKey}
+      onStartAgain={() => {
+        saveDraft(draftKey, undefined);
+        setRound((n) => n + 1);
+      }}
+    />
+  );
 }
 
-function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
+function LaunchForm({
+  like,
+  likeError,
+  permissions,
+  draftKey,
+  onStartAgain,
+}: {
+  like?: Like;
+  likeError?: Error;
+  permissions?: Permissions;
+  /** Where what is filled in is kept. */
+  draftKey: string;
+  onStartAgain: () => void;
+}) {
   const { name = "", version = "default" } = useParams();
   const navigate = useNavigate();
   const view = useFetch(`pipeline:${name}:${version}`, (signal) => getPipeline(name, version, signal));
-  const [at, setAt] = useState(0);
-  const [values, setValues] = useState<Record<string, string>>(like?.values ?? {});
-  const [kept, setKept] = useState<Record<string, string>>(like?.kept ?? {});
-  const [sheets, setSheets] = useState<Record<string, Sheet | undefined | null>>({});
+  const [search, setSearch] = useSearchParams();
+  const [empty] = useState<Draft>(() => ({
+    values: like?.values ?? {},
+    sheets: {},
+    kept: like?.kept ?? {},
+    project: like ? (like.run.project ?? "") : lastProject(),
+    analysis: search.get("analysis") ?? (like?.run.analysis != null ? String(like.run.analysis) : ""),
+    title: like?.run.title ?? "",
+  }));
+  const [saved] = useState(() => savedDraft(draftKey));
+  const from = saved ?? empty;
+  const [values, setValues] = useState(from.values);
+  const [kept, setKept] = useState(from.kept);
+  const [sheets, setSheets] = useState(from.sheets);
   const [problems, setProblems] = useState<Record<string, string[]>>({});
   const [general, setGeneral] = useState<string[]>([]);
   const [preview, setPreview] = useState<LaunchPreview>();
+  /** A check is on its way. */
   const [busy, setBusy] = useState(false);
+  /** A start is on its way. Only its own answer ends it: with the review's
+   * check ending it too, going back and on again could start a second run. */
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<Error>();
   const projects = useFetch("projects", (signal) => listProjects(signal));
-  const [chosen, setChosen] = useState(() => (like ? (like.run.project ?? "") : lastProject()));
-  const [title, setTitle] = useState(like?.run.title ?? "");
+  const [chosen, setChosen] = useState(from.project);
+  const [title, setTitle] = useState(from.title);
   const analyses = useFetch("analyses", (signal) => listAnalyses(signal));
-  const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   // Without logins, the server's own switch decides; with them, the
   // person's role too. Said at the top of the form, before any work goes
   // into it. The server refuses even to check inputs for such a role.
-  const whyNot = whyNotStart(permissions.data);
-  const [search] = useSearchParams();
-  const [analysisChosen, setAnalysisChosen] = useState(search.get("analysis") ?? (like?.run.analysis != null ? String(like.run.analysis) : ""));
+  const whyNot = whyNotStart(permissions);
+  const [analysisChosen, setAnalysisChosen] = useState(from.analysis);
   const v = view.data;
   // A remembered project that is gone falls back to none.
   const project = projects.data && !projects.data.some((p) => p.key === chosen) ? "" : chosen;
   // An analysis that does not exist falls back to none.
   const analysis = analyses.data?.find((a) => String(a.number) === analysisChosen);
-  if (view.error) return <ErrorPage error={view.error} what="pipeline" name={`${name} ${version}`} on={{ label: "See all pipelines", to: "/pipelines" }} />;
-  if (!v || (!permissions.data && !permissions.error)) return <Loading />;
-  if (whyNot === "role") {
-    return (
-      <section className="grid gap-4">
-        <PageHeader
-          crumbs={[{ label: "Pipelines", to: "/pipelines" }, { label: `${v.name} ${v.version}`, to: `/pipelines/${encodeURIComponent(v.name)}/${encodeURIComponent(v.version)}` }]}
-          title={`Start ${v.name} ${v.version}`}
-        />
-        <Banner tone="run" title="Your role does not start runs">
-          <p className="border-t border-run-line px-4 py-2 text-ink-2">Ask an admin for the role launch.</p>
-        </Banner>
-      </section>
-    );
-  }
-  const label = `${v.name}@${v.version}`;
-  const graph = `/pipelines/${encodeURIComponent(v.name)}/${encodeURIComponent(v.version)}`;
-  const steps = stepsFor(v.options);
-  const step = steps[Math.min(at, steps.length - 1)] ?? steps[0];
+  const steps = stepsFor(v?.options ?? []);
   const stepOf = (option: string) => steps.findIndex((s) => s.options.some((o) => nameOf(o) === option));
 
+  // The newest check's number. One that answers after a change is not used.
+  const check = useRef(0);
+  const changed = () => {
+    check.current += 1;
+    setPreview(undefined);
+    setBusy(false);
+  };
   const edit = (option: string, value: string) => {
     setValues((vs) => ({ ...vs, [option]: value }));
-    setPreview(undefined);
+    changed();
   };
 
   /** What is wrong with an option before anything is sent, and what to send. */
@@ -351,7 +452,33 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
     return { given: value };
   };
 
+  // The step in the address, but none after one that is not complete, or
+  // Start before the check: an address can be opened with an empty form.
+  // A form with nothing kept opens at its first step, whatever the address
+  // says: Back from a run that has just started would otherwise lead to a
+  // review of the pipeline's own files, ready to start.
+  const [opening, setOpening] = useState(!saved && search.has("step"));
+  const asked = opening ? 0 : Math.max(0, steps.findIndex((s) => s.key === search.get("step")));
+  const gap = steps.findIndex((s) => s.options.some((o) => local(o).problem !== undefined));
+  const last = gap >= 0 ? gap : preview ? steps.length - 1 : steps.length - 2;
+  const at = Math.min(asked, last);
+  const step = steps[at];
+  const goTo = (i: number, replace = false) => {
+    const key = steps[i]?.key ?? "";
+    setSearch(
+      (now) => {
+        const next = new URLSearchParams(now);
+        if (i === 0) next.delete("step");
+        else next.set("step", key);
+        return next;
+      },
+      { replace },
+    );
+  };
+
   const review = async () => {
+    if (!v) return;
+    const mine = (check.current += 1);
     setBusy(true);
     setError(undefined);
     setPreview(undefined);
@@ -364,7 +491,8 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
       if (l.built) built[nameOf(o)] = l.built;
     }
     try {
-      const got = await previewLaunch(label, given, built);
+      const got = await previewLaunch(`${v.name}@${v.version}`, given, built);
+      if (mine !== check.current) return;
       if ("problems" in got) {
         const byField: Record<string, string[]> = {};
         const rest: string[] = [];
@@ -383,16 +511,56 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
         setPreview({ ...got.preview, steps });
       }
     } catch (e) {
-      setError(e instanceof Error ? e : new Error(String(e)));
+      if (mine === check.current) setError(e instanceof Error ? e : new Error(String(e)));
     } finally {
-      setBusy(false);
+      if (mine === check.current) setBusy(false);
     }
   };
 
-  const goTo = (i: number) => {
-    setAt(i);
-    if (steps[i]?.key === "review") void review();
-  };
+  const ready = v !== undefined && whyNot !== "role";
+  // However the review is opened, with Next, the browser's buttons or a
+  // reload, it checks everything again.
+  const reviewing = ready && step?.key === "review";
+  const newest = useRef(review);
+  newest.current = review;
+  useEffect(() => {
+    if (reviewing) void newest.current();
+  }, [reviewing]);
+  // The address says which step is shown.
+  const moved = ready && asked !== at;
+  const move = useRef(goTo);
+  move.current = goTo;
+  useEffect(() => {
+    if (moved) move.current(at, true);
+  }, [moved, at]);
+  const named = search.has("step");
+  useEffect(() => {
+    if (!opening) return;
+    if (named) move.current(0, true);
+    else setOpening(false);
+  }, [opening, named]);
+
+  const draft = JSON.stringify({ values, sheets, kept, project: chosen, analysis: analysisChosen, title } satisfies Draft);
+  const untouched = draft === JSON.stringify(empty);
+  useEffect(() => saveDraft(draftKey, untouched ? undefined : draft), [draftKey, draft, untouched]);
+
+  if (view.error) return <ErrorPage error={view.error} what="pipeline" name={`${name} ${version}`} on={{ label: "See all pipelines", to: "/pipelines" }} />;
+  if (!v) return <Loading />;
+  if (whyNot === "role") {
+    return (
+      <section className="grid gap-4">
+        <PageHeader
+          crumbs={[{ label: "Pipelines", to: "/pipelines" }, { label: `${v.name} ${v.version}`, to: `/pipelines/${encodeURIComponent(v.name)}/${encodeURIComponent(v.version)}` }]}
+          title={`Start ${v.name} ${v.version}`}
+        />
+        <Banner tone="run" title="Your role does not start runs">
+          <p className="border-t border-run-line px-4 py-2 text-ink-2">Ask an admin for the role launch.</p>
+        </Banner>
+      </section>
+    );
+  }
+  const label = `${v.name}@${v.version}`;
+  const graph = `/pipelines/${encodeURIComponent(v.name)}/${encodeURIComponent(v.version)}`;
 
   const onNext = () => {
     if (!step) return;
@@ -412,17 +580,18 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
   };
 
   const start = async () => {
-    if (!preview) return;
-    setBusy(true);
+    if (!preview || starting) return;
+    setStarting(true);
     setError(undefined);
     try {
       const run = await startLaunch(preview.preview, analysis ? { analysis: analysis.number, title } : { project, title });
       if (!analysis) rememberProject(project);
+      saveDraft(draftKey, undefined);
       navigate(`/runs/${run}`);
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)));
     } finally {
-      setBusy(false);
+      setStarting(false);
     }
   };
 
@@ -441,12 +610,12 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
       kept={nameOf(o) in kept && like ? { run: runName(like.run), rows: rowsIn(kept[nameOf(o)] ?? "") } : undefined}
       onReplace={() => {
         setKept(({ [nameOf(o)]: _, ...rest }) => rest);
-        setPreview(undefined);
+        changed();
       }}
       was={like?.local[nameOf(o)]}
       onSheet={(s) => {
         setSheets((all) => ({ ...all, [nameOf(o)]: s }));
-        setPreview(undefined);
+        changed();
       }}
     />
   );
@@ -499,6 +668,21 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
           was given. Every step runs again.
         </p>
       )}
+      {saved && (
+        <p data-field="draft" className="flex flex-wrap items-center gap-2 text-ink-2">
+          As you left it in this tab.
+          <Button
+            variant="quiet"
+            disabled={starting}
+            onClick={() => {
+              goTo(0, true);
+              onStartAgain();
+            }}
+          >
+            {like ? `Fill it in from ${runName(like.run)} again` : "Empty the form"}
+          </Button>
+        </p>
+      )}
       {likeError && <Banner tone="warn" title={`The form is empty, because the run to copy could not be read: ${likeError.message}`} />}
       {v.error && <Banner tone="bad" title={`This version cannot be launched: ${v.error}`} />}
       {(whyNot === "off" || preview?.can_start === false) && (
@@ -514,10 +698,9 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
           {step?.key.startsWith("sheet:") && (
             <>
               <div>
-                <h2 className="font-mono text-md font-semibold">{step.label}</h2>
+                <h2 className="text-md font-semibold">{step.label}</h2>
                 <p className="text-ink-2">
-                  A table, one row per task: a CSV file in S3
-                  {step.options[0]?.from_folder ? ", or rows built from a folder of FASTQ files" : ""}.
+                  A table with a row for each <Mono>{step.options[0]?.columns?.find((c) => c.kind === "key")?.name ?? "sample"}</Mono>.
                 </p>
               </div>
               {step.options.map(field)}
@@ -550,7 +733,7 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
                           <Mono>{p.option}</Mono>
                           <span className="min-w-0 flex-1 wrap-anywhere text-ink-2">{p.message}</span>
                           {i >= 0 && (
-                            <Button variant="quiet" onClick={() => setAt(i)}>
+                            <Button variant="quiet" onClick={() => goTo(i)}>
                               Fix in {steps[i]?.label}
                             </Button>
                           )}
@@ -586,7 +769,7 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
                               })
                               .join("; ")}
                           </span>
-                          <Button variant="quiet" onClick={() => setAt(steps.indexOf(s))}>
+                          <Button variant="quiet" onClick={() => goTo(steps.indexOf(s))}>
                             Change
                           </Button>
                         </li>
@@ -678,7 +861,7 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
                 </div>
               )}
               {error && <Problem error={error} />}
-              <Button variant="primary" onClick={() => void start()} disabled={busy || !preview.can_start || whyNot !== undefined}>
+              <Button variant="primary" onClick={() => void start()} disabled={busy || starting || !preview.can_start || whyNot !== undefined}>
                 Start the run
               </Button>
             </div>
@@ -688,7 +871,7 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
           data-field="wizard-buttons"
           className="flex items-center gap-3 rounded-b-lg border-t border-line bg-surface px-6 py-3 md:sticky md:bottom-0"
         >
-          <Button onClick={() => setAt(Math.max(0, at - 1))} disabled={at === 0}>
+          <Button onClick={() => goTo(Math.max(0, at - 1))} disabled={at === 0}>
             Back
           </Button>
           <span className="text-xs text-muted">
@@ -699,7 +882,7 @@ function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
               variant="primary"
               className="ml-auto"
               onClick={onNext}
-              disabled={busy || (step?.key === "review" && !preview)}
+              disabled={busy || starting || (step?.key === "review" && !preview)}
             >
               {nextStep.key === "review" ? "Check and review ›" : `Next: ${nextStep.label} ›`}
             </Button>

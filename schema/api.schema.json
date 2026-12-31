@@ -2927,6 +2927,13 @@
       "description": "One option a launch can give: a samplesheet or an input.",
       "type": "object",
       "properties": {
+        "columns": {
+          "description": "For a samplesheet: its columns.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SheetColumn"
+          }
+        },
         "default": {
           "description": "The spec's own location, which the option replaces.",
           "type": [
