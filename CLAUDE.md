@@ -52,7 +52,7 @@ So a change is not done until a test proves it and those pages are true again.
    file it belongs to ("The docs" below):
    - `docs/status.md`, if what works or what is missing has changed.
    - What a user must do when they update, such as `elrio db migrate`: in
-     `docs/running.md` under "Update elrio", and first in the pull request's
+     `docs/update.md`, and first in the pull request's
      description. Where it can, elrio itself says so when it matters.
    - A choice that later work must follow: the rule and its reason, in the file
      it governs. That is this file for all work, `ARCHITECTURE.md` §20 for how
@@ -185,10 +185,13 @@ request, unless a developer asks you to in chat. To review one, comment on it.
 | File | What it is for |
 |---|---|
 | `README.md` | What elrio is, why it exists, and how to try it, in that order. About 600 words, because people decide there whether to go on; anything longer goes in `docs/` |
-| `docs/get-started.md` | A tutorial that carries on from the README's example, to a change, an agent and a shared server |
-| `docs/how-it-works.md` | The ideas, for someone deciding whether to use it |
-| `docs/writing-pipelines.md`, `docs/running.md`, `deploy/aws/README.md` | How to do things |
+| `docs/` | The docs website: one page for each thing a reader wants to do. `docs/SUMMARY.md` is its menu |
+| `docs/why.md` | The reasons behind the choices that people ask about |
+| `docs/update.md` | What to do when updating, for each release |
+| `docs/pipeline-json.md`, `docs/commands.md` | Every field and every command, to look up |
 | `docs/status.md` | What works, how it was checked, and what is missing |
+| `deploy/aws/README.md` | How to set up elrio on AWS. It is a page of the website too |
+| `docs/site/README.md` | How the website is built and published |
 | `ARCHITECTURE.md`, `ui/STYLE.md`, `schema/` | How it is built, for engineers and agents |
 
 Prefer changing one of these to adding a page. A record of an experiment goes
@@ -198,11 +201,23 @@ beside its files.
 
 Write for a scientist who does not read elrio's code.
 
-**Explain why.** Put the reason beside the thing it explains. Say what goes
-wrong otherwise, with one real case, and what the choice costs. For example:
-"elrio copies every input into its own storage first. If a website goes down
-later, your pipeline still has its copy." Use only real reasons, and ask a
-developer when none is recorded.
+**One page, one reader, one job.** Before writing, name who reads the page and what
+they can do afterwards. Leave out what that reader doesn't need, or link to it.
+
+1. The first lines say what the reader will have at the end, how long it takes and
+   what they need.
+2. Each step shows what to type, then what they should see. Run every command
+   yourself, and copy its real output.
+3. Explain a new word in the sentence where it first appears.
+4. Put a rare problem at the end of the page, or on the page about that problem.
+   An exception in the middle of the instructions is what made the old pages hard
+   to follow.
+
+**Give a reason only where it helps.** Not everything needs one. One sentence beside the
+thing it explains is enough, such as "elrio copies every input into its own storage, so
+your pipeline still works when a website is down." Longer reasons go in `docs/why.md`,
+with what the choice costs. Use only real reasons, and ask a developer when none is
+recorded.
 
 **Write plainly.** Use short sentences, ordinary words, American spelling in
 new text ("color", "behavior"), absolute dates, and numbers with units. Show real commands and real output.
@@ -227,8 +242,9 @@ The ones that turn up most here:
 ### Checks of the docs
 
 `crates/cli/tests/docs.rs` checks every Markdown file: relative links and
-`#anchors` resolve, linked tests exist, every page in `docs/` is linked from
-another, and the commands table in `docs/running.md` matches `elrio --help`.
+`#anchors` resolve, linked tests exist, every page in `docs/` is in
+`docs/SUMMARY.md`, `docs/commands.md` matches `elrio --help`, `docs/pipeline-json.md` names
+every field of the schema, and the tutorial's JSON is the pipeline in `examples/reads`.
 
 Terminal examples are tests. A ```console block in `README.md` or `docs/` is run
 by `crates/cli/tests/doc_examples.rs`: each page gets a fresh copy of

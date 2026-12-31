@@ -2039,7 +2039,7 @@ pub async fn serve(
     let local = listener.local_addr()?;
     let sign_in = match sign_in {
         None if !local.ip().is_loopback() => anyhow::bail!(
-            "other computers could reach {local}, so elrio serve needs a sign-in service: give --sign-in, --sign-in-client and --address (docs/running.md, Share a server), or listen on 127.0.0.1"
+            "other computers could reach {local}, so elrio serve needs a sign-in service: give --sign-in, --sign-in-client and --address (docs/sign-in.md), or listen on 127.0.0.1"
         ),
         None => None,
         Some(options) => {

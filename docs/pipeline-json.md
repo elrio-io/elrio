@@ -1,0 +1,192 @@
+# Every field in pipeline.json
+
+This page lists what you can write in `pipeline.json`. To learn how to write one, start with
+[Turn your scripts into a pipeline](write-a-pipeline.md).
+
+If your editor supports JSON Schema, point it at
+[spec.schema.json](../schema/spec.schema.json). It then marks mistakes as you type.
+
+Names of inputs, tables, steps, outputs and parameters can have letters, digits and `_`, and
+can't start with a digit.
+
+## The whole file
+
+| Field | Required | What it is |
+|---|---|---|
+| `scheme` | Yes | The version of this format. Always `1` |
+| `pipeline` | | The pipeline's name, such as `rnaseq` |
+| `description` | | What the pipeline does, for the people who start it. elrio shows the first 500 characters |
+| `inputs` | | The files the pipeline needs. See [Inputs](#inputs) |
+| `tables` | | Its samplesheets. See [Tables](#tables) |
+| `steps` | Yes | What to run. See [Steps](#steps) |
+
+## Inputs
+
+```json
+"inputs": {
+  "genome": { "description": "The genome, as FASTA." },
+  "count_script": { "path": "scripts/count.py" }
+}
+```
+
+| Field | What it is |
+|---|---|
+| `path` | Where the file is, starting from the folder of `pipeline.json`, or an `s3://` address. Without it, the file has to be given for every run |
+| `description` | What the file is, for the people who choose it |
+
+## Tables
+
+```json
+"tables": {
+  "samples": {
+    "path": "data/samples.csv",
+    "key": "sample",
+    "files": ["fastq_1", "fastq_2"],
+    "accepts": { "status": ["0", "1"] }
+  }
+}
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `key` | Yes | The column with the sample's name. Rows with the same name are one sample |
+| `path` | | Where the CSV file is. Without it, it has to be given for every run |
+| `description` | | What the table lists, for the people who fill it in |
+| `files` | | The columns that name files. A path starts from the table's own folder |
+| `accepts` | | The only values a column may have |
+| `from_folder` | | `"fastq"` lets the web form fill in the table from a folder of FASTQ files |
+| `columns` | | Extra columns that elrio works out. See below |
+
+Rows of one sample can have different files. In a column that isn't under `files`, they must
+have the same value, unless a step uses `per` to run for each value.
+
+### Columns that elrio works out
+
+| Write | You get |
+|---|---|
+| `{ "if_present": { "column": "fastq_2", "then": "paired", "else": "single" } }` | One value if the column is filled in, and the other if it is empty |
+| `{ "lookup": { "columns": ["strand"], "map": { "+": "forward", "-": "reverse" } } }` | The value that `map` gives for the column. For several columns, join their values with `\|` |
+| `{ "count": { "column": "fastq" } }` | How many files the sample has in that column |
+
+## Steps
+
+```json
+"steps": {
+  "count": {
+    "for_each": "samples",
+    "env": { "container": { "image": "python:3.13-slim" } },
+    "command": { "script": "python {inputs.script} {inputs.reads} {outputs.count}" },
+    "inputs": {
+      "script": { "from": "inputs.count_script" },
+      "reads": { "from": "row.fastq", "stage_as": "reads/{i}.fastq.gz" }
+    },
+    "outputs": { "count": { "path": "{key}.txt" } }
+  }
+}
+```
+
+| Field | Required | What it is |
+|---|---|---|
+| `env` | Yes | [The software](#env) |
+| `command` | Yes | [What to run](#command). A step with `variants` can have it there |
+| `outputs` | Yes | [The files the step makes](#outputs-of-a-step) |
+| `inputs` | | [The files the step reads](#inputs-of-a-step) |
+| `for_each` | | [What to run it once for](#for_each). Without it, the step runs once |
+| `params` | | Settings for the command, such as `{ "threads": 4 }`: text, whole numbers, or `true` and `false`. Write a decimal number as text, `"0.05"` |
+| `resources` | | `cpus`, 1 unless you say otherwise, and `memory_mb`, 1024 unless you say otherwise |
+| `variants` | | [A different command for some samples](#variants) |
+| `kind` | | `"decision"` for a step that [decides whether others run](#kind-and-when) |
+| `when` | | [Runs this step only after a certain decision](#kind-and-when) |
+
+### env
+
+| Write | The step runs in |
+|---|---|
+| `{ "container": { "image": "python:3.13-slim" } }` | That container |
+| `{ "pixi": "envs/r" }` | A container that elrio builds from the package list in that folder |
+| `{ "process": {} }` | No container. It is meant for elrio's own tests. The step can then read anything on the computer, and a server with logins refuses it |
+
+### command
+
+| Write | What happens |
+|---|---|
+| `{ "script": "sort {inputs.a} > {outputs.b}" }` | `sh` runs the command. The step fails as soon as one command in it does, even in the middle of a pipe |
+| `{ "argv": ["sort", "-o", "{outputs.b}", "{inputs.a}"] }` | The program runs directly, without a shell |
+
+elrio fills in these names. For a real brace, write it twice: `{{` or `}}`.
+
+| Name | Becomes | Can be used in |
+|---|---|---|
+| `{inputs.reads}` | The path of that input, or of all its files with spaces between them | `command` |
+| `{outputs.count}` | The path of that output | `command` |
+| `{params.threads}` | That setting | `command` |
+| `{key}` | The sample's name | `command`, `params`, `path`, `stage_as` |
+| `{row.group}` | The value in that column of the sample's row | `command`, `params`, `path`, `stage_as` |
+| `{i}` | The number of the file in a list | `stage_as` |
+
+### Inputs of a step
+
+| Field | What it is |
+|---|---|
+| `from` | Where the file comes from. Required. See the next table |
+| `stage_as` | The name the file gets inside the step. For several files it must contain `{key}` or `{i}` |
+| `match` | Take the files whose rows have the same value in these columns, such as `["patient"]` |
+| `where` | Take only files whose rows have these values, such as `{ "status": "0" }` |
+| `optional` | `true` leaves the input out when the column of the table is empty. Otherwise an empty column is an error |
+
+| `from` | Which file |
+|---|---|
+| `inputs.genome` | One of the pipeline's inputs |
+| `row.fastq` | The files in that column for this sample |
+| `tables.samples` | The whole samplesheet, as it was given |
+| `steps.count.outputs.count` | What `count` made for the same sample |
+| `steps.count[*].outputs.count` | What `count` made for every sample |
+
+### Outputs of a step
+
+| Field | What it is |
+|---|---|
+| `path` | The file's name. Required |
+| `kind` | `"file"`, unless you write `"dir"` for a folder |
+| `determinism` | How the file should be compared between runs. Leave it out |
+
+### for_each
+
+| Write | The step runs once for |
+|---|---|
+| `"samples"` | Each sample in the table |
+| `{ "table": "samples", "per": ["sample", "lane"] }` | Each different pair of values in these columns |
+| `{ "table": "samples", "where": { "status": "1" } }` | Each sample with this value |
+| `["samples", "chromosomes"]` | Each pair of a sample and a chromosome |
+
+[Run a step for each sample, lane or pair](repeat-a-step.md) has examples.
+
+### kind and when
+
+A step can decide whether later steps run. This one writes its decision to a file:
+
+```json
+"enough_reads": {
+  "kind": "decision",
+  "env": { "container": { "image": "python:3.13-slim" } },
+  "command": { "script": "python {inputs.script} {inputs.counts} {outputs.decision}" },
+  …
+  "outputs": { "decision": { "path": "decision.json" } }
+}
+```
+
+The file must contain `{ "value": "yes" }`, with any text as the value. Another step then
+runs only if the value is the one it names:
+
+```json
+"when": { "decision": "enough_reads", "equals": "yes" }
+```
+
+Otherwise that step, and the steps that need its files, are skipped.
+
+### variants
+
+| Field | What it is |
+|---|---|
+| `by` | The column that decides, such as `row.layout` |
+| `cases` | For each value of the column, what is different: `command`, `inputs`, `outputs` or `params`. The command replaces the step's own. The others are added to the step's |
