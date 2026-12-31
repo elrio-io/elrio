@@ -1,0 +1,57 @@
+name: Docs website
+
+# Builds the docs website (docs/site/README.md). On a pull request it only
+# checks that the site builds and that its links lead somewhere. After a merge
+# that changes a page, and after a release, it publishes to GitHub Pages.
+#
+# It always builds every version, because GitHub Pages replaces the whole site.
+on:
+  pull_request:
+    paths: &pages
+      - docs/**
+      - "**/README.md"
+      - .github/scripts/docs-site.mjs
+      - .github/workflows/docs.yml
+  push:
+    branches: [main]
+    paths: *pages
+  workflow_dispatch:
+  workflow_call: # by release.yml, once the release is out
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The releases' own files, for their versions of the docs.
+          fetch-depth: 0
+          # A release can start from a commit that newer pages came after.
+          ref: ${{ github.event_name != 'pull_request' && 'main' || '' }}
+      - run: node .github/scripts/docs-site.mjs site
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name != 'pull_request'
+        with:
+          path: site
+
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write # how GitHub Pages knows that this workflow sent it
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    # A newer site waits for the one being published.
+    concurrency:
+      group: docs-website
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

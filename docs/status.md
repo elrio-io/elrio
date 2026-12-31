@@ -1,8 +1,7 @@
-# Status
+# What works, and what doesn't yet
 
 elrio is new, and the only install anyone uses is our own test install on AWS. This
-page says what works, what we have only tried in tests, and what is missing. We
-update it whenever one of these changes.
+page says what works, what we have only tried in tests, and what is missing.
 
 ## What works
 
@@ -48,7 +47,7 @@ merged, with real containers, a real Postgres and an imitation of S3.
 - A pipeline can't decide while running how many steps to start.
 - AWS is the only cloud, and S3 the only remote storage. Other clouds are
   [planned](https://github.com/elrio-io/elrio/issues/71).
-- There is no ready-made program for ARM Linux, and nobody has tried Windows.
+- There is no ready-made program for ARM Linux.
 - Results are downloaded one file at a time.
 - Old runs are never deleted, so storage keeps growing.
 - `elrio compare` says that two files differ, and not by how much.
@@ -59,6 +58,13 @@ merged, with real containers, a real Postgres and an imitation of S3.
 - The database's tables and the file formats may still change. An upgrade carries your
   data over.
 - Nobody outside the project has reviewed its security.
+
+## Windows
+
+elrio should work in WSL2, the Linux that comes with Windows, but nobody has tried it.
+Install WSL2 and Docker Desktop, switch on Docker's WSL integration, and follow the Linux
+steps inside it. Keep your data in Linux's own folders, because reading files under `/mnt/c`
+is slow. If you try it, [tell us how it went](https://github.com/elrio-io/elrio/issues).
 
 ## Not built yet
 

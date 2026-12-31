@@ -1,0 +1,49 @@
+# Update elrio
+
+On a laptop, run the install command again:
+
+```sh
+curl -fsSL https://github.com/elrio-io/elrio/releases/latest/download/install.sh | sh
+```
+
+On AWS, an admin runs [`elrio cloud upgrade`](../deploy/aws/README.md#upgrade).
+
+If several computers and servers use the same database, update all of them together.
+Otherwise the older ones can stop being able to list runs or pipelines. No data is damaged,
+and updating them fixes it.
+
+If you run your own Postgres, elrio stops after an update and asks you to run
+`elrio db migrate`. With any other setup it updates the database by itself.
+
+## From 0.3.0 or older to a newer version
+
+**Before you upgrade AWS, update elrio on your own computer.** Then allow 15 extra minutes.
+This one upgrade makes the bucket [keep deleted files](../deploy/aws/README.md#backups).
+It waits for the runs that are going, and then for AWS to finish the change. Runs that
+someone starts meanwhile begin when it is done.
+
+**Update every computer and server that shares a database** before anyone does one of these,
+because 0.3.0 and older can't read the result:
+
+- Adds a pipeline that has a `description` or uses `"from": "tables.…"`. The older elrio
+  can't list or start any pipeline.
+- Runs a pipeline with an input that can't be copied. The older elrio can't show that run,
+  or a list with it in, and says ``unknown variant `input_failed` ``.
+- Rejects a run without giving a reason. The older elrio can't show its list of runs.
+
+**Check pipelines that list the samplesheet twice,** once under `tables` and once under
+`inputs`. They no longer start with a new samplesheet alone, because the steps that read
+the input used to get the old one. elrio says which input it is. Give the new file for both,
+or have the step read [the whole samplesheet](write-a-pipeline.md#common-problems-with-scripts).
+
+**Rename a pipeline's input or samplesheet if it is called `api`.** A pipeline with that name
+in it no longer starts, because `--api` is now an option of every command.
+
+## From 0.2.4 or older
+
+On a server with logins, elrio now refuses a pipeline that has a step without a container, or
+that names a file outside its own folder. [Rules on a
+server](share-a-pipeline.md#rules-on-a-server) says what to change.
+
+Everywhere, a step now fails if one of its outputs is a link that leads out of the step's own
+folder. Write the file itself there.

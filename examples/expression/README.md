@@ -34,11 +34,11 @@ Make a samplesheet with the columns `sample`, `group` and `fastq`, like
 a FASTA file like [data/genes.fa](data/genes.fa):
 
 ```sh
-elrio run expression --samples my-samples.csv --genes my-genes.fa
+elrio run expression --samplesheet my-samples.csv --genes my-genes.fa
 ```
 
 The counting script is a simple one, made for this example's short genes. For real data,
 use a proper aligner or salmon in its place.
 
-[Write a pipeline](../../docs/writing-pipelines.md) goes through `pipeline.json` line by
-line.
+[Turn your scripts into a pipeline](../../docs/write-a-pipeline.md) explains how to write a
+`pipeline.json`, with a smaller example.

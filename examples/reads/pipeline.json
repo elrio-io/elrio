@@ -1,0 +1,32 @@
+{
+  "scheme": 1,
+  "pipeline": "reads",
+  "inputs": {
+    "count_script": { "path": "scripts/count.py" },
+    "combine_script": { "path": "scripts/combine.py" }
+  },
+  "tables": {
+    "samples": { "path": "data/samples.csv", "key": "sample", "files": ["fastq"] }
+  },
+  "steps": {
+    "count": {
+      "for_each": "samples",
+      "env": { "container": { "image": "python:3.13-slim" } },
+      "command": { "script": "python {inputs.script} {inputs.reads} {outputs.count}" },
+      "inputs": {
+        "script": { "from": "inputs.count_script" },
+        "reads": { "from": "row.fastq", "stage_as": "reads/{i}.fastq.gz" }
+      },
+      "outputs": { "count": { "path": "{key}.txt" } }
+    },
+    "combine": {
+      "env": { "container": { "image": "python:3.13-slim" } },
+      "command": { "script": "python {inputs.script} {outputs.table} {inputs.counts}" },
+      "inputs": {
+        "script": { "from": "inputs.combine_script" },
+        "counts": { "from": "steps.count[*].outputs.count", "stage_as": "counts/{key}.txt" }
+      },
+      "outputs": { "table": { "path": "reads.tsv" } }
+    }
+  }
+}
