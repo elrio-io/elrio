@@ -158,7 +158,7 @@ earlier step finds](repeat-a-step.md#for-each-thing-that-an-earlier-step-finds) 
 
 | Field | What it is |
 |---|---|
-| `key` | The column that names each row. Required. Each name can appear once, and can have letters, digits, `_`, `.` and `-` |
+| `key` | The column that names each row. Required. A name that appears twice fails the step. Names can have letters, digits, `_`, `.` and `-` |
 | `files` | The columns that name files. The same step must make those files, and the table names them relative to its own folder |
 | `values` | The other columns that later steps read |
 | `max_rows` | The most rows it may have. With more, the step fails. Without it, there is no limit |

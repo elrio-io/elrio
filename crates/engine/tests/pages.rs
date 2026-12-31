@@ -788,7 +788,8 @@ async fn a_run_says_up_to_how_many_tasks_a_table_can_lead_to_until_it_is_made() 
         "type": "steps_planned",
         "step": "find",
         "tables": { "found": { "digest": Digest::of_blob(b"t"), "rows": 2 } },
-        "tasks": { "count": ["count[c1]", "count[c2]"], "all": ["all"], "report": ["report"] }
+        "tasks": { "count": ["count[c1]", "count[c2]"], "all": ["all"], "report": ["report"] },
+        "over": { "count": [{ "step": "find", "output": "found", "digest": Digest::of_blob(b"t") }] }
     }))
     .unwrap();
     engine.log().append(run, planned).await.unwrap();

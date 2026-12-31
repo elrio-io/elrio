@@ -337,14 +337,15 @@ impl Side {
         let same_plan =
             self.view.plan_hash.is_some() && self.view.plan_hash == other.view.plan_hash;
         let known = same_plan && other.had_every_step();
+        let waited =
+            |v: &RunView, step: &str| v.made.contains_key(step) || v.unplanned.contains(step);
         let from_a_table = |p: &PlannedStep| {
-            p.made_by.is_some()
-                || self.view.made.contains_key(&p.name)
-                || other.view.made.contains_key(&p.name)
+            p.made_by.is_some() || waited(&self.view, &p.name) || waited(&other.view, &p.name)
         };
+        let any_waited = |v: &RunView| !v.made.is_empty() || !v.unplanned.is_empty();
         if known
-            && self.view.made.is_empty()
-            && other.view.made.is_empty()
+            && !any_waited(&self.view)
+            && !any_waited(&other.view)
             && !self.view.planned.iter().any(from_a_table)
         {
             return false;

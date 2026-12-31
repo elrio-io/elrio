@@ -675,6 +675,19 @@
           "description": "A step finished whose output is a table, and the tasks of the steps\nthat waited for it were planned from its rows (ARCHITECTURE.md §4.5).\nAppended right after that step's `OutputsCommitted` or `TaskReused`.\nNot a state transition.",
           "type": "object",
           "properties": {
+            "over": {
+              "description": "The tables that each of those steps runs over, by step. One that\nonly takes something from such a step isn't here.",
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/TableRead"
+                  }
+                }
+              }
+            },
             "step": {
               "description": "The step that made the tables.",
               "$ref": "#/$defs/StepId"
@@ -712,7 +725,8 @@
             "type",
             "step",
             "tables",
-            "tasks"
+            "tasks",
+            "over"
           ]
         },
         {
@@ -727,6 +741,10 @@
             "type": {
               "type": "string",
               "const": "task_skipped"
+            },
+            "unplanned": {
+              "description": "It waited for a table that was never made, so its tasks aren't\nknown and `step` stands for all of them.",
+              "type": "boolean"
             }
           },
           "additionalProperties": false,
@@ -2190,6 +2208,28 @@
       "required": [
         "digest",
         "rows"
+      ]
+    },
+    "TableRead": {
+      "description": "A table that a step made and another runs over.",
+      "type": "object",
+      "properties": {
+        "digest": {
+          "$ref": "#/$defs/Digest"
+        },
+        "output": {
+          "$ref": "#/$defs/Name"
+        },
+        "step": {
+          "description": "The step that made it, and its output.",
+          "$ref": "#/$defs/Name"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "step",
+        "output",
+        "digest"
       ]
     },
     "Usage": {

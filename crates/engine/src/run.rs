@@ -1072,10 +1072,7 @@ impl Engine {
                  cancelled or was lost, so use --reuse-from to reuse from it"
             )));
         }
-        let flag = match &plan.select {
-            core_types::reuse::Selection::Only(_) => "--reuse-only",
-            _ => "--rerun",
-        };
+        let flag = flag(&plan.select);
         for selector in plan.select.selectors() {
             // Which tasks a step planned while the run goes on will have is
             // not known yet, so any of its tasks may be named.
@@ -1452,17 +1449,15 @@ impl Engine {
                     });
                 }
                 // A step that waits for a table that will never be made has
-                // no tasks to name, so the history skips it by its name.
-                let never: Vec<(StepId, SkipReason)> = waiting
-                    .iter()
-                    .filter_map(|(name, makers)| {
-                        let why = makers.iter().find_map(|m| not_made(m, &done))?;
-                        Some((name.clone().into(), why))
-                    })
-                    .collect();
-                for (name, reason) in never {
-                    waiting.retain(|n, _| n.as_str() != name.as_str());
-                    let (t, e) = Task::new(name.clone()).skip(reason);
+                // no tasks to name, so the history skips it by its name. It
+                // may be the one that would have made another table.
+                while let Some((name, reason)) = waiting.iter().find_map(|(name, makers)| {
+                    let why = makers.iter().find_map(|m| not_made(m, &done))?;
+                    Some((name.clone(), why))
+                }) {
+                    waiting.remove(&name);
+                    let name = StepId::from(name);
+                    let (t, e) = Task::new(name.clone()).skip_unplanned(reason);
                     inner.log.append(run_id, e).await?;
                     done.insert(name, Done::skipped((&t).into()));
                 }
@@ -1511,6 +1506,15 @@ impl Engine {
                     if let Some(planner) = &planner
                         && let Some(stretch) = planner.take(&name).await
                     {
+                        // Too late to refuse it, as for a samplesheet's row.
+                        if let Some(reuse) = &reuse {
+                            for selector in stretch.unmatched(&reuse.plan.select) {
+                                tracing::warn!(
+                                    "{} names {selector}, but the table that {name} made has no such row",
+                                    flag(&reuse.plan.select)
+                                );
+                            }
+                        }
                         let more = dag::order_after(&stretch.steps, |s| steps.contains_key(s))
                             .map_err(cycle)?;
                         order.extend(more);
@@ -1758,6 +1762,14 @@ fn skip_reason(
         .into_iter()
         .find(|id| failed_inputs.contains_key(*id))
         .map(|id| SkipReason::InputFailed { source: id.clone() })
+}
+
+/// The flag that names the steps of a selection.
+pub(crate) fn flag(select: &core_types::reuse::Selection) -> &'static str {
+    match select {
+        core_types::reuse::Selection::Only(_) => "--reuse-only",
+        _ => "--rerun",
+    }
 }
 
 /// Why the tables of `maker` will never be there, if they will not.

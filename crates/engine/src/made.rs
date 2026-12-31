@@ -10,18 +10,20 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cas::BlobStore;
-use core_types::event::{Event, FailureReason, TableMade};
+use core_types::event::{Event, FailureReason, TableMade, TableRead};
 use core_types::manifest::{OutputManifest, Tree};
 use core_types::plan::{Later, Plan, PlanRef, ResolvedEnv, ResolvedStep};
+use core_types::reuse::{Selection, StepSelector};
 use core_types::spec::{
-    InputRef, MadeTable, NormaliserId, OutputDecl, OutputKind, Select, Spec, SpecEnv, SpecStep,
-    StepInput, StepKind, TableRef,
+    InputRef, MadeTable, NormaliserId, OutputDecl, OutputKind, OverRows, Select, Spec, SpecEnv,
+    SpecStep, StepInput, StepKind, TableRef,
 };
-use core_types::{Digest, Key, Name, RelPath, StepId};
+use core_types::{Digest, Key, Name, RelPath, SourceId, StepId};
 
 use crate::resolve::{
-    Instance, MAX_SAMPLESHEET_BYTES, ResolveError, Row, Sheet, Sheets, TaskRow, Value, check_shape,
-    csv_table, expand, expand_step, level_tasks, per_columns, resolve_instances,
+    Instance, MAX_SAMPLESHEET_BYTES, ResolveError, Row, Sheet, Sheets, TaskRow, Value,
+    check_overlaps, check_shape, csv_table, deciding_task, expand, expand_step, level_tasks,
+    per_columns, resolve_input, resolve_instances, stage, tasks,
 };
 
 /// A table that a step makes: the step, and the output.
@@ -264,13 +266,15 @@ fn columns(spec: &Spec, step: &SpecStep, sheets: &Sheets) -> Result<Columns, Str
 
 /// Checks the tables that steps make and the steps that wait for them, as
 /// far as that is possible before the tables are there, so that a mistake
-/// in the pipeline ends a launch and not a run that has gone on for hours.
+/// in the pipeline or a samplesheet ends a launch and not a run that has gone
+/// on for hours. Returns every task that is known already, of the steps that
+/// wait too.
 pub(crate) fn check(
     spec: &Spec,
     waiting: &BTreeMap<Name, BTreeSet<Made>>,
     sheets: &Sheets,
     normalisers: &[NormaliserId],
-) -> Result<(), ResolveError> {
+) -> Result<Vec<Instance>, ResolveError> {
     let invalid = |name: &Name, message: String| ResolveError::Invalid {
         step: StepId::from(name.clone()),
         message,
@@ -306,10 +310,20 @@ pub(crate) fn check(
     for name in waiting.keys() {
         columns(spec, &spec.steps[name], sheets).map_err(|m| invalid(name, m))?;
     }
-    for name in waiting.keys() {
-        check_waiting(spec, name, sheets, normalisers)?;
+    let mut known = Vec::new();
+    let mut made_up = Vec::new();
+    for (name, step) in &spec.steps {
+        match &step.for_each {
+            Some(f) if !f.made().is_empty() => made_up.extend(tasks_so_far(spec, name, sheets)?),
+            _ => known.extend(expand_step(name, step, sheets)?),
+        }
     }
-    Ok(())
+    let by_id: BTreeMap<&StepId, &Instance> = known.iter().map(|i| (&i.id, i)).collect();
+    let waits = known.iter().filter(|i| waiting.contains_key(&i.base));
+    for task in waits.chain(&made_up) {
+        check_waiting(spec, task, &known, &by_id, sheets, normalisers)?;
+    }
+    Ok(known)
 }
 
 /// Checks the tables that a step says it makes.
@@ -346,70 +360,187 @@ fn check_tables(step: &SpecStep) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks a step that waits for a table, with made-up values where only the
-/// table has the real ones.
+/// A step's tasks as far as they are known before its tables are made. Its
+/// samplesheets' rows are all here. A table that a step has yet to make
+/// stands for one row, with a made-up value in each column, and for one row
+/// per variant where it is what chooses the variant.
+fn tasks_so_far(spec: &Spec, name: &Name, sheets: &Sheets) -> Result<Vec<Instance>, ResolveError> {
+    let step = &spec.steps[name];
+    let invalid = |message: String| ResolveError::Invalid {
+        step: StepId::from(name.clone()),
+        message,
+    };
+    let levels = step.for_each.iter().flat_map(|f| f.levels());
+    let (here, later): (Vec<OverRows>, Vec<OverRows>) =
+        levels.partition(|l| l.table.sheet().is_some());
+
+    // Values that differ, so that no two paths are the same by chance.
+    let mut numbers = 1..;
+    let mut made_up = || format!("x{}", numbers.next().unwrap_or_default());
+    let mut wanted: BTreeMap<&Name, &String> = BTreeMap::new();
+    let mut made = Sheets::new();
+    for level in &later {
+        let TableRef::Made { step, output } = &level.table else {
+            continue;
+        };
+        let Some(t) = declared(spec, step, output) else {
+            continue;
+        };
+        wanted.extend(&level.only);
+        let mut row = Row::new();
+        for col in &t.files {
+            let file = PlanRef::StepOutput {
+                step: step.clone().into(),
+                output: output.clone(),
+                path: None,
+            };
+            row.insert(col.clone(), Value::Files(vec![file]));
+        }
+        for col in t.values.iter().chain([&t.key]) {
+            let value = level.only.get(col).cloned().unwrap_or_else(&mut made_up);
+            row.insert(col.clone(), Value::Text(value));
+        }
+        let key: Key = "x".parse().map_err(|e| invalid(format!("{e}")))?;
+        made.insert(level.table.clone(), sheet(t, vec![(key, row)]));
+    }
+    let made = tasks(&later, &made).map_err(invalid)?;
+
+    let rows = match here.is_empty() {
+        true => vec![(None, TaskRow::default())],
+        false => {
+            let rows = tasks(&here, sheets).map_err(invalid)?.into_iter();
+            rows.map(|(key, row)| (Some(key), row)).collect()
+        }
+    };
+    let mut out = Vec::new();
+    for (sample, row) in rows {
+        // Messages name the rows that a person can look up.
+        let id = StepId::new(name, sample.as_ref());
+        for (key, more) in &made {
+            let mut row = row.clone();
+            row.cells.extend(more.cells.clone());
+            row.origin.extend(more.origin.clone());
+            let key = Key::join(sample.iter().chain([key])).map_err(|e| invalid(e.to_owned()))?;
+            let by = step.variants.as_ref().and_then(|v| {
+                let col: Name = v.by.strip_prefix("row.")?.parse().ok()?;
+                let from_made = matches!(row.origin.get(&col), Some(TableRef::Made { .. }));
+                (from_made && !wanted.contains_key(&col)).then_some((col, &v.cases))
+            });
+            let rows: Vec<TaskRow> = match by {
+                None => vec![row],
+                Some((col, cases)) => {
+                    let with = |case: &String| {
+                        let mut row = row.clone();
+                        let value = Value::Text(case.clone());
+                        row.cells.insert(col.clone(), value);
+                        row
+                    };
+                    cases.keys().map(with).collect()
+                }
+            };
+            for row in rows {
+                let task = Instance {
+                    step: expand(&id, step, Some(&key), Some(&row))?,
+                    id: id.clone(),
+                    base: name.clone(),
+                    key: Some(key.clone()),
+                    row: Some(row),
+                };
+                out.push(task);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether what an input of `task` takes is known before any table is made:
+/// the tasks of the step it takes from are, and so are the values that
+/// choose among them.
+fn known(spec: &Spec, task: &Instance, input: &StepInput) -> bool {
+    let origin = |col: &Name| task.row.as_ref().and_then(|r| r.origin.get(col));
+    let made = |col: &Name| matches!(origin(col), Some(TableRef::Made { .. }));
+    match &input.from {
+        InputRef::Source(_) | InputRef::Table(_) => true,
+        InputRef::Row(col) => !made(col),
+        InputRef::StepOutput { step, select, .. } => {
+            let Some(target) = spec.steps.get(step).filter(|_| *step != task.base) else {
+                return true;
+            };
+            let Some(for_each) = &target.for_each else {
+                return true;
+            };
+            let by = match select {
+                _ if !input.matching.is_empty() => input.matching.clone(),
+                Select::Same => per_columns(spec, target),
+                Select::All | Select::Key(_) => Vec::new(),
+            };
+            for_each.made().is_empty() && !by.iter().any(made)
+        }
+    }
+}
+
+/// Checks a task of a step that waits for a table: in full what is known
+/// already, and for the rest that it names things that exist.
 fn check_waiting(
     spec: &Spec,
-    name: &Name,
+    task: &Instance,
+    all: &[Instance],
+    by_id: &BTreeMap<&StepId, &Instance>,
     sheets: &Sheets,
     normalisers: &[NormaliserId],
 ) -> Result<(), ResolveError> {
-    let step = &spec.steps[name];
-    let id = StepId::from(name.clone());
+    let id = &task.id;
     let invalid = |message: String| ResolveError::Invalid {
         step: id.clone(),
         message,
     };
-    let mine = columns(spec, step, sheets).map_err(invalid)?;
-
-    let mut row = TaskRow::default();
-    for (col, (table, file)) in &mine {
-        let value = match file {
-            true => Value::Files(Vec::new()),
-            false => Value::Text("x".into()),
-        };
-        row.cells.insert(col.clone(), value);
-        row.origin.insert(col.clone(), table.clone());
-    }
-    for level in step.for_each.iter().flat_map(|f| f.levels()) {
-        let Some(sheet) = sheets.get(&level.table) else {
-            continue;
-        };
-        // A samplesheet's rows are here already.
-        if let Some((_, first)) = level_tasks(&level, sheet).map_err(invalid)?.pop() {
-            for col in first.varying.keys() {
-                row.cells.remove(col);
+    let mine = columns(spec, &spec.steps[&task.base], sheets).map_err(invalid)?;
+    let mut has: BTreeSet<&Name> = BTreeSet::new();
+    let mut paths: Vec<RelPath> = Vec::new();
+    for (n, (name, input)) in task.step.inputs.iter().enumerate() {
+        let staged = if known(spec, task, input) {
+            match resolve_input(spec, task, all, by_id, name, input)? {
+                Some(input) => input,
+                None => continue,
             }
-            row.cells.extend(first.cells);
-            row.varying.extend(first.varying);
-        }
+        } else {
+            let list = check_input(spec, task, &mine, name, input, sheets).map_err(invalid)?;
+            has.insert(name);
+            // How many it will be is not known, or whether it will be any.
+            if list || input.optional {
+                continue;
+            }
+            let file = PlanRef::Source(SourceId::table(name));
+            stage(
+                task,
+                name,
+                input,
+                vec![(file, Some(format!("y{n}")))],
+                false,
+            )?
+        };
+        has.insert(name);
+        paths.extend(staged.items.into_iter().map(|i| i.stage_as));
     }
-    let key: Option<Key> = step.for_each.as_ref().and_then(|_| "x".parse().ok());
-    let rows: Vec<TaskRow> = match &step.variants {
-        None => vec![row],
-        Some(v) => {
-            let by: Option<Name> = v.by.strip_prefix("row.").and_then(|c| c.parse().ok());
-            let with = |case: &String| {
-                let mut row = row.clone();
-                if let Some(Value::Text(value)) = by.as_ref().and_then(|c| row.cells.get_mut(c)) {
-                    value.clone_from(case);
-                }
-                row
-            };
-            v.cases.keys().map(with).collect()
-        }
-    };
-    for row in &rows {
-        let of = step.for_each.is_some().then_some(row);
-        let task = expand(&id, step, key.as_ref(), of)?;
-        for (input, i) in &task.inputs {
-            check_input(spec, name, &mine, input, i, sheets).map_err(invalid)?;
-        }
-        check_shape(&id, &task, normalisers, |n| task.inputs.contains_key(n))?;
-    }
-    if let Some(gate) = &step.when {
+    check_shape(id, &task.step, normalisers, |n| has.contains(n))?;
+    check_overlaps(id, paths.iter())?;
+    if let Some(gate) = &task.step.when {
         let decides = spec.steps.get(&gate.decision);
-        if gate.decision == *name || decides.is_none_or(|d| d.kind != StepKind::Decision) {
+        let asks = StepInput {
+            from: InputRef::StepOutput {
+                step: gate.decision.clone(),
+                select: Select::Same,
+                output: gate.decision.clone(),
+                path: None,
+            },
+            stage_as: None,
+            optional: false,
+            matching: Vec::new(),
+            only: BTreeMap::new(),
+        };
+        if known(spec, task, &asks) {
+            deciding_task(spec, task, all, gate)?;
+        } else if decides.is_none_or(|d| d.kind != StepKind::Decision) {
             return Err(ResolveError::Decision {
                 step: id.clone(),
                 message: "`when.decision` must name another step of kind `decision`".into(),
@@ -419,31 +550,19 @@ fn check_waiting(
     Ok(())
 }
 
-/// Checks where an input of a waiting step comes from.
+/// Checks an input that only a table will say more about, and says whether
+/// it is a list.
 fn check_input(
     spec: &Spec,
-    consumer: &Name,
+    task: &Instance,
     mine: &Columns,
     name: &Name,
     input: &StepInput,
     sheets: &Sheets,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let unknown = || format!("input {name} refers to unknown {}", input.from);
-    let filtered = !input.matching.is_empty() || !input.only.is_empty();
     let list = match &input.from {
-        InputRef::Source(s) => {
-            spec.inputs.get(s).ok_or_else(unknown)?;
-            false
-        }
-        InputRef::Table(t) => {
-            spec.tables.get(t).ok_or_else(unknown)?;
-            if filtered {
-                return Err(format!(
-                    "input {name}: tables.{t} gives the whole table; drop match and where"
-                ));
-            }
-            false
-        }
+        InputRef::Source(_) | InputRef::Table(_) => false,
         InputRef::Row(col) => {
             if !mine.get(col).ok_or_else(unknown)?.1 {
                 return Err(format!("input {name}: row.{col} is not a file column"));
@@ -456,7 +575,7 @@ fn check_input(
             output,
             path,
         } => {
-            let target = spec.steps.get(step).filter(|_| step != consumer);
+            let target = spec.steps.get(step).filter(|_| *step != task.base);
             let target = target.ok_or_else(unknown)?;
             let cases = target.variants.iter().flat_map(|v| v.cases.values());
             let made: Vec<&OutputDecl> = std::iter::once(&target.outputs)
@@ -472,49 +591,42 @@ fn check_input(
                 ));
             }
             let at = |m: String| format!("input {name}: {m}");
-            if target.for_each.is_none() {
-                if *select != Select::Same {
+            let theirs =
+                columns(spec, target, sheets).map_err(|m| at(format!("step {step}: {m}")))?;
+            let explicit = !input.matching.is_empty();
+            let by = match select {
+                Select::Key(_) if explicit || !input.only.is_empty() => {
                     return Err(at(format!(
-                        "step {step} does not fan out; drop the [..] selector"
+                        "match and where apply to steps.{step} or steps.{step}[*], not to one key"
                     )));
                 }
-                if filtered {
-                    return Err(at(format!("step {step} runs once; drop match and where")));
-                }
-            } else {
-                let theirs =
-                    columns(spec, target, sheets).map_err(|m| at(format!("step {step}: {m}")))?;
-                let explicit = !input.matching.is_empty();
-                let by = match select {
-                    _ if explicit => input.matching.clone(),
-                    Select::Same => per_columns(spec, target),
-                    Select::All | Select::Key(_) => Vec::new(),
+                _ if explicit => input.matching.clone(),
+                Select::Same => per_columns(spec, target),
+                Select::All | Select::Key(_) => Vec::new(),
+            };
+            for col in &by {
+                let Some((from, _)) = mine.get(col) else {
+                    return Err(at(match explicit {
+                        true => format!("match: this step has no column {col}"),
+                        false => format!(
+                            "step {step} runs once per {col}, and this step does not; use steps.{step}[*] or steps.{step}[<key>]"
+                        ),
+                    }));
                 };
-                for col in &by {
-                    let Some((from, _)) = mine.get(col) else {
-                        return Err(at(match explicit {
-                            true => format!("match: this step has no column {col}"),
-                            false => format!(
-                                "step {step} runs once per {col}, and this step does not; use steps.{step}[*] or steps.{step}[<key>]"
-                            ),
-                        }));
-                    };
-                    if let (TableRef::Sheet(a), Some((TableRef::Sheet(b), _))) =
-                        (from, theirs.get(col))
-                        && a != b
-                    {
-                        return Err(at(format!(
-                            "column {col} comes from {a} here and from {b} in step {step}"
-                        )));
-                    }
-                }
-                if let Some(col) = by
-                    .iter()
-                    .chain(input.only.keys())
-                    .find(|c| !theirs.contains_key(*c))
+                if let (TableRef::Sheet(a), Some((TableRef::Sheet(b), _))) = (from, theirs.get(col))
+                    && a != b
                 {
-                    return Err(at(format!("step {step} has no column {col}")));
+                    return Err(at(format!(
+                        "column {col} comes from {a} here and from {b} in step {step}"
+                    )));
                 }
+            }
+            if let Some(col) = by
+                .iter()
+                .chain(input.only.keys())
+                .find(|c| !theirs.contains_key(*c))
+            {
+                return Err(at(format!("step {step} has no column {col}")));
             }
             *select == Select::All
         }
@@ -525,7 +637,7 @@ fn check_input(
             "input {name} is a list; its stage_as must contain {{i}} or {{key}}"
         ));
     }
-    Ok(())
+    Ok(list)
 }
 
 /// The steps planned from the tables that one step made.
@@ -535,6 +647,20 @@ pub(crate) struct Stretch {
     /// for it.
     pub(crate) tasks: BTreeMap<Name, Vec<StepId>>,
     pub(crate) steps: BTreeMap<StepId, ResolvedStep>,
+}
+
+impl Stretch {
+    /// The tasks that a selection names and that no row led to.
+    pub(crate) fn unmatched<'a>(&self, select: &'a Selection) -> Vec<&'a StepSelector> {
+        let missing = |s: &&StepSelector| {
+            let Some((step, _)) = s.0.split_once('[') else {
+                return false;
+            };
+            let tasks = self.tasks.iter().find(|(n, _)| n.as_str() == step);
+            tasks.is_some_and(|(_, ids)| !ids.iter().any(|id| s.matches(id)))
+        };
+        select.selectors().iter().filter(missing).collect()
+    }
 }
 
 /// Plans the steps of one run that wait for tables, as the tables are made.
@@ -551,7 +677,8 @@ struct State {
     sheets: Sheets,
     /// Every task planned so far.
     instances: Vec<Instance>,
-    made: BTreeSet<Made>,
+    /// The tables made so far.
+    made: BTreeMap<Made, Digest>,
     /// The steps already planned from a table.
     planned: BTreeSet<Name>,
     /// What each step's tables led to, until the run takes it.
@@ -634,14 +761,15 @@ impl Planner {
                 Ok(sheet) => sheet,
                 Err(message) => return Ok(Err(bad(message))),
             };
+            let digest = manifest.outputs[output].digest;
             tables.insert(
                 output.clone(),
                 TableMade {
-                    digest: manifest.outputs[output].digest,
+                    digest,
                     rows: sheet.records.len() as u64,
                 },
             );
-            state.made.insert((name.clone(), output.clone()));
+            state.made.insert((name.clone(), output.clone()), digest);
             let table = TableRef::Made {
                 step: name.clone(),
                 output: output.clone(),
@@ -670,37 +798,56 @@ impl Planner {
             step: step.clone(),
             tables,
             tasks: stretch.tasks.clone(),
+            over: self.over(&stretch, &state),
         };
         state.stretches.insert(step.clone(), stretch);
         *kept = state;
         Ok(Ok(event))
     }
 
+    /// The tables that each newly planned step runs over.
+    fn over(&self, stretch: &Stretch, state: &State) -> BTreeMap<Name, Vec<TableRead>> {
+        let tables = |name: &Name| -> Vec<TableRead> {
+            let made = self.spec.steps[name].for_each.iter().flat_map(|f| f.made());
+            made.filter_map(|table| {
+                let digest = *state.made.get(&table)?;
+                let (step, output) = table;
+                Some(TableRead {
+                    step,
+                    output,
+                    digest,
+                })
+            })
+            .collect()
+        };
+        let steps = stretch.tasks.keys().map(|n| (n.clone(), tables(n)));
+        steps.filter(|(_, t)| !t.is_empty()).collect()
+    }
+
     /// Plans every step whose tables are all there. An error names the step
     /// that could not be planned.
     fn stretch(&self, state: &mut State) -> Result<Stretch, (Name, ResolveError)> {
         let mut out = Stretch::default();
-        let mut new: Vec<Instance> = Vec::new();
+        let mut new: Vec<(&Name, Vec<Instance>)> = Vec::new();
         for (name, tables) in &self.waiting {
-            if state.planned.contains(name) || !tables.is_subset(&state.made) {
+            if state.planned.contains(name) || !tables.iter().all(|t| state.made.contains_key(t)) {
                 continue;
             }
             let tasks = expand_step(name, &self.spec.steps[name], &state.sheets)
                 .map_err(|e| (name.clone(), e))?;
             let ids = tasks.iter().map(|t| t.id.clone()).collect();
             out.tasks.insert(name.clone(), ids);
-            new.extend(tasks);
+            state.instances.extend(tasks.iter().cloned());
+            new.push((name, tasks));
             state.planned.insert(name.clone());
         }
-        state.instances.extend(new.iter().cloned());
         // No normaliser exists yet, and the launch refused any it did not
         // know.
-        for task in &new {
-            let one = std::slice::from_ref(task);
-            let mut steps = resolve_instances(&self.spec, one, &state.instances, &[])
-                .map_err(|e| (task.base.clone(), e))?;
+        for (name, tasks) in &new {
+            let mut steps = resolve_instances(&self.spec, tasks, &state.instances, &[])
+                .map_err(|e| ((*name).clone(), e))?;
             for step in steps.values_mut() {
-                step.env = self.env[&task.base].clone();
+                step.env = self.env[*name].clone();
             }
             out.steps.extend(steps);
         }
@@ -710,6 +857,18 @@ impl Planner {
     /// The steps planned from the tables of `step`, once.
     pub(crate) async fn take(&self, step: &StepId) -> Option<Stretch> {
         self.state.lock().await.stretches.remove(step)
+    }
+}
+
+/// A made table as `for_each` reads it.
+fn sheet(declared: &MadeTable, records: Vec<(Key, Row)>) -> Sheet {
+    let columns = declared.files.iter().chain(&declared.values);
+    Sheet {
+        key: declared.key.clone(),
+        files: declared.files.clone(),
+        derived: BTreeMap::new(),
+        records,
+        columns: columns.chain([&declared.key]).cloned().collect(),
     }
 }
 
@@ -770,16 +929,21 @@ type Named = (u64, Vec<(Name, String)>);
 /// The rows of a table, sorted by key, with the files that each still has
 /// to have looked up.
 fn rows(bytes: &[u8], declared: &MadeTable) -> Result<(Sheet, Vec<Named>), String> {
-    let (mut reader, headers) = csv_table(bytes)?;
+    let (mut reader, headers) = csv_table(bytes).map_err(|e| e.to_string())?;
+    // A column that is not declared may be called anything: R's write.csv
+    // starts with one that has no name.
     let mut columns: Vec<(&Name, usize)> = Vec::new();
     for col in [&declared.key]
         .into_iter()
         .chain(&declared.files)
         .chain(&declared.values)
     {
-        let mut at = headers.iter().enumerate().filter(|(_, h)| *h == col);
+        let mut at = headers
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| *h == col.as_str());
         let Some((i, _)) = at.next() else {
-            let has: Vec<&str> = headers.iter().map(Name::as_str).collect();
+            let has: Vec<&str> = headers.iter().collect();
             return Err(format!(
                 "it has no column {col}; its columns are {}",
                 has.join(", ")
@@ -825,17 +989,21 @@ fn rows(bytes: &[u8], declared: &MadeTable) -> Result<(Sheet, Vec<Named>), Strin
             read.len()
         ));
     }
-    // By key, and in the table's order within one, like a samplesheet.
+    // Sorted, so that lists built from them don't depend on the table's order.
     read.sort_by(|a, b| a.0.0.cmp(&b.0.0));
+    for pair in read.windows(2) {
+        let [((key, _), (first, _)), ((next, _), (second, _))] = pair else {
+            continue;
+        };
+        if key == next {
+            return Err(format!(
+                "it names {key} twice, on lines {first} and {second}. Each row needs its own name in column {}",
+                declared.key
+            ));
+        }
+    }
     let (records, lines) = read.into_iter().unzip();
-    let sheet = Sheet {
-        key: declared.key.clone(),
-        files: declared.files.clone(),
-        derived: BTreeMap::new(),
-        records,
-        columns: columns.into_iter().map(|(c, _)| c.clone()).collect(),
-    };
-    Ok((sheet, lines))
+    Ok((sheet(declared, records), lines))
 }
 
 /// `file`, as named from `folder`, as a path among the step's outputs.

@@ -2,11 +2,13 @@
 //! from which inputs and params. Producers come from `OutputsCommitted`
 //! events; details come from the committed manifest, which embeds the full
 //! task identity. Runs that reused a producer's result (`TaskReused`) are
-//! listed with it.
+//! listed with it. A task planned from a table that another step made says
+//! which, from `StepsPlanned`: it may take nothing else from that step.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
-use core_types::event::Event;
+use core_types::event::{Event, TableRead};
 use core_types::identity::ExecutorLock;
 use core_types::ids::RunId;
 use core_types::spec::{CommandTemplate, ParamValue};
@@ -55,6 +57,10 @@ pub struct Producer {
     pub command: CommandTemplate,
     pub params: BTreeMap<Name, ParamValue>,
     pub inputs: BTreeMap<Name, ProvenanceInput>,
+    /// The tables, made by other steps of the run, whose rows its step runs
+    /// for: they say that this task was there at all, and its values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<ProvenanceTable>,
     /// Runs that reused this result, copied in from this run or from a run
     /// that had reused it.
     pub reused_by: Vec<RunId>,
@@ -75,6 +81,20 @@ pub struct ProvenanceItem {
     pub provenance: Option<Box<Provenance>>,
     /// With `recursive`: this file's history is given earlier in the same
     /// answer, so it is not repeated here and `provenance` is absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already_shown: bool,
+}
+
+/// A table that a step made and another runs over.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ProvenanceTable {
+    /// The step that made it, and its output.
+    pub step: Name,
+    pub output: Name,
+    pub digest: Digest,
+    /// Present with `recursive`, as for an input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Box<Provenance>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub already_shown: bool,
 }
@@ -135,18 +155,25 @@ impl Trace {
             if depth == 0 {
                 continue;
             }
-            for item in producer.inputs.values_mut().flat_map(|i| &mut i.items) {
-                if shown.contains(&item.digest) {
-                    item.already_shown = true;
+            let items = producer.inputs.values_mut().flat_map(|i| &mut i.items);
+            let items = items.map(|i| (i.digest, &mut i.provenance, &mut i.already_shown));
+            let tables = producer.tables.iter_mut();
+            let tables = tables.map(|t| (t.digest, &mut t.provenance, &mut t.already_shown));
+            for (digest, provenance, already_shown) in items.chain(tables) {
+                if shown.contains(&digest) {
+                    *already_shown = true;
                 } else {
-                    let inner = self.lay_out(item.digest, depth - 1, keep, shown);
-                    item.provenance = Some(Box::new(inner));
+                    let inner = self.lay_out(digest, depth - 1, keep, shown);
+                    *provenance = Some(Box::new(inner));
                 }
             }
         }
         Provenance { blob, producers }
     }
 }
+
+/// The tables that each step of a run ran over, by the step's name.
+type PlannedOver = BTreeMap<String, Vec<TableRead>>;
 
 impl Engine {
     pub async fn provenance(&self, blob: Digest, recursive: bool) -> Result<Provenance> {
@@ -157,15 +184,18 @@ impl Engine {
     /// the sources.
     pub async fn trace(&self, blob: Digest, recursive: bool) -> Result<Trace> {
         let mut files = BTreeMap::new();
+        let mut planned = BTreeMap::new();
         let mut to_read = vec![blob];
         while let Some(next) = to_read.pop() {
             if files.contains_key(&next) {
                 continue;
             }
-            let producers = self.producers_of(next).await?;
+            let producers = self.producers_of(next, &mut planned).await?;
             if recursive {
                 let inputs = producers.iter().flat_map(|p| p.inputs.values());
                 to_read.extend(inputs.flat_map(|i| &i.items).map(|i| i.digest));
+                let tables = producers.iter().flat_map(|p| &p.tables);
+                to_read.extend(tables.map(|t| t.digest));
             }
             files.insert(next, producers);
         }
@@ -190,8 +220,24 @@ impl Engine {
         })
     }
 
+    /// The tables that each step of `run` ran over, by step.
+    async fn tables_of(&self, run: RunId) -> Result<PlannedOver> {
+        let events = self.log().run_events_of(run, &["steps_planned"]).await?;
+        let over = events.into_iter().filter_map(|e| match e.event {
+            Event::StepsPlanned { over, .. } => Some(over),
+            _ => None,
+        });
+        let steps = over.flatten().map(|(step, t)| (step.to_string(), t));
+        Ok(steps.collect())
+    }
+
     /// The steps that made `blob`, oldest first, with their inputs untraced.
-    async fn producers_of(&self, blob: Digest) -> Result<Vec<Producer>> {
+    /// `planned` keeps what [`Self::tables_of`] says of each run.
+    async fn producers_of(
+        &self,
+        blob: Digest,
+        planned: &mut BTreeMap<RunId, PlannedOver>,
+    ) -> Result<Vec<Producer>> {
         let mut producers = Vec::new();
         let logged_all = self.log().producers(blob).await?;
         // (run that reused, run it reused from, manifest)
@@ -249,6 +295,21 @@ impl Engine {
                     (name.clone(), ProvenanceInput { list, items })
                 })
                 .collect();
+            let run = logged.run_id;
+            let over = match planned.entry(run) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(e) => e.insert(self.tables_of(run).await?),
+            };
+            let tables = over.get(step.base()).into_iter().flatten();
+            let tables = tables
+                .map(|t| ProvenanceTable {
+                    step: t.step.clone(),
+                    output: t.output.clone(),
+                    digest: t.digest,
+                    provenance: None,
+                    already_shown: false,
+                })
+                .collect();
             producers.push(Producer {
                 step,
                 run_id: logged.run_id,
@@ -265,6 +326,7 @@ impl Engine {
                 command: m.identity.command.clone(),
                 params: m.identity.params.clone(),
                 inputs,
+                tables,
                 reused_by: reused_from(&reused, logged.run_id, manifest),
             });
         }

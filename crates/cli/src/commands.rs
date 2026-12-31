@@ -1363,13 +1363,25 @@ fn print_provenance(prov: &engine::provenance::Provenance, depth: usize) -> Resu
         for (k, v) in &p.params {
             outln!("{pad}  param {k} = {}", v.render())?;
         }
+        let above = |shown: bool| match shown {
+            true => "  (already shown above)",
+            false => "",
+        };
+        for t in &p.tables {
+            let above = above(t.already_shown);
+            outln!(
+                "{pad}  runs over the table {} of step {} = {}{above}",
+                t.output,
+                t.step,
+                t.digest
+            )?;
+            if let Some(inner) = &t.provenance {
+                print_provenance(inner, depth + 2)?;
+            }
+        }
         for (k, input) in &p.inputs {
             for i in &input.items {
-                let above = if i.already_shown {
-                    "  (already shown above)"
-                } else {
-                    ""
-                };
+                let above = above(i.already_shown);
                 outln!("{pad}  input {k} ({}) = {}{above}", i.stage_as, i.digest)?;
                 if let Some(inner) = &i.provenance {
                     print_provenance(inner, depth + 2)?;

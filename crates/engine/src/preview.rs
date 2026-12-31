@@ -163,6 +163,13 @@ impl Engine {
                             continue;
                         }
                         if let Some(stretch) = planner.take(&name).await {
+                            if let Some(selector) = stretch.unmatched(&ctx.plan.select).first() {
+                                return Err(EngineError::Reuse(format!(
+                                    "{} names {selector}, but the table that {name} made in run \
+                                     {from} has no such row",
+                                    crate::run::flag(&ctx.plan.select)
+                                )));
+                            }
                             let more =
                                 dag::order_after(&stretch.steps, |s| planned.contains_key(s))
                                     .map_err(cycle)?;

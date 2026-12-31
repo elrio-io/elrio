@@ -26,8 +26,10 @@ can't reach your login or your other files.
 ## Find out how a file was made
 
 Below each file is **Where it came from**: the step and run that made it, the step's
-settings, its software, and its inputs. Click an input to go one step further back, until
-you reach the files you started with.
+settings, its software, and its inputs. If the step runs once for each row of [a table that
+an earlier step made](repeat-a-step.md#for-each-thing-that-an-earlier-step-finds), that
+table is there too. Click an input or the table to go one step further back, until you reach
+the files you started with.
 
 The run's **Inputs** tab has the same for the whole run: the samplesheet, every input, and
 the version of the pipeline.

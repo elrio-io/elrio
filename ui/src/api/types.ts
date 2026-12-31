@@ -284,6 +284,17 @@ export type Event =
     }
   | {
       /**
+       * The tables that each of those steps runs over, by step. One that
+       * only takes something from such a step isn't here.
+       */
+      over: {
+        /**
+         * This interface was referenced by `undefined`'s JSON-Schema definition
+         * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+         */
+        [k: string]: TableRead[];
+      };
+      /**
        * step id
        */
       step: string;
@@ -310,6 +321,11 @@ export type Event =
       reason: SkipReason;
       step: StepId;
       type: "task_skipped";
+      /**
+       * It waited for a table that was never made, so its tasks aren't
+       * known and `step` stands for all of them.
+       */
+      unplanned?: boolean;
     }
   | {
       /**
@@ -1304,6 +1320,17 @@ export interface MachineFault {
   message: string;
 }
 /**
+ * A table that a step made and another runs over.
+ */
+export interface TableRead {
+  digest: Digest;
+  output: Name;
+  /**
+   * Identifier for a step, input, output or param.
+   */
+  step: string;
+}
+/**
  * A table that a step made while its run went on.
  *
  * This interface was referenced by `undefined`'s JSON-Schema definition
@@ -2198,6 +2225,11 @@ export interface Producer {
    */
   run_verdict?: Verdict | null;
   step: StepId;
+  /**
+   * The tables, made by other steps of the run, whose rows its step runs
+   * for: they say that this task was there at all, and its values.
+   */
+  tables?: ProvenanceTable[];
   task_hash: Digest;
 }
 /**
@@ -2220,6 +2252,22 @@ export interface ProvenanceItem {
    */
   provenance?: Provenance | null;
   stage_as: RelPath;
+}
+/**
+ * A table that a step made and another runs over.
+ */
+export interface ProvenanceTable {
+  already_shown?: boolean;
+  digest: Digest;
+  output: Name;
+  /**
+   * Present with `recursive`, as for an input.
+   */
+  provenance?: Provenance | null;
+  /**
+   * Identifier for a step, input, output or param.
+   */
+  step: string;
 }
 /**
  * A `reading` message of a run's stream.

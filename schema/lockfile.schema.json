@@ -357,7 +357,7 @@
           }
         },
         "key": {
-          "description": "Column whose distinct values name the tasks, as for a samplesheet.",
+          "description": "Column that names the tasks. Each row needs its own value.",
           "$ref": "#/$defs/Name"
         },
         "max_rows": {

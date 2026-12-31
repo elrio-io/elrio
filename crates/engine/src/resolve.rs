@@ -16,9 +16,9 @@ use core_types::plan::{
     ResolvedInput, ResolvedItem, ResolvedStep, ResolvedTable, SourcePin,
 };
 use core_types::spec::{
-    CommandTemplate, Derived, Determinism, InputRef, NormaliserId, OutputKind, OverRows,
-    ParamValue, SPEC_SCHEME, Select, Spec, SpecEnv, SpecStep, StepInput, StepKind, TableRef,
-    TableSpec,
+    CommandTemplate, DecisionGate, Derived, Determinism, InputRef, NormaliserId, OutputKind,
+    OverRows, ParamValue, SPEC_SCHEME, Select, Spec, SpecEnv, SpecStep, StepInput, StepKind,
+    TableRef, TableSpec,
 };
 use core_types::template::{self, TemplateError};
 use core_types::{Digest, Key, Name, RelPath, SourceId, StepId};
@@ -399,10 +399,10 @@ pub(crate) struct TaskRow {
 pub(crate) struct Instance {
     pub(crate) id: StepId,
     pub(crate) base: Name,
-    key: Option<Key>,
-    row: Option<TaskRow>,
+    pub(crate) key: Option<Key>,
+    pub(crate) row: Option<TaskRow>,
     /// The step after choosing a variant and substituting row values.
-    step: SpecStep,
+    pub(crate) step: SpecStep,
 }
 
 pub fn resolve(spec: &Spec, opts: ResolveOptions<'_>) -> Result<Lockfile, ResolveError> {
@@ -520,15 +520,9 @@ pub fn resolve_launch(
     // Steps that wait for a table made while running are checked now, and
     // planned from its rows then (ARCHITECTURE.md §4.5).
     let waiting = crate::made::waiting(spec);
-    crate::made::check(spec, &waiting, &sheets, opts.normalisers)?;
-
     // Pass 1: expand every other step into instances.
-    let mut instances: Vec<Instance> = Vec::new();
-    for (name, step) in &spec.steps {
-        if !waiting.contains_key(name) {
-            instances.extend(expand_step(name, step, &sheets)?);
-        }
-    }
+    let mut instances = crate::made::check(spec, &waiting, &sheets, opts.normalisers)?;
+    instances.retain(|i| !waiting.contains_key(&i.base));
 
     // Pass 2: resolve each instance.
     let mut steps = resolve_instances(spec, &instances, &instances, opts.normalisers)?;
@@ -723,21 +717,26 @@ fn pin_source(id: &str, path: &Path) -> Result<(SourcePin, PathBuf), ResolveErro
     ))
 }
 
-/// A reader of a CSV table's rows, and its columns.
-pub(crate) fn csv_table(bytes: &[u8]) -> Result<(csv::Reader<&[u8]>, Vec<Name>), String> {
+/// A reader of a CSV table's rows, and the names of its columns as written.
+pub(crate) fn csv_table(
+    bytes: &[u8],
+) -> Result<(csv::Reader<&[u8]>, csv::StringRecord), csv::Error> {
     let mut reader = csv::ReaderBuilder::new()
         .trim(csv::Trim::All)
         .from_reader(bytes);
-    let headers = reader
-        .headers()
-        .map_err(|e| e.to_string())?
+    let headers = reader.headers()?.clone();
+    Ok((reader, headers))
+}
+
+/// A samplesheet's columns. Steps may read each, so each needs a good name.
+fn sheet_columns(headers: &csv::StringRecord) -> Result<Vec<Name>, String> {
+    headers
         .iter()
         .map(|h| {
             h.parse()
                 .map_err(|_| format!("column {h:?} is not an identifier"))
         })
-        .collect::<Result<_, _>>()?;
-    Ok((reader, headers))
+        .collect()
 }
 
 /// Where a samplesheet's relative file paths are found.
@@ -788,7 +787,8 @@ fn read_table(
         let dir = abs.parent().unwrap_or(base).to_owned();
         (bytes, SheetDir::Local(dir), abs.display().to_string())
     };
-    let (mut reader, headers) = csv_table(&bytes).map_err(err)?;
+    let (mut reader, headers) = csv_table(&bytes).map_err(|e| err(e.to_string()))?;
+    let headers = sheet_columns(&headers).map_err(err)?;
     let key_idx = headers
         .iter()
         .position(|h| *h == spec.key)
@@ -974,7 +974,7 @@ fn group_row(table: &TableRef, sheet: &Sheet, key: &Key, rows: &[&Row]) -> Resul
 /// The tasks of a step that runs over `levels`: one per distinct value of
 /// each level's `per` columns among the rows its `where` keeps, or one per
 /// combination when there are several levels.
-fn tasks(levels: &[OverRows], sheets: &Sheets) -> Result<Vec<(Key, TaskRow)>, String> {
+pub(crate) fn tasks(levels: &[OverRows], sheets: &Sheets) -> Result<Vec<(Key, TaskRow)>, String> {
     let mut combined: Vec<(Vec<Key>, TaskRow)> = vec![(Vec::new(), TaskRow::default())];
     let mut seen: Vec<&TableRef> = Vec::new();
     for level in levels {
@@ -1268,152 +1268,15 @@ fn resolve_instance(
 ) -> Result<ResolvedStep, ResolveError> {
     let id = &inst.id;
     let step = &inst.step;
-    let invalid = |message: String| ResolveError::Invalid {
-        step: id.clone(),
-        message,
-    };
     if step.outputs.is_empty() {
         return Err(ResolveError::NoOutputs { step: id.clone() });
     }
 
     let mut inputs = BTreeMap::new();
     for (name, input) in &step.inputs {
-        let unknown = || ResolveError::UnknownReference {
-            step: id.clone(),
-            input: name.clone(),
-            reference: Box::new(input.from.clone()),
-        };
-        // (reference, key for `{key}` in stage_as) per item
-        let (items, list): (Vec<(PlanRef, Option<String>)>, bool) = match &input.from {
-            InputRef::Source(s) => {
-                if !spec.inputs.contains_key(s) {
-                    return Err(unknown());
-                }
-                (vec![(PlanRef::Source(s.clone().into()), None)], false)
-            }
-            InputRef::Table(t) => {
-                if !spec.tables.contains_key(t) {
-                    return Err(unknown());
-                }
-                if !input.matching.is_empty() || !input.only.is_empty() {
-                    return Err(invalid(format!(
-                        "input {name}: tables.{t} gives the whole table; drop match and where"
-                    )));
-                }
-                (vec![(PlanRef::Source(SourceId::table(t)), None)], false)
-            }
-            InputRef::Row(col) => {
-                let row = inst.row.as_ref().map(|r| &r.cells).ok_or_else(|| {
-                    invalid(format!(
-                        "input {name} uses row.{col} but the step has no for_each"
-                    ))
-                })?;
-                match row.get(col) {
-                    Some(Value::Files(files)) => {
-                        if files.is_empty() {
-                            if input.optional {
-                                continue;
-                            }
-                            return Err(invalid(format!(
-                                "input {name}: row.{col} names no files for this group (mark it optional?)"
-                            )));
-                        }
-                        (files.iter().map(|f| (f.clone(), None)).collect(), true)
-                    }
-                    Some(Value::Text(_)) => {
-                        return Err(invalid(format!(
-                            "input {name}: row.{col} is not a file column"
-                        )));
-                    }
-                    None => return Err(unknown()),
-                }
-            }
-            InputRef::StepOutput {
-                step: target,
-                select,
-                output,
-                path,
-            } => {
-                let target_spec = spec.steps.get(target).ok_or_else(unknown)?;
-                if *target == inst.base {
-                    return Err(unknown());
-                }
-                let targets =
-                    select_tasks(spec, inst, instances, target, target_spec, select, input)
-                        .map_err(|m| invalid(format!("input {name}: {m}")))?;
-                if targets.is_empty() {
-                    if input.optional {
-                        continue;
-                    }
-                    return Err(invalid(format!(
-                        "input {name}: no task of {target} matches{}",
-                        described(
-                            &wanted(inst, target_spec, spec, select, input).unwrap_or_default()
-                        )
-                    )));
-                }
-                let mut items = Vec::new();
-                for t in targets {
-                    if t == *id {
-                        return Err(unknown());
-                    }
-                    let target_inst = by_id.get(&t).ok_or_else(unknown)?;
-                    let decl = target_inst.step.outputs.get(output).ok_or_else(unknown)?;
-                    if path.is_some() && decl.kind != OutputKind::Dir {
-                        return Err(invalid(format!(
-                            "input {name}: a /path needs a directory output, {t}.{output} is a file"
-                        )));
-                    }
-                    let item_key = t.key().map(str::to_owned);
-                    items.push((
-                        PlanRef::StepOutput {
-                            step: t,
-                            output: output.clone(),
-                            path: path.clone(),
-                        },
-                        item_key,
-                    ));
-                }
-                (items, matches!(select, Select::All))
-            }
-        };
-
-        let template = input
-            .stage_as
-            .clone()
-            .unwrap_or_else(|| match (&input.from, list) {
-                (_, false) => name.to_string(),
-                (InputRef::Row(_), true) => format!("{name}/{{i}}"),
-                (_, true) => format!("{name}/{{key}}"),
-            });
-        if list && !template.contains("{i}") && !template.contains("{key}") {
-            return Err(invalid(format!(
-                "input {name} is a list; its stage_as must contain {{i}} or {{key}}"
-            )));
+        if let Some(input) = resolve_input(spec, inst, instances, by_id, name, input)? {
+            inputs.insert(name.clone(), input);
         }
-        let mut resolved_items = Vec::new();
-        for (i, (from, item_key)) in items.into_iter().enumerate() {
-            let k = item_key
-                .or_else(|| inst.key.as_ref().map(ToString::to_string))
-                .unwrap_or_default();
-            let s = template.replace("{i}", &i.to_string()).replace("{key}", &k);
-            if list && s.chars().any(char::is_whitespace) {
-                return Err(invalid(format!(
-                    "input {name}: list paths may not contain whitespace ({s:?})"
-                )));
-            }
-            let stage_as: RelPath = s
-                .parse()
-                .map_err(|e| invalid(format!("input {name}: stage_as {s:?}: {e}")))?;
-            resolved_items.push(ResolvedItem { from, stage_as });
-        }
-        inputs.insert(
-            name.clone(),
-            ResolvedInput {
-                list,
-                items: resolved_items,
-            },
-        );
     }
 
     let command = check_shape(id, step, normalisers, |n| inputs.contains_key(n))?;
@@ -1424,50 +1287,12 @@ fn resolve_instance(
             .flat_map(|i| i.items.iter().map(|it| &it.stage_as)),
     )?;
 
-    let decision_err = |message: &str| ResolveError::Decision {
-        step: id.clone(),
-        message: message.into(),
-    };
     let when = match &step.when {
         None => None,
-        Some(gate) => {
-            let target = spec
-                .steps
-                .get(&gate.decision)
-                .filter(|d| d.kind == StepKind::Decision && gate.decision != inst.base);
-            let target = target.ok_or_else(|| {
-                decision_err("`when.decision` must name another step of kind `decision`")
-            })?;
-            let same = StepInput {
-                from: InputRef::StepOutput {
-                    step: gate.decision.clone(),
-                    select: Select::Same,
-                    output: "decision".parse().map_err(|_| decision_err("bad name"))?,
-                    path: None,
-                },
-                stage_as: None,
-                optional: false,
-                matching: Vec::new(),
-                only: BTreeMap::new(),
-            };
-            let decision = select_tasks(
-                spec,
-                inst,
-                instances,
-                &gate.decision,
-                target,
-                &Select::Same,
-                &same,
-            )
-            .map_err(|m| decision_err(&format!("`when.decision`: {m}")))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| decision_err("`when.decision` matches no task"))?;
-            Some(ResolvedGate {
-                decision,
-                equals: gate.equals.clone(),
-            })
-        }
+        Some(gate) => Some(ResolvedGate {
+            decision: deciding_task(spec, inst, instances, gate)?,
+            equals: gate.equals.clone(),
+        }),
     };
 
     Ok(ResolvedStep {
@@ -1491,6 +1316,229 @@ fn resolve_instance(
             .collect(),
         when,
     })
+}
+
+/// What an input of `inst` takes, and where it is staged. `None` if it is
+/// optional and there is nothing for it.
+pub(crate) fn resolve_input(
+    spec: &Spec,
+    inst: &Instance,
+    instances: &[Instance],
+    by_id: &BTreeMap<&StepId, &Instance>,
+    name: &Name,
+    input: &StepInput,
+) -> Result<Option<ResolvedInput>, ResolveError> {
+    let found = input_items(spec, inst, instances, by_id, name, input)?;
+    found
+        .map(|(items, list)| stage(inst, name, input, items, list))
+        .transpose()
+}
+
+/// What an input takes, each with its key for `{key}` in `stage_as`, and
+/// whether they are a list.
+type Items = (Vec<(PlanRef, Option<String>)>, bool);
+
+fn input_items(
+    spec: &Spec,
+    inst: &Instance,
+    instances: &[Instance],
+    by_id: &BTreeMap<&StepId, &Instance>,
+    name: &Name,
+    input: &StepInput,
+) -> Result<Option<Items>, ResolveError> {
+    let id = &inst.id;
+    let invalid = |message: String| ResolveError::Invalid {
+        step: id.clone(),
+        message,
+    };
+    let unknown = || ResolveError::UnknownReference {
+        step: id.clone(),
+        input: name.clone(),
+        reference: Box::new(input.from.clone()),
+    };
+    let found = match &input.from {
+        InputRef::Source(s) => {
+            if !spec.inputs.contains_key(s) {
+                return Err(unknown());
+            }
+            (vec![(PlanRef::Source(s.clone().into()), None)], false)
+        }
+        InputRef::Table(t) => {
+            if !spec.tables.contains_key(t) {
+                return Err(unknown());
+            }
+            if !input.matching.is_empty() || !input.only.is_empty() {
+                return Err(invalid(format!(
+                    "input {name}: tables.{t} gives the whole table; drop match and where"
+                )));
+            }
+            (vec![(PlanRef::Source(SourceId::table(t)), None)], false)
+        }
+        InputRef::Row(col) => {
+            let row = inst.row.as_ref().map(|r| &r.cells).ok_or_else(|| {
+                invalid(format!(
+                    "input {name} uses row.{col} but the step has no for_each"
+                ))
+            })?;
+            match row.get(col) {
+                Some(Value::Files(files)) => {
+                    if files.is_empty() {
+                        if input.optional {
+                            return Ok(None);
+                        }
+                        return Err(invalid(format!(
+                            "input {name}: row.{col} names no files for this group (mark it optional?)"
+                        )));
+                    }
+                    (files.iter().map(|f| (f.clone(), None)).collect(), true)
+                }
+                Some(Value::Text(_)) => {
+                    return Err(invalid(format!(
+                        "input {name}: row.{col} is not a file column"
+                    )));
+                }
+                None => return Err(unknown()),
+            }
+        }
+        InputRef::StepOutput {
+            step: target,
+            select,
+            output,
+            path,
+        } => {
+            let target_spec = spec.steps.get(target).ok_or_else(unknown)?;
+            if *target == inst.base {
+                return Err(unknown());
+            }
+            let targets = select_tasks(spec, inst, instances, target, target_spec, select, input)
+                .map_err(|m| invalid(format!("input {name}: {m}")))?;
+            if targets.is_empty() {
+                if input.optional {
+                    return Ok(None);
+                }
+                return Err(invalid(format!(
+                    "input {name}: no task of {target} matches{}",
+                    described(&wanted(inst, target_spec, spec, select, input).unwrap_or_default())
+                )));
+            }
+            let mut items = Vec::new();
+            for t in targets {
+                if t == *id {
+                    return Err(unknown());
+                }
+                let target_inst = by_id.get(&t).ok_or_else(unknown)?;
+                let decl = target_inst.step.outputs.get(output).ok_or_else(unknown)?;
+                if path.is_some() && decl.kind != OutputKind::Dir {
+                    return Err(invalid(format!(
+                        "input {name}: a /path needs a directory output, {t}.{output} is a file"
+                    )));
+                }
+                let item_key = t.key().map(str::to_owned);
+                items.push((
+                    PlanRef::StepOutput {
+                        step: t,
+                        output: output.clone(),
+                        path: path.clone(),
+                    },
+                    item_key,
+                ));
+            }
+            (items, matches!(select, Select::All))
+        }
+    };
+    Ok(Some(found))
+}
+
+/// Where the items of an input go in the step's folder.
+pub(crate) fn stage(
+    inst: &Instance,
+    name: &Name,
+    input: &StepInput,
+    items: Vec<(PlanRef, Option<String>)>,
+    list: bool,
+) -> Result<ResolvedInput, ResolveError> {
+    let invalid = |message: String| ResolveError::Invalid {
+        step: inst.id.clone(),
+        message,
+    };
+    let template = input
+        .stage_as
+        .clone()
+        .unwrap_or_else(|| match (&input.from, list) {
+            (_, false) => name.to_string(),
+            (InputRef::Row(_), true) => format!("{name}/{{i}}"),
+            (_, true) => format!("{name}/{{key}}"),
+        });
+    if list && !template.contains("{i}") && !template.contains("{key}") {
+        return Err(invalid(format!(
+            "input {name} is a list; its stage_as must contain {{i}} or {{key}}"
+        )));
+    }
+    let mut resolved_items = Vec::new();
+    for (i, (from, item_key)) in items.into_iter().enumerate() {
+        let k = item_key
+            .or_else(|| inst.key.as_ref().map(ToString::to_string))
+            .unwrap_or_default();
+        let s = template.replace("{i}", &i.to_string()).replace("{key}", &k);
+        if list && s.chars().any(char::is_whitespace) {
+            return Err(invalid(format!(
+                "input {name}: list paths may not contain whitespace ({s:?})"
+            )));
+        }
+        let stage_as: RelPath = s
+            .parse()
+            .map_err(|e| invalid(format!("input {name}: stage_as {s:?}: {e}")))?;
+        resolved_items.push(ResolvedItem { from, stage_as });
+    }
+    Ok(ResolvedInput {
+        list,
+        items: resolved_items,
+    })
+}
+
+/// The decision that says whether `inst` runs.
+pub(crate) fn deciding_task(
+    spec: &Spec,
+    inst: &Instance,
+    instances: &[Instance],
+    gate: &DecisionGate,
+) -> Result<StepId, ResolveError> {
+    let decision_err = |message: &str| ResolveError::Decision {
+        step: inst.id.clone(),
+        message: message.into(),
+    };
+    let target = spec
+        .steps
+        .get(&gate.decision)
+        .filter(|d| d.kind == StepKind::Decision && gate.decision != inst.base);
+    let target = target
+        .ok_or_else(|| decision_err("`when.decision` must name another step of kind `decision`"))?;
+    let same = StepInput {
+        from: InputRef::StepOutput {
+            step: gate.decision.clone(),
+            select: Select::Same,
+            output: "decision".parse().map_err(|_| decision_err("bad name"))?,
+            path: None,
+        },
+        stage_as: None,
+        optional: false,
+        matching: Vec::new(),
+        only: BTreeMap::new(),
+    };
+    let decision = select_tasks(
+        spec,
+        inst,
+        instances,
+        &gate.decision,
+        target,
+        &Select::Same,
+        &same,
+    )
+    .map_err(|m| decision_err(&format!("`when.decision`: {m}")))?
+    .into_iter()
+    .next()
+    .ok_or_else(|| decision_err("`when.decision` matches no task"))?;
+    Ok(decision)
 }
 
 /// Checks what does not depend on where a task's inputs come from: its
@@ -1683,7 +1731,7 @@ fn select_tasks(
 }
 
 /// Rejects equal paths and paths nested inside one another.
-fn check_overlaps<'a>(
+pub(crate) fn check_overlaps<'a>(
     step: &StepId,
     paths: impl Iterator<Item = &'a RelPath>,
 ) -> Result<(), ResolveError> {

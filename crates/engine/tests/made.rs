@@ -9,8 +9,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use core_types::event::{Event, FailureReason, RunStatus, SkipReason};
-use core_types::exec::{CancellationToken, NoImages, NoRemote};
-use core_types::plan::Lockfile;
+use core_types::exec::{
+    CancellationToken, ExecError, ExecOutcome, ExecRequest, Executor, ImageResolveError,
+    ImageResolver, NoImages, NoRemote, PinnedImage, env_lock_for,
+};
+use core_types::identity::EnvLock;
+use core_types::plan::{Lockfile, ResolvedEnv};
 use core_types::reuse::{Actor, ReusePlan, Selection, StepSelector};
 use core_types::spec::Spec;
 use engine::made::{HowMany, waiting_steps};
@@ -221,6 +225,7 @@ async fn a_step_runs_once_for_each_row_of_a_table_that_another_step_made() {
         step,
         tables,
         tasks,
+        over,
     } = &events[at]
     else {
         unreachable!()
@@ -230,6 +235,11 @@ async fn a_step_runs_once_for_each_row_of_a_table_that_another_step_made() {
     assert_eq!(table.rows, 2);
     let made = &r.steps[&"cluster".parse().unwrap()].outputs[&"clusters".parse().unwrap()];
     assert_eq!(table.digest, *made);
+    // `all` only takes something from a step that runs over it.
+    assert_eq!(
+        json!(over),
+        json!({ "test": [{ "step": "cluster", "output": "clusters", "digest": made }] })
+    );
     assert_eq!(
         json!(tasks),
         json!({ "all": ["all"], "test": ["test[c1]", "test[c2]"] })
@@ -412,6 +422,11 @@ async fn a_table_that_cannot_be_used_fails_the_step_that_made_it() {
             "cluster,label,cells\nc1,a,/etc/passwd\n",
             "c1 names \"/etc/passwd\" in column cells on line 2, and cluster made no such file in its outputs. Name files relative to the folder that the table is in",
         ),
+        // Either file could be the right one.
+        (
+            "cluster,label,cells\nc1,a,cells/c1.txt\nc2,a,\nc1,a,cells/c2.txt\n",
+            "it names c1 twice, on lines 2 and 4. Each row needs its own name in column cluster",
+        ),
         // `all` has nothing to gather.
         (
             "cluster,label,cells\n",
@@ -432,7 +447,7 @@ async fn a_table_that_cannot_be_used_fails_the_step_that_made_it() {
         let events = env.events(&r).await;
         assert!(events.iter().any(|e| matches!(
             e,
-            Event::TaskSkipped { step, reason: SkipReason::UpstreamFailed { upstream } }
+            Event::TaskSkipped { step, reason: SkipReason::UpstreamFailed { upstream }, unplanned: true }
                 if step.as_str() == "test" && upstream.as_str() == "cluster"
         )));
         let recorded = |e: &Event| {
@@ -465,6 +480,49 @@ async fn steps_that_wait_for_a_table_are_skipped_with_the_step_that_would_make_i
     assert_eq!(json!(states(&r)), expected);
 }
 
+/// `split` waits for the table of `cluster` and makes another, `part` runs
+/// over that one and takes nothing from any step.
+fn chain() -> Value {
+    let mut spec = clusters();
+    spec["steps"]["split"] = step(
+        &["toytool", "concat", "{outputs.parts}", "{inputs.after}"],
+        json!({ "after": { "from": "steps.all.outputs.out" } }),
+    );
+    spec["steps"]["split"]["outputs"] =
+        json!({ "parts": { "path": "parts.csv", "table": { "key": "part" } } });
+    spec["steps"]["part"] = step(&["toytool", "say", "stdout", "{key}"], json!({}));
+    spec["steps"]["part"]["for_each"] = json!("steps.split.outputs.parts");
+    spec
+}
+
+#[tokio::test]
+async fn a_step_that_waits_for_a_second_table_is_skipped_when_the_first_is_never_made() {
+    let env = Env::new().await;
+    let mut spec = chain();
+    spec["steps"]["choose"] = json!({
+        "kind": "decision",
+        "env": { "process": {} },
+        "command": { "argv": ["toytool", "decide", "{inputs.a}", "1000", "{outputs.decision}"] },
+        "inputs": { "a": { "from": "inputs.a" } },
+        "outputs": { "decision": { "path": "decision.json" } }
+    });
+    spec["steps"]["cluster"]["when"] = json!({ "decision": "choose", "equals": "big" });
+    let r = env.run(&spec).await;
+    assert_eq!(r.status, RunStatus::Succeeded, "{r:#?}");
+    let skipped = ["all", "cluster", "part", "split", "test"];
+    let mut expected: BTreeMap<String, &str> = skipped.map(|s| (s.into(), "skipped")).into();
+    expected.insert("choose".into(), "committed");
+    assert_eq!(states(&r), expected);
+
+    let mut spec = chain();
+    spec["steps"]["cluster"]["command"] = json!({ "argv": ["toytool", "fail", "3"] });
+    let r = env.run(&spec).await;
+    assert_eq!(r.status, RunStatus::Failed);
+    let mut expected: BTreeMap<String, &str> = skipped.map(|s| (s.into(), "skipped")).into();
+    expected.insert("cluster".into(), "failed");
+    assert_eq!(states(&r), expected);
+}
+
 #[tokio::test]
 async fn a_rerun_reuses_the_table_and_everything_planned_from_it() {
     let env = Env::new().await;
@@ -473,6 +531,14 @@ async fn a_rerun_reuses_the_table_and_everything_planned_from_it() {
     assert_eq!(again.status, RunStatus::Succeeded);
     assert_eq!(again.executed(), Vec::<&str>::new());
     assert_eq!(states(&again).len(), 4);
+    // Its own history says what was planned, too.
+    let planned = |events: Vec<Event>| {
+        let mut events = events.into_iter();
+        events.find(|e| matches!(e, Event::StepsPlanned { .. }))
+    };
+    let expected = planned(env.events(&first).await);
+    assert!(expected.is_some());
+    assert_eq!(planned(env.events(&again).await), expected);
 
     // A limit is not something the step can see.
     let mut spec = clusters();
@@ -537,6 +603,22 @@ async fn a_preview_of_a_rerun_names_the_tasks_when_the_table_is_reused() {
             ),
         ]
     );
+
+    // A row that the table doesn't have is refused, as for a samplesheet.
+    let refused = async |select: fn(Vec<StepSelector>) -> Selection| {
+        let lock = env.lock(&clusters()).unwrap();
+        let select = select(vec![StepSelector("test[c9]".into())]);
+        let p = env.engine.preview(&lock, from(&first, select).unwrap());
+        p.await.map(|p| p.to_run).map_err(|e| e.to_string())
+    };
+    let message = refused(Selection::Rerun).await.unwrap_err();
+    let why = format!(
+        "--rerun names test[c9], but the table that cluster made in run {} has no such row",
+        first.run_id
+    );
+    assert!(message.contains(&why), "{message}");
+    // There, `cluster` runs again, and may find it.
+    assert!(refused(Selection::Only).await.is_ok());
 }
 
 #[tokio::test]
@@ -664,4 +746,287 @@ async fn a_mistake_in_a_step_that_waits_is_found_before_the_run() {
         *spec.pointer_mut(at).unwrap() = value;
         assert_eq!(env.refused(&spec), why, "{at}");
     }
+}
+
+/// `clusters`, with a `report` for each sample that also waits for `all`.
+fn reports(env: &Env) -> Value {
+    env.write(
+        "samples.csv",
+        "sample,mode,pair,reads\nS1,fast,S2,a.txt\nS2,slow,S1,b.txt\nS3,slow,S1,a.txt\n",
+    );
+    let mut spec = clusters();
+    spec["tables"] =
+        json!({ "samples": { "path": "samples.csv", "key": "sample", "files": ["reads"] } });
+    let concat = ["toytool", "concat", "{outputs.out}", "{inputs.reads}"];
+    spec["steps"]["report"] = step(
+        &concat,
+        json!({
+            "reads": { "from": "row.reads", "stage_as": "reads/{i}" },
+            "all": { "from": "steps.all.outputs.out" }
+        }),
+    );
+    spec["steps"]["report"]["for_each"] = json!("samples");
+    spec
+}
+
+#[tokio::test]
+async fn a_mistake_in_any_row_of_a_samplesheet_is_found_before_the_run() {
+    let env = Env::new().await;
+    let spec = reports(&env);
+    let r = env.run(&spec).await;
+    assert_eq!(r.status, RunStatus::Succeeded, "{r:#?}");
+
+    // Not in the last row, which is as good as any other.
+    let no_reads = "sample,mode,pair,reads\nS1,fast,S2,\nS2,slow,S1,b.txt\nS3,slow,S1,a.txt\n";
+    let why = "input reads: row.reads names no files for this group (mark it optional?)";
+    env.write("samples.csv", no_reads);
+    assert_eq!(env.refused(&spec), format!("step report[S1]: {why}"));
+    let mut optional = spec.clone();
+    optional["steps"]["report"]["inputs"]["reads"]["optional"] = json!(true);
+    optional["steps"]["report"]["command"] = json!({ "script": "echo > {outputs.out}" });
+    assert!(env.lock(&optional).is_ok());
+
+    // The same for one that also runs once per row of the table.
+    let mut both = spec.clone();
+    both["steps"]["report"]["for_each"] = json!(["samples", "steps.cluster.outputs.clusters"]);
+    assert_eq!(env.refused(&both), format!("step report[S1]: {why}"));
+
+    // A variant that one sample needs, and nobody wrote.
+    let spec = reports(&env);
+    for for_each in [
+        json!("samples"),
+        json!(["samples", "steps.cluster.outputs.clusters"]),
+    ] {
+        let mut spec = spec.clone();
+        spec["steps"]["report"]["for_each"] = for_each;
+        spec["steps"]["report"]["variants"] = json!({ "by": "row.mode", "cases": { "slow": {} } });
+        assert_eq!(
+            env.refused(&spec),
+            "step report[S1]: no variant for row.mode = \"fast\" (cases: [\"slow\"])"
+        );
+    }
+
+    // What it takes from steps that don't wait is known as well.
+    let mut spec = spec;
+    let mut up = step(
+        &["toytool", "concat", "{outputs.out}", "{inputs.reads}"],
+        json!({ "reads": { "from": "row.reads", "stage_as": "reads/{i}" } }),
+    );
+    up["for_each"] = json!({ "table": "samples", "where": { "mode": "slow" } });
+    spec["steps"]["up"] = up;
+    let up = "/steps/report/inputs/up";
+    spec["steps"]["report"]["inputs"]["up"] = json!({ "from": "steps.up.outputs.out" });
+    for for_each in [
+        json!("samples"),
+        json!(["samples", "steps.cluster.outputs.clusters"]),
+    ] {
+        spec["steps"]["report"]["for_each"] = for_each;
+        *spec.pointer_mut(up).unwrap() = json!({ "from": "steps.up.outputs.out" });
+        assert_eq!(
+            env.refused(&spec),
+            "step report[S1]: input up: no task of up matches sample = S1"
+        );
+        *spec.pointer_mut(up).unwrap() = json!({ "from": "steps.up[S9].outputs.out" });
+        assert_eq!(
+            env.refused(&spec),
+            "step report[S1]: input up refers to unknown steps.up[S9].outputs.out"
+        );
+        *spec.pointer_mut(up).unwrap() = json!({ "from": "steps.up[S2].outputs.out" });
+        assert!(env.lock(&spec).is_ok());
+        *spec.pointer_mut(up).unwrap() =
+            json!({ "from": "steps.up[S2].outputs.out", "stage_as": "reads" });
+        assert_eq!(
+            env.refused(&spec),
+            "step report[S1]: paths \"reads\" and \"reads/0\" overlap"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_step_whose_file_names_come_from_two_columns_is_not_refused() {
+    let env = Env::new().await;
+    let mut spec = clusters();
+    spec["steps"]["test"]["outputs"]["out"]["path"] = json!("{key}.txt");
+    spec["steps"]["test"]["outputs"]["label"] = json!({ "path": "{row.label}.txt" });
+    spec["steps"]["test"]["command"] = json!({ "script": "toytool count {inputs.cells} {outputs.out}\ntoytool count {inputs.cells} {outputs.label}" });
+    let r = env.run(&spec).await;
+    assert_eq!(r.status, RunStatus::Succeeded, "{r:#?}");
+    // Here they are the same in every row.
+    spec["steps"]["test"]["outputs"]["label"] = json!({ "path": "{row.cluster}.txt" });
+    let why = env.refused(&spec);
+    assert!(why.contains("overlap"), "{why}");
+}
+
+#[tokio::test]
+async fn columns_that_nobody_declared_may_be_called_anything() {
+    let env = Env::new().await;
+    // As R's write.csv writes it.
+    env.write(
+        "found.csv",
+        "\"\",\"cluster\",\"mean size\",\"label\",\"cells\"\n\"1\",\"c1\",2,\"big\",\"cells/c1.txt\"\n",
+    );
+    let r = env.run(&clusters()).await;
+    assert_eq!(r.status, RunStatus::Succeeded, "{r:#?}");
+    assert!(states(&r).contains_key("test[c1]"));
+}
+
+#[tokio::test]
+async fn files_that_rows_name_together_come_in_the_order_of_the_rows_names() {
+    let env = Env::new().await;
+    let mut spec = clusters();
+    spec["steps"]["test"]["for_each"] =
+        json!({ "table": "steps.cluster.outputs.clusters", "per": ["label"] });
+    spec["steps"]["test"]["command"] =
+        json!({ "script": "toytool concat {outputs.out} {inputs.cells}" });
+    env.write(
+        "found.csv",
+        "cluster,label,cells\nc2,big,cells/c2.txt\nc1,big,cells/c1.txt\n",
+    );
+    let r = env.run(&spec).await;
+    assert_eq!(r.status, RunStatus::Succeeded, "{r:#?}");
+    assert_eq!(env.output(&r, "test[big]"), "one two\nthree\n");
+}
+
+#[tokio::test]
+async fn a_result_can_be_traced_back_through_the_table_it_was_planned_from() {
+    let env = Env::new().await;
+    let mut spec = clusters();
+    // It uses only a value of its row, so it takes no file from any step.
+    spec["steps"]["test"]["inputs"] = json!({});
+    spec["steps"]["test"]["command"] = json!({ "script": "echo {params.label} > {outputs.out}" });
+    env.write("settings.txt", "resolution 0.5\n");
+    spec["inputs"]["settings"] = json!({ "path": "settings.txt" });
+    spec["steps"]["cluster"]["inputs"]["settings"] = json!({ "from": "inputs.settings" });
+    let first = env.run(&spec).await;
+    assert_eq!(first.status, RunStatus::Succeeded, "{first:#?}");
+    let again = env.reuse(&spec, from(&first, Selection::All)).await;
+    assert_eq!(again.executed(), Vec::<&str>::new());
+    let digest = |step: &str, output: &str| {
+        first.steps[&step.parse().unwrap()].outputs[&output.parse().unwrap()]
+    };
+    let found = env.engine.provenance(digest("test[c1]", "out"), true).await;
+    let found = json!(found.unwrap());
+    let made = &found["producers"][0];
+    assert_eq!(made["reused_by"], json!([again.run_id]));
+    let table = &made["tables"][0];
+    assert_eq!(
+        [&table["step"], &table["output"], &table["digest"]],
+        [
+            &json!("cluster"),
+            &json!("clusters"),
+            &json!(digest("cluster", "clusters"))
+        ]
+    );
+    // On to the files that `cluster` read.
+    let cluster = &table["provenance"]["producers"][0];
+    assert_eq!(cluster["step"], "cluster");
+    let source = &cluster["inputs"]["settings"]["items"][0]["provenance"];
+    assert_eq!(source["producers"], json!([]));
+
+    // One step back, it is named and not followed.
+    let found = env
+        .engine
+        .provenance(digest("test[c1]", "out"), false)
+        .await;
+    let found = json!(found.unwrap());
+    assert_eq!(
+        found["producers"][0]["tables"][0]["provenance"],
+        Value::Null
+    );
+}
+
+/// The address of an image, CPUs and memory.
+type Asked = (Option<String>, u32, u64);
+
+/// Keeps what each task was started with, by the image's id, and makes a
+/// table for all of them.
+#[derive(Debug, Default)]
+struct Watching(std::sync::Mutex<BTreeMap<String, Asked>>);
+
+#[async_trait::async_trait]
+impl Executor for Watching {
+    fn name(&self) -> &str {
+        "watching"
+    }
+
+    fn env_lock(&self, env: &ResolvedEnv) -> Result<EnvLock, ExecError> {
+        Ok(env_lock_for(env))
+    }
+
+    async fn execute(
+        &self,
+        req: ExecRequest,
+        _cancel: CancellationToken,
+    ) -> Result<ExecOutcome, ExecError> {
+        let asked = (req.image_ref, req.resources.cpus, req.resources.memory_mb);
+        let ResolvedEnv::Container { image_digest, .. } = req.env else {
+            panic!("not in a container");
+        };
+        self.0.lock().unwrap().insert(image_digest, asked);
+        std::fs::write(&req.stdout, "").unwrap();
+        std::fs::write(&req.stderr, "").unwrap();
+        std::fs::write(req.workdir.join("out/table.csv"), "part\np1\n").unwrap();
+        Ok(ExecOutcome::Exited { code: 0 })
+    }
+}
+
+fn image_id(image: &str) -> String {
+    format!(
+        "sha256:{}",
+        if image == "lists" { "1" } else { "2" }.repeat(64)
+    )
+}
+
+#[derive(Debug)]
+struct Registry;
+
+impl ImageResolver for Registry {
+    fn resolve(&self, image: &str) -> Result<PinnedImage, ImageResolveError> {
+        Ok(PinnedImage {
+            digest: image_id(image),
+            platform: "linux/amd64".into(),
+            pull_ref: Some(format!("registry.example.com/{image}")),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_task_planned_from_a_table_gets_the_image_and_the_memory_its_step_asks_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let step = |image: &str, cpus: u32, table: Value| {
+        json!({
+            "env": { "container": { "image": image } },
+            "command": { "argv": ["tool"] },
+            "outputs": { "out": { "path": "table.csv", "table": table } },
+            "resources": { "cpus": cpus, "memory_mb": 512 * cpus }
+        })
+    };
+    let mut part = step("tests", 3, Value::Null);
+    part["for_each"] = json!("steps.list.outputs.out");
+    let spec = json!({
+        "scheme": 1,
+        "steps": { "list": step("lists", 2, json!({ "key": "part" })), "part": part }
+    });
+    let spec: Spec = serde_json::from_value(spec).unwrap();
+    let options = ResolveOptions {
+        spec_dir: dir.path(),
+        images: &Registry,
+        normalisers: &[],
+        remote: &NoRemote,
+    };
+    let lock = common::named(resolve(&spec, options).unwrap());
+    let ran = Arc::new(Watching::default());
+    let (store, db) = (dir.path().join("store"), testkit::fresh_db());
+    let engine = common::open_local(&store, &db, ran.clone(), 2).await;
+    let r = engine.unwrap().run(&lock, CancellationToken::new()).await;
+    let r = r.unwrap();
+    assert_eq!(r.status, RunStatus::Succeeded, "{r:#?}");
+    assert!(states(&r).contains_key("part[p1]"));
+    let asked = |image: &str, cpus: u32| {
+        let address = format!("registry.example.com/{image}");
+        let asked = (Some(address), cpus, 512 * u64::from(cpus));
+        (image_id(image), asked)
+    };
+    let expected = [asked("lists", 2), asked("tests", 3)].into();
+    assert_eq!(*ran.0.lock().unwrap(), expected);
 }

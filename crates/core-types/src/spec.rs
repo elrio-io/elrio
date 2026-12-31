@@ -596,7 +596,7 @@ pub struct OutputDecl {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MadeTable {
-    /// Column whose distinct values name the tasks, as for a samplesheet.
+    /// Column that names the tasks. Each row needs its own value.
     pub key: Name,
     /// Columns naming files or folders that the same step made, relative to
     /// the table's own folder.

@@ -1632,6 +1632,19 @@
             "additionalProperties": false,
             "description": "A step finished whose output is a table, and the tasks of the steps\nthat waited for it were planned from its rows (ARCHITECTURE.md §4.5).\nAppended right after that step's `OutputsCommitted` or `TaskReused`.\nNot a state transition.",
             "properties": {
+              "over": {
+                "additionalProperties": false,
+                "description": "The tables that each of those steps runs over, by step. One that\nonly takes something from such a step isn't here.",
+                "patternProperties": {
+                  "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                    "items": {
+                      "$ref": "#/components/schemas/TableRead"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
               "step": {
                 "$ref": "#/components/schemas/StepId",
                 "description": "The step that made the tables."
@@ -1668,7 +1681,8 @@
               "type",
               "step",
               "tables",
-              "tasks"
+              "tasks",
+              "over"
             ],
             "type": "object"
           },
@@ -1684,6 +1698,10 @@
               "type": {
                 "const": "task_skipped",
                 "type": "string"
+              },
+              "unplanned": {
+                "description": "It waited for a table that was never made, so its tasks aren't\nknown and `step` stands for all of them.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -4617,6 +4635,13 @@
           "step": {
             "$ref": "#/components/schemas/StepId"
           },
+          "tables": {
+            "description": "The tables, made by other steps of the run, whose rows its step runs\nfor: they say that this task was there at all, and its values.",
+            "items": {
+              "$ref": "#/components/schemas/ProvenanceTable"
+            },
+            "type": "array"
+          },
           "task_hash": {
             "$ref": "#/components/schemas/Digest"
           }
@@ -4810,6 +4835,41 @@
         "required": [
           "digest",
           "stage_as"
+        ],
+        "type": "object"
+      },
+      "ProvenanceTable": {
+        "description": "A table that a step made and another runs over.",
+        "properties": {
+          "already_shown": {
+            "type": "boolean"
+          },
+          "digest": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "output": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Provenance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present with `recursive`, as for an input."
+          },
+          "step": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The step that made it, and its output."
+          }
+        },
+        "required": [
+          "step",
+          "output",
+          "digest"
         ],
         "type": "object"
       },
@@ -7293,6 +7353,28 @@
         "required": [
           "digest",
           "rows"
+        ],
+        "type": "object"
+      },
+      "TableRead": {
+        "additionalProperties": false,
+        "description": "A table that a step made and another runs over.",
+        "properties": {
+          "digest": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "output": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "step": {
+            "$ref": "#/components/schemas/Name",
+            "description": "The step that made it, and its output."
+          }
+        },
+        "required": [
+          "step",
+          "output",
+          "digest"
         ],
         "type": "object"
       },

@@ -247,6 +247,8 @@ impl crate::run::Engine {
         for step in &mut steps {
             if let Some(tasks) = view.made.get(&step.name) {
                 step.settle(*tasks);
+            } else if view.unplanned.contains(&step.name) {
+                step.settle(1);
             }
         }
         Some(steps)

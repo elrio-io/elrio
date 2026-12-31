@@ -281,7 +281,14 @@ it may name a samplesheet. `engine::made` has all of it.
 - **Checked before the run** (`made::check`): the columns that a waiting step
   reads are declared, combined tables share no column, and inputs, variants and
   templates name things that exist. That is why a table declares `values`:
-  otherwise a misspelled `{row.x}` would be found only after hours of work.
+  otherwise a misspelled `{row.x}` would be found only after hours of work. For
+  this, a table to come stands for one row of made-up values, and every row of a
+  samplesheet is checked, because those are known. A mistake left for later would
+  fail the step that made the table, and lose its result for no fault of its own.
+- **Each row has its own key.** A key that comes twice fails the step. A
+  samplesheet may repeat one, for a sample with several files, but `files` can
+  name a folder, so here it is most likely a mistake. Rows are sorted by key.
+  Columns that aren't declared are ignored, whatever they are called.
 - **When the step finishes**, or is about to be reused, the orchestrator reads
   its table from the run's area and plans the steps that wait for no other table
   (`made::Planner`), before it appends `OutputsCommitted` or `TaskReused`. A
@@ -290,10 +297,15 @@ it may name a samplesheet. `engine::made` has all of it.
   and has no result. For a reuse it is a `ReuseRefused`, and the step runs. A
   store that is away is waited for, as in §7.
 - **`StepsPlanned { step, tables: { output -> { digest, rows } }, tasks: { step ->
-  [step id] } }`** follows at once. It is not a state transition. It is what
-  says how many tasks a step turned out to have, none included. A resume plans
-  again from the reused table, and gets the same tasks, because planning depends
-  on nothing but the lockfile and the table's bytes.
+  [step id] }, over: { step -> [{ step, output, digest }] } }`** follows at once.
+  It is not a state transition. It is what says how many tasks a step turned out
+  to have, none included. A resume plans again from the reused table, and gets the same tasks, because planning depends
+  on nothing but the lockfile and the table's bytes. `over` says which tables
+  each step runs over. Provenance (§10) follows it, because a task that uses only
+  a value of its row has no other link to the step that made the table.
+- **A name that isn't there.** `--rerun 'test[c9]'` can't be checked before the
+  table is known. A preview that reuses the table refuses it, and a run logs a
+  warning.
 - **Files** in a `files` column are named relative to the table's own folder and
   looked up in the step's outputs, folders included. Nothing on a disk is read, so a
   table can't reach a file that the step didn't make.
@@ -301,7 +313,8 @@ it may name a samplesheet. `engine::made` has all of it.
   `max_rows` must not run the step again.
 - **A table comes from a step that runs once.** One with a `for_each` is refused.
 - **Never made**, because its step failed or was skipped: the waiting steps are
-  recorded as `TaskSkipped` under their names without a key.
+  recorded as `TaskSkipped { unplanned: true }` under their names without a key,
+  and so are the steps that wait for a table that one of those would have made.
 
 ## 5. Content-addressed store
 
@@ -1136,7 +1149,7 @@ from §17 and §15, absent in older histories), `TaskReady`,
 `TaskReused { from_run, blobs }` (§16.5), `TaskStarted { attempt }`,
 `SourceMirrored { source, digest, size, fetched, copied }`,
 `TaskSucceeded`, `TaskFailed { reason }`, `TaskCancelled`, `OutputsCommitted`,
-`DecisionRecorded`, `TaskSkipped`, `StepsPlanned { tables, tasks }` (§4.5, not a
+`DecisionRecorded`, `TaskSkipped`, `StepsPlanned { tables, tasks, over }` (§4.5, not a
 state transition), `RunFinished { status }`, and
 `ReuseRefused { from_run, reason }`, which is not a state transition.
 `RunNumbered` and `RunTitled` (§18) are not state transitions either, nor
@@ -1192,7 +1205,8 @@ event and, for `OutputsCommitted` and `TaskReused`, its producer rows and its
 one or more `(task_hash, manifest)` pairs, then prints the producing step(s),
 input digests and params from the manifest's identity (read from the
 producing run's area), plus run ID and timestamps from the log.
-`--recursive` walks the inputs back. It reads each blob's producers once
+A step that ran over a table made in the run names that table too (§4.5).
+`--recursive` walks the inputs and those tables back. It reads each blob's producers once
 (`Engine::trace`), then lays them out as a tree (`Trace::tree`) in which a
 blob's producers appear only at its first mention; later mentions carry
 `already_shown` instead. So the work and the answer grow with the number of

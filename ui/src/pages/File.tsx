@@ -88,6 +88,15 @@ function Made({ p, digest }: { p: Producer; digest: string }) {
           ))}
         </p>
       )}
+      {p.tables?.map((t) => (
+        <p key={`${t.step}:${t.output}`} data-field="planned-from" className="mt-1">
+          Runs over the table{" "}
+          <Link to={fileAddress(t.digest, { run: runKey({ run_id: p.run_id, number: p.run_number }), step: t.step })} title={t.digest} className="font-mono text-link">
+            {t.output}
+          </Link>
+          , which step <Mono>{t.step}</Mono> made.
+        </p>
+      ))}
       <h3 className="mt-2 font-semibold">Inputs</h3>
       <ul className="grid max-h-box gap-0.5 overflow-y-auto">
         {inputs.map(({ name, item }) => (

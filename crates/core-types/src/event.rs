@@ -157,10 +157,17 @@ pub enum Event {
         /// Each step planned from them, with its tasks. A step has none when
         /// no row is for it.
         tasks: BTreeMap<Name, Vec<StepId>>,
+        /// The tables that each of those steps runs over, by step. One that
+        /// only takes something from such a step isn't here.
+        over: BTreeMap<Name, Vec<TableRead>>,
     },
     TaskSkipped {
         step: StepId,
         reason: SkipReason,
+        /// It waited for a table that was never made, so its tasks aren't
+        /// known and `step` stands for all of them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unplanned: bool,
     },
     RunFinished {
         status: RunStatus,
@@ -298,6 +305,16 @@ pub enum Event {
 pub struct TableMade {
     pub digest: Digest,
     pub rows: u64,
+}
+
+/// A table that a step made and another runs over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TableRead {
+    /// The step that made it, and its output.
+    pub step: Name,
+    pub output: Name,
+    pub digest: Digest,
 }
 
 /// A cloud's notice that it is taking a machine back, such as AWS's spot

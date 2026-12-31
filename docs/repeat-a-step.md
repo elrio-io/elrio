@@ -154,9 +154,9 @@ those files, in one of its outputs, and the table names them relative to its own
 
 Before the run, elrio says "up to 50 times" for `markers`, because of `max_rows`. When
 `cluster` finishes, elrio checks its table, and then starts `markers` once for each row. If the
-table has more than 50 rows, lacks a column or names a file that isn't there, `cluster` fails
-and the run says why. Without `max_rows` there is no limit, and the preview says "once per
-row".
+table has more than 50 rows, lacks a column, has the same cluster twice or names a file that
+isn't there, `cluster` fails and the run says why. Without `max_rows` there is no limit, and
+the preview says "once per row".
 
 If you reuse `cluster` from an earlier run, its table is reused with it.
 

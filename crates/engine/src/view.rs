@@ -545,6 +545,9 @@ pub struct RunView {
     /// run went on, once that is known.
     #[serde(skip)]
     pub(crate) made: BTreeMap<String, usize>,
+    /// The steps that waited for a table that was never made.
+    #[serde(skip)]
+    pub(crate) unplanned: BTreeSet<String>,
     /// The numbers of the other runs that this view names: the ones its
     /// steps were reused from, and the one that supersedes it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -825,6 +828,7 @@ impl RunFold {
                 order: Vec::new(),
                 planned: Vec::new(),
                 made: BTreeMap::new(),
+                unplanned: BTreeSet::new(),
                 numbers: BTreeMap::new(),
                 reuse_from: None,
                 pipeline: None,
@@ -989,9 +993,13 @@ impl RunFold {
                     }
                 }
             }
-            // A step skipped before its table was made has this one entry.
-            Event::TaskSkipped { step, .. } if step.key().is_none() => {
-                v.made.entry(step.to_string()).or_insert(1);
+            // It stands for all of the step's tasks, so it is the only one.
+            Event::TaskSkipped {
+                step,
+                unplanned: true,
+                ..
+            } => {
+                v.unplanned.insert(step.to_string());
                 if let Some(p) = v.planned.iter_mut().find(|p| p.name == step.as_str()) {
                     p.settle(1);
                 }
