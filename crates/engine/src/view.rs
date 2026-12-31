@@ -1210,7 +1210,7 @@ impl RunFold {
 }
 
 /// How many manifests are read at once.
-const MANIFESTS_AT_ONCE: usize = 32;
+pub(crate) const MANIFESTS_AT_ONCE: usize = 32;
 
 /// An output of a step in a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

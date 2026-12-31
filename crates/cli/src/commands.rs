@@ -1369,14 +1369,27 @@ fn print_provenance(prov: &engine::provenance::Provenance, depth: usize) -> Resu
     Ok(())
 }
 
+/// How a step ended in one of two runs that are compared.
+fn how_it_ended(s: engine::view::StepState) -> &'static str {
+    use engine::view::StepState as S;
+    match s {
+        S::Succeeded | S::Committed | S::Reused => "finished",
+        S::Failed => "failed",
+        S::Cancelled => "was cancelled",
+        S::Queued | S::Running => "has not finished",
+        S::Pending | S::Ready | S::Skipped => "did not run",
+    }
+}
+
 async fn compare(cli: &Cli, a: &str, b: &str) -> Result<ExitCode> {
     use engine::compare::StepStatus;
+    use engine::view::StepState;
     let engine = open_engine(cli, 1).await?;
     let (a, b) = (
         resolve_run(engine.log(), a).await?,
         resolve_run(engine.log(), b).await?,
     );
-    let report = match engine.compare(a, b).await {
+    let report = match engine.compare(a, b, u64::MAX).await {
         Ok(r) => r,
         Err(engine::run::EngineError::RunNotFound(run)) => {
             eprintln!("error: run {run} not found");
@@ -1404,6 +1417,19 @@ async fn compare(cli: &Cli, a: &str, b: &str) -> Result<ExitCode> {
                         .join("; ")
                 ),
                 StepStatus::DiffersThoughNothingChanged => "differs though nothing changed".into(),
+                StepStatus::Unfinished => {
+                    let ended = |s: Option<StepState>| s.map_or("did not run", how_it_ended);
+                    let (in_a, in_b) = (ended(c.a_state), ended(c.b_state));
+                    if in_a == in_b {
+                        if in_a == "did not run" {
+                            "did not run in either".to_owned()
+                        } else {
+                            format!("{in_a} in both")
+                        }
+                    } else {
+                        format!("{in_a} in {a}, {in_b} in {b}")
+                    }
+                }
                 StepStatus::OnlyInA => format!("only in {a}"),
                 StepStatus::OnlyInB => format!("only in {b}"),
             };

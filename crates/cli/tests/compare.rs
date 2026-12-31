@@ -415,3 +415,73 @@ fn runs_says_what_a_run_reused() {
         "{out}"
     );
 }
+
+/// Makes the last step of the toy pipeline fail.
+fn break_count(sb: &Sandbox) {
+    let mut spec = sb.spec();
+    spec["steps"]["count"]["command"] = json!({ "script": "exit 3" });
+    sb.set_spec(&spec);
+}
+
+#[test]
+fn a_step_that_failed_in_one_run_is_said_to_have_failed_there() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    break_count(&sb);
+    let b = sb.run(&[]);
+    let (code, c) = sb.compare(&a, &b);
+    let count = &c["steps"]["count"];
+    assert_eq!(count["status"], "unfinished", "{count}");
+    assert_eq!(count["a_state"], "committed", "{count}");
+    assert_eq!(count["b_state"], "failed", "{count}");
+    assert_eq!(code, Some(1));
+    let said = text(&sb.elrio(&["compare", &a, &b]).stdout);
+    let words = format!("count                finished in {a}, failed in {b}");
+    assert!(said.contains(&words), "{said}");
+}
+
+#[test]
+fn steps_that_failed_in_both_runs_are_not_left_out() {
+    let sb = Sandbox::new();
+    // The step after the one that fails did not run in either.
+    let mut spec = sb.spec();
+    spec["steps"]["again"] = spec["steps"]["count"].clone();
+    spec["steps"]["again"]["inputs"]["src"]["from"] = json!("steps.count.outputs.out");
+    sb.set_spec(&spec);
+    break_count(&sb);
+    let (a, b) = (sb.run(&[]), sb.run(&[]));
+    let (code, c) = sb.compare(&a, &b);
+    assert_eq!(c["steps"]["count"]["status"], "unfinished", "{c}");
+    assert_eq!(c["steps"]["again"]["b_state"], "skipped", "{c}");
+    assert_eq!(c["steps"]["repeat"]["status"], "same", "{c}");
+    assert_eq!(code, Some(1), "nobody knows that they are the same");
+    let said = text(&sb.elrio(&["compare", &a, &b]).stdout);
+    assert!(
+        said.contains("count                failed in both"),
+        "{said}"
+    );
+    assert!(
+        said.contains("again                did not run in either"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_input_that_changed_names_the_step_that_made_it() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    let mut spec = sb.spec();
+    spec["steps"]["repeat"]["params"]["times"] = json!(4);
+    sb.set_spec(&spec);
+    let b = sb.run(&[]);
+    let (_, c) = sb.compare(&a, &b);
+    let transform = &c["steps"]["transform"];
+    assert_eq!(transform["made_by"], json!({ "src": ["repeat"] }), "{c}");
+    // A file from outside was made by no step.
+    std::fs::write(sb.dir.path().join("data/words.txt"), "other words\n").unwrap();
+    let d = sb.run(&[]);
+    let (_, c) = sb.compare(&b, &d);
+    let repeat = &c["steps"]["repeat"];
+    assert_eq!(repeat["changes"][0]["type"], "input", "{c}");
+    assert_eq!(repeat.get("made_by"), None, "{c}");
+}
