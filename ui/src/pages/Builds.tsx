@@ -3,7 +3,7 @@
 // any run. The list, newest first, and one build's page with its record and
 // its log, followed while it runs.
 import { Link, useParams } from "react-router";
-import { getBuild, listBuilds, listAccounts, type BuildView } from "../api/client";
+import { getBuild, listAccounts, listBuilds, listPipelines, type BuildView } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
 import { Loading, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
@@ -72,6 +72,9 @@ export function Build() {
   const got = useFetch(`build:${build}`, (signal) => getBuild(build, signal));
   const accounts = useFetch("accounts", (signal) => listAccounts(signal));
   const b = got.data?.build;
+  // A pipeline without a version, such as a folder, has builds and no page.
+  const pipelines = useFetch("pipelines", (signal) => listPipelines(signal));
+  const known = b?.pipeline && pipelines.data?.some((p) => p.name === b.pipeline && p.versions.length > 0) ? b.pipeline : undefined;
   useInterval(got.poll, 2000, b !== undefined && buildRunning(b));
   const names = accounts.data ?? [];
   const facts: [string, string | undefined, string][] = b
@@ -92,7 +95,7 @@ export function Build() {
       <PageHeader
         crumbs={[
           { label: "Pipelines", to: "/pipelines" },
-          b?.pipeline ? { label: b.pipeline, to: `/pipelines/${encodeURIComponent(b.pipeline)}?tab=images` } : { label: "Builds", to: "/builds" },
+          known ? { label: known, to: `/pipelines/${encodeURIComponent(known)}?tab=images` } : { label: "Builds", to: "/builds" },
           { label: "Build" },
         ]}
         title={b ? `Image for ${what(b)}` : "Build"}

@@ -99,8 +99,9 @@ To learn about a pipeline first, open it on the Pipelines page. Its page shows w
 needs, who added the version and from which folder or git tag, and what each step reads,
 makes and runs. Runs, Versions and Images have tabs of their own. If elrio still has to
 build an image for a step, the Images tab says so and has a Build images button. A run
-waits for its images, so building them earlier lets the run start at once. The tab also
-links to the builds of every pipeline, with their logs.
+waits for its images, so building them earlier lets the run start at once. Image builds,
+on the Pipelines page, lists every build with its log, also those of a pipeline that is
+still only a folder.
 
 The form takes files from the computer that elrio runs on. Type a path, such as
 `~/batch-3/samples.csv`, or press Browse, which starts in your home folder. Nothing is

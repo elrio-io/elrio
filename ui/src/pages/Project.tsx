@@ -236,7 +236,7 @@ function Folders({ projectKey, manage }: { projectKey: string; manage: boolean }
 }
 
 /** The analyses of a project, or with "-" those in none. */
-function Analyses({ projectKey, mayAdd }: { projectKey: string; mayAdd: boolean }) {
+function Analyses({ projectKey, mayAdd }: { projectKey: string; /** Absent until the server has said. */ mayAdd: boolean | undefined }) {
   const analyses = useFetch("analyses", (signal) => listAnalyses(signal));
   const adding = useAdding();
   const mine = analyses.data?.filter((a) => (a.project ?? NO_PROJECT) === projectKey);
@@ -251,6 +251,11 @@ function Analyses({ projectKey, mayAdd }: { projectKey: string; mayAdd: boolean 
       {analyses.error && <Problem error={analyses.error} />}
       {!mine && !analyses.error && <Loading />}
       {mine && <AnalysisTable analyses={mine} />}
+      {mayAdd === false && (
+        <p className="text-sm text-muted">
+          Add, rename or file an analysis with <Mono>elrio analyses</Mono> on the command line.
+        </p>
+      )}
     </>
   );
 }

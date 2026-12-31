@@ -174,12 +174,12 @@ export function countRuns(q: RunQuery = {}, signal?: AbortSignal) {
   return getJson<RunCounts>(`/runs/counts${runQuery(q)}`, signal);
 }
 
-/** The pipelines, versions and people that the runs here can be narrowed to. */
 /** How many runs each project and each analysis holds. */
 export function runPlaces(signal?: AbortSignal) {
   return getJson<RunPlaces>("/runs/places", signal);
 }
 
+/** The pipelines, versions and people that the runs here can be narrowed to. */
 export function runChoices(q: Pick<RunQuery, "project" | "analysis" | "pipeline"> = {}, signal?: AbortSignal) {
   return getJson<RunChoices>(`/runs/choices${runQuery(q)}`, signal);
 }
@@ -264,10 +264,10 @@ export async function setRunAnalysis(run: string, analysis: string): Promise<Run
   return (await res.json()) as RunChanged;
 }
 
-/** A project's page, its key in lowercase: `/projects/atlas`. */
 /** Stands for no project, in addresses and in the filter of the runs. */
 export const NO_PROJECT = "-";
 
+/** A project's page, its key in lowercase: `/projects/atlas`. */
 export function projectAddress(key: string): string {
   return `/projects/${key.toLowerCase()}`;
 }

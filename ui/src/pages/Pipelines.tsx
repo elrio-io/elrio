@@ -190,7 +190,12 @@ export function Pipelines() {
       <PageHeader
         title="Pipelines"
         facts={pipelines.data ? [`${n} ${n === 1 ? "pipeline" : "pipelines"} in the catalogue`] : []}
-        actions={mayAdd && <AddButton adding={adding}>Add a version</AddButton>}
+        actions={
+          <>
+            <Button to="/builds">Image builds</Button>
+            {mayAdd && <AddButton adding={adding}>Add a version</AddButton>}
+          </>
+        }
       />
       {mayAdd && adding.open && (
         <AddVersion

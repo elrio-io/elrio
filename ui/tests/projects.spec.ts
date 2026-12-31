@@ -232,6 +232,16 @@ test("only_an_admin_sees_how_to_change_members", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Add a member" })).toHaveCount(0);
 });
 
+test("the_list_of_projects_says_how_many_runs_are_going", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { done, release } = await startRun("held");
+  await page.goto("/projects");
+  const going = page.locator('[data-project="-"] [data-field="running"]');
+  await expect(going).toHaveText(/^[1-9]\d*$/);
+  release();
+  await done;
+});
+
 test("runs_in_no_project_have_a_page_of_their_own", async ({ page }) => {
   await page.goto("/projects");
   const none = page.locator('[data-project="-"]');
@@ -243,4 +253,10 @@ test("runs_in_no_project_have_a_page_of_their_own", async ({ page }) => {
   await expect(page.locator(row(fixture().runs.fanout))).toHaveCount(0);
   // Without logins nobody is a member, so there is no such tab.
   await expect(page.getByRole("navigation", { name: "Parts of this project" }).getByRole("link")).toHaveText(["Runs", "Analyses"]);
+});
+
+test("a_server_that_only_reads_says_how_to_add_an_analysis", async ({ page }) => {
+  await page.goto(`${fixture().url_no_launch}/projects/atlas?tab=analyses`);
+  await expect(page.locator("main")).toContainText("with elrio analyses on the command line");
+  await expect(page.getByRole("button", { name: "Add an analysis" })).toHaveCount(0);
 });
