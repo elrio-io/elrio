@@ -26,7 +26,7 @@ const LOCK: &str = "pool.lock";
 /// What the pool remembers of machines on which elrio has not run.
 const STARTS: &str = "pool-starts.json";
 
-/// A new machine has this long to have elrio running on it.
+/// A new machine has this long until elrio first runs on it.
 const TO_START: i64 = 20 * 60;
 /// And elrio must have been missing for this long: a worker that leaves is
 /// gone from the database a moment before its machine is.
@@ -166,17 +166,22 @@ impl Starts {
         self.worked
             .retain(|id| launched.iter().any(|m| m.id == *id));
         for m in launched {
-            if m.finishing || seen.at_work.contains(&m.id) {
+            let at_work = seen.at_work.contains(&m.id);
+            if at_work || m.finishing || seen.known.contains(&m.id) {
                 self.worked.insert(m.id.clone());
                 if self.replacements.contains(&m.id) {
                     self.failed.retain(|f| f.version != m.version);
                 }
+            }
+            if at_work {
                 continue;
             }
+            // Only one on which elrio has yet to run needs time to start.
+            let worked = self.worked.contains(&m.id);
             let since = self.missing.get(&m.id).copied().unwrap_or(now);
-            if now - m.launched >= TO_START && now - since >= MISSING_FOR {
+            if (worked || now - m.launched >= TO_START) && now - since >= MISSING_FOR {
                 end.push(m.id.clone());
-                if !self.worked.contains(&m.id) {
+                if !worked {
                     self.failed.push(Failed {
                         id: m.id.clone(),
                         version: m.version.clone(),
@@ -386,8 +391,7 @@ impl<M: Machines> Pool<M> {
         let mut launched = self.machines.list().await?;
         // The cloud may still list one that was just ended.
         launched.retain(|m| !starts.failed.iter().any(|f| f.id == m.id));
-        let now = now();
-        let old = too_old(&launched, now, &self.cfg);
+        let old = too_old(&launched, now(), &self.cfg);
         self.end(&old, "past their time").await?;
         launched.retain(|m| !old.contains(&m.id));
         let mut leaving = BTreeMap::new();
@@ -395,7 +399,9 @@ impl<M: Machines> Pool<M> {
         // turn, or for the cloud.
         if let Some(seen) = self.seen().await {
             let mut after = starts.clone();
-            let never = after.look(&launched, &seen, now);
+            // The time only now, too: the question may have waited for a
+            // database that hung, and workers could not reach it either.
+            let never = after.look(&launched, &seen, now());
             // Not remembered as ended unless the cloud took it.
             self.end(&never, "elrio does not run on them").await?;
             launched.retain(|m| !never.contains(&m.id));
@@ -714,10 +720,16 @@ mod tests {
         let mut starts = Starts::default();
         let launched = [machine("works", 300), finishing("finishes", 300)];
         for minute in 0..60 {
-            let end = starts.look(&launched, &seen(&["works"]), NOW + minute * 60);
+            let both = seen(&["works", "finishes"]);
+            let end = starts.look(&launched, &both, NOW + minute * 60);
             assert!(end.is_empty(), "{end:?}");
         }
         assert!(starts.missing.is_empty() && starts.failed.is_empty());
+        // Its tag alone does not keep one that is silent.
+        starts.look(&launched, &seen(&["works"]), NOW + 3600);
+        let end = starts.look(&launched, &seen(&["works"]), NOW + 3720);
+        assert_eq!(end, ["finishes"]);
+        assert!(starts.failed.is_empty(), "elrio did run on it");
     }
 
     #[test]

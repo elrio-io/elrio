@@ -10,7 +10,8 @@ use crate::run::{RUN_LOST_AFTER, Result};
 use crate::session::Db;
 
 /// A worker says every 40 s that it is alive. One that is silent for this
-/// long has left, though the database was away when it signed off.
+/// long has left, though the database was away when it signed off, or its
+/// machine is frozen.
 const SILENT_FOR: Duration = Duration::from_secs(360);
 
 #[derive(Debug, Clone)]
@@ -21,9 +22,11 @@ pub struct Machines {
 /// What the database said of the machines.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Seen {
-    /// The workers that have said they are alive and have not left, and
-    /// those with a job in hand.
+    /// The workers that say they are alive and have not left, and those with
+    /// a job in hand of which they have said something as lately.
     pub at_work: BTreeSet<String>,
+    /// All that the database knows of, frozen ones too: elrio did run there.
+    pub known: BTreeSet<String>,
     /// Those of them that take no more jobs and only finish what they have,
     /// with the CPUs that these jobs ask for, counted as the scale hook's
     /// total is: without the jobs of lost runs.
@@ -42,13 +45,19 @@ impl Machines {
     /// Nothing until the database has been within reach for `settled`: a
     /// worker may not have said yet that it is there.
     pub async fn seen(&self, settled: Duration) -> Result<Option<Seen>> {
-        // A worker that was told to stop has no row, but finishes its jobs.
+        // A worker that was told to stop has no row, but finishes its jobs,
+        // and says so (`heartbeat`). One on a frozen machine says nothing.
         let rows = self
             .client
             .query(
-                "SELECT worker FROM elrio_workers
-                 UNION SELECT worker FROM elrio_tasks WHERE state = 'claimed' AND worker IS NOT NULL",
-                &[],
+                "SELECT worker, bool_or(heard) FROM (
+                   SELECT worker, last_seen > now() - make_interval(secs => $1) AS heard
+                   FROM elrio_workers
+                   UNION ALL
+                   SELECT worker, lease_expires > now() OR updated_at > now() - make_interval(secs => $1)
+                   FROM elrio_tasks WHERE state = 'claimed' AND worker IS NOT NULL) w
+                 GROUP BY worker",
+                &[&SILENT_FOR.as_secs_f64()],
             )
             .await
             .map_err(pg)?;
@@ -81,7 +90,12 @@ impl Machines {
             return Ok(None);
         }
         Ok(Some(Seen {
-            at_work: rows.iter().map(|r| r.get(0)).collect(),
+            at_work: rows
+                .iter()
+                .filter(|r| r.get::<_, Option<bool>>(1) == Some(true))
+                .map(|r| r.get(0))
+                .collect(),
+            known: rows.iter().map(|r| r.get(0)).collect(),
             leaving: leaving
                 .iter()
                 .map(|r| (r.get(0), u64::try_from(r.get::<_, i64>(1)).unwrap_or(0)))

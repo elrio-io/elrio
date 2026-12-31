@@ -19,7 +19,7 @@ update it whenever one of these changes.
 | Files in S3 | Works |
 | Install, upgrade and take down on AWS | Upgrades are used on our own install. Setting up from nothing with `elrio cloud up`, and `elrio cloud down`, have only been tested without AWS |
 | Get deleted files back on AWS, for 90 days | Built, and tried on an imitation of S3. Not tried on AWS yet, nor is the database's protection against being deleted |
-| Many machines on AWS | Works. On our own install, on 27 December 2026, a machine that failed was replaced during a run, and a small run ended while a big one was still going. A run also carried on when the database restarted. A machine's limits of 24 hours and 3 days have only been tested without AWS |
+| Many machines on AWS | Works. On our own install, on 27 December 2026, a machine that failed was replaced during a run, and a small run ended while a big one was still going. A run also carried on when the database restarted. A machine's limits of 24 hours and 3 days, and replacing one that freezes, have only been tested without AWS |
 
 "Works" means that automated tests cover it. They run on Linux before every change is
 merged, with real containers, a real Postgres and an imitation of S3.
