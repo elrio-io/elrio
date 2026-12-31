@@ -199,19 +199,23 @@ any other file: 1 TB deleted by mistake, or on purpose, costs about $23 a month 
 
 It takes someone with admin rights in the AWS account, because the `elrio-install` role
 can't do it. When a file is deleted, S3 puts a mark on top of it, and removing the mark
-brings the file back. This does so for every deleted file of one run:
+brings the file back. This does so for every deleted file of one run, and for its logs:
 
 ```sh
 BUCKET=<the install's bucket>
-aws s3api list-object-versions --bucket "$BUCKET" --prefix "cas/runs/<run ID>/" \
-  --query 'DeleteMarkers[?IsLatest].[Key,VersionId]' --output text |
-while read -r key version; do
-  aws s3api delete-object --bucket "$BUCKET" --key "$key" --version-id "$version"
+RUN=<run ID>
+for prefix in "cas/runs/$RUN/" "cas/logs/$RUN/"; do
+  aws s3api list-object-versions --bucket "$BUCKET" --prefix "$prefix" \
+    --query 'DeleteMarkers[?IsLatest].[Key,VersionId]' --output text |
+  while read -r key version; do
+    [ "$key" = None ] && continue   # what aws prints when it finds none
+    aws s3api delete-object --bucket "$BUCKET" --key "$key" --version-id "$version"
+  done
 done
 ```
 
 The bucket's name is under **Outputs** in the CloudFormation console, as `BucketName`.
-Use the prefix `cas/` for everything that elrio keeps.
+For everything that elrio keeps, use the one prefix `cas/`.
 
 If a file was replaced, open it in the S3 console, choose **Versions**, and delete the
 newest one. elrio checks each file's fingerprint when it reads it, so it won't take a

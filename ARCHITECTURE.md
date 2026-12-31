@@ -1806,11 +1806,14 @@ written, and AWS says to write nothing meanwhile. A step reading another
 machine's output would fail, and so would a new machine loading the release. So
 when the change set adds versioning (`starts_keeping_files`), `upgrade` holds
 launches and waits for runs as below, even if the server machine stays, calls
-`PutBucketVersioning` itself, waits 15 minutes (`BUCKET_READY`), and only then
-copies the release and executes the change set. If it is interrupted, the next
-one waits again, because the stack still lacks the setting. `up` does the same
-for an install that was down, and for a new one waits until 15 minutes after it
-began. An `elrio` older than this doesn't wait.
+`PutBucketVersioning` itself, waits 15 minutes (`BUCKET_READY`), holds and checks
+for runs again, and only then copies the release and executes the change set
+(`before_the_change`). The second check is for a laptop that slept: the hold,
+dated ahead to last 30 minutes, may have lapsed and let a run start. If
+`upgrade` is interrupted, the next one waits again, because the stack still
+lacks the setting. `up` does the same for an install that was down. For a new
+one it waits until 15 minutes after the stack's creation time, also when it was
+stopped and is run again. An `elrio` older than this doesn't wait.
 
 Some changes do replace the server machine, such as a new machine image. Then:
 
@@ -3184,8 +3187,8 @@ therefore done by hand.
 
 **A deleted or replaced file can be got back for 90 days, and the database can't
 be deleted in one step.** Results are opened rarely, so a mistake can go
-unnoticed for weeks. Old copies cost as much as other files. Keeping them for
-ever would mean that deleting never saves money, and that a client's data is
+unnoticed for weeks. Old copies cost as much as other files. Keeping them
+forever would mean that deleting never saves money, and that a client's data is
 never really gone.
 
 **elrio should run on any cloud.** A team should use the one it has, and each
