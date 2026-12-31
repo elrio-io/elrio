@@ -27,6 +27,9 @@ because 0.3.0 and older can't read the result:
 
 - Adds a pipeline that has a `description` or uses `"from": "tables.…"`. The older elrio
   can't list or start any pipeline.
+- Adds or runs a pipeline that has a step that makes a [table for later
+  steps](repeat-a-step.md#for-each-thing-that-an-earlier-step-finds). The older elrio can't
+  list or start any pipeline, or show that run.
 - Runs a pipeline with an input that can't be copied. The older elrio can't show that run,
   or a list with it in, and says ``unknown variant `input_failed` ``.
 - Rejects a run without giving a reason. The older elrio can't show its list of runs.

@@ -793,8 +793,8 @@ pub struct Prebuilt<'a> {
 
 /// Whether a plan pins an image not built yet.
 pub fn waits_for_images(lock: &core_types::plan::Lockfile) -> bool {
-    lock.plan.steps.values().any(|s| {
-        matches!(&s.env, core_types::plan::ResolvedEnv::Container { image_digest, .. } if image_digest == NOT_BUILT_YET)
+    lock.envs().any(|(_, env)| {
+        matches!(env, core_types::plan::ResolvedEnv::Container { image_digest, .. } if image_digest == NOT_BUILT_YET)
     })
 }
 

@@ -8,6 +8,7 @@ page says what works, what we have only tried in tests, and what is missing.
 | | |
 |---|---|
 | Run a pipeline on a laptop, once per sample, lane, tumour and normal pair, or chromosome | Works on Linux. Tested on a Mac from time to time |
+| Run a step once for each row of a table that an earlier step made, such as each cluster it found | Works in tests. Not tried on AWS yet |
 | Build containers from a list of packages | Works |
 | Reuse results from a run you name, and resume a failed one | Works |
 | Trace a file back to its inputs, and compare two runs | Works |
@@ -43,7 +44,8 @@ merged, with real containers, a real Postgres and an imitation of S3.
 - A run stops if the computer that started it does. On AWS that is the server machine.
   Steps that finished are kept, but somebody has to notice and resume the run. [Another
   machine taking over](https://github.com/elrio-io/elrio/issues/111) is planned.
-- A pipeline can't decide while running how many steps to start.
+- A pipeline can't run a step again and again until a check passes. That is
+  [an idea for later](https://github.com/elrio-io/elrio/issues/237).
 - AWS is the only cloud, and S3 the only remote storage. Other clouds are
   [planned](https://github.com/elrio-io/elrio/issues/71).
 - There is no ready-made program for ARM Linux.

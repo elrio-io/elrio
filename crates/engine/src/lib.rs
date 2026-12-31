@@ -22,6 +22,7 @@ pub mod launch;
 pub mod live;
 pub mod logread;
 pub mod machines;
+pub mod made;
 pub mod migrations;
 pub mod pipelines;
 pub mod pixi;

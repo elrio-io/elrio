@@ -754,3 +754,45 @@ async fn a_store_that_was_away_once_is_asked_again() {
     std::fs::rename(&aside, &snapshot).unwrap();
     assert_eq!(list(&lists, &engine).await[0].steps.total, 5);
 }
+
+#[tokio::test]
+async fn a_run_says_up_to_how_many_tasks_a_table_can_lead_to_until_it_is_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let engine = engine(dir.path(), &db).await;
+    let lists = RunLists::settling_after(Duration::ZERO);
+    let mut spec = three_steps(json!("steps.find.outputs.found"));
+    spec["steps"]["find"] = json!({
+        "env": { "process": {} }, "command": { "argv": ["true"] },
+        "outputs": { "found": {
+            "path": "found.csv",
+            "table": { "key": "cluster", "files": ["reads"], "max_rows": 50 }
+        } }
+    });
+    let run = start_run_of(&engine, dir.path(), spec).await;
+    let step = async |name: &str| {
+        let view = load_run(&engine, run).await.unwrap().unwrap();
+        let planned = view.planned.iter().find(|p| p.name == name);
+        serde_json::to_value(planned.unwrap()).unwrap()
+    };
+    let count = json!({ "name": "count", "per_row": true, "up_to": 50, "made_by": "find" });
+    assert_eq!(step("count").await, count);
+    let said = async |engine: &Engine| {
+        let page = load_run(engine, run).await.unwrap().unwrap().summary();
+        assert_eq!(list(&lists, engine).await[0], page);
+        (page.steps.total, page.steps.at_least)
+    };
+    assert_eq!(said(&engine).await, (3, true));
+
+    let planned: Event = serde_json::from_value(json!({
+        "type": "steps_planned",
+        "step": "find",
+        "tables": { "found": { "digest": Digest::of_blob(b"t"), "rows": 2 } },
+        "tasks": { "count": ["count[c1]", "count[c2]"], "all": ["all"], "report": ["report"] }
+    }))
+    .unwrap();
+    engine.log().append(run, planned).await.unwrap();
+    let count = json!({ "name": "count", "per_row": true, "tasks": 2 });
+    assert_eq!(step("count").await, count);
+    assert_eq!(said(&engine).await, (5, false));
+}

@@ -685,7 +685,7 @@ export function Run() {
       done: n("ok"),
       running: n("run"),
       failed: n("bad"),
-      count: countWords(list, total, v.state, why(group)),
+      count: countWords(list, total, v.state, why(group), shape.waits.get(group)),
       time: many ? groupTime(list, now, readings) : single ? stepTime(single, now, readings[single.name]) || "–" : "–",
     };
   });

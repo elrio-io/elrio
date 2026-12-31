@@ -20,6 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::eventlog::RunResult;
+use crate::planned::PlannedStep;
 use crate::run::{Engine, EngineError, Result};
 use crate::view::{MANIFESTS_AT_ONCE, RunState, RunView, StepState, split_name};
 
@@ -328,9 +329,24 @@ impl Side {
 
     /// Whether it may have steps, or rows of one, that are not in `steps`.
     fn may_have_more(&self, other: &Self, steps: &BTreeMap<StepId, StepComparison>) -> bool {
+        if self.had_every_step() {
+            return false;
+        }
+        // The other run names every step of the same plan, except that
+        // tables made while the two went on can lead to other tasks.
         let same_plan =
             self.view.plan_hash.is_some() && self.view.plan_hash == other.view.plan_hash;
-        if self.had_every_step() || (same_plan && other.had_every_step()) {
+        let known = same_plan && other.had_every_step();
+        let from_a_table = |p: &PlannedStep| {
+            p.made_by.is_some()
+                || self.view.made.contains_key(&p.name)
+                || other.view.made.contains_key(&p.name)
+        };
+        if known
+            && self.view.made.is_empty()
+            && other.view.made.is_empty()
+            && !self.view.planned.iter().any(from_a_table)
+        {
             return false;
         }
         let mut listed: BTreeMap<String, usize> = BTreeMap::new();
@@ -343,6 +359,9 @@ impl Side {
         }
         self.view.planned.is_empty()
             || self.view.planned.iter().any(|p| {
+                if known && !from_a_table(p) {
+                    return false;
+                }
                 let n = listed.get(&p.name).copied().unwrap_or(0);
                 n < p.tasks.unwrap_or(usize::MAX)
             })

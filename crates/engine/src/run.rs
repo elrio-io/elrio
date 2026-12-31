@@ -259,6 +259,19 @@ pub(crate) struct Done {
     pub(crate) decision: Option<String>,
 }
 
+impl Done {
+    fn skipped(state: TaskState) -> Self {
+        Self {
+            failure: None,
+            task_hash: None,
+            state,
+            manifest: None,
+            executed: false,
+            decision: None,
+        }
+    }
+}
+
 impl Engine {
     /// Opens a local store root.
     /// Opens a local store root: blobs, action cache, scratch and event log
@@ -1064,7 +1077,13 @@ impl Engine {
             _ => "--rerun",
         };
         for selector in plan.select.selectors() {
-            if !lock.plan.steps.keys().any(|s| selector.matches(s)) {
+            // Which tasks a step planned while the run goes on will have is
+            // not known yet, so any of its tasks may be named.
+            let step = selector.0.split('[').next().unwrap_or_default();
+            let mut later = lock.plan.later.iter().flat_map(|l| l.env.keys());
+            if !later.any(|n| n.as_str() == step)
+                && !lock.plan.steps.keys().any(|s| selector.matches(s))
+            {
                 return Err(EngineError::Reuse(format!(
                     "{flag} names {selector}, which is not a step in the plan"
                 )));
@@ -1176,12 +1195,18 @@ impl Engine {
             ));
         }
         let plan = &lock.plan;
-        let order = dag::topo_order(&plan.steps)
-            .map_err(|c| EngineError::InvalidPlan(format!("cycle: {c:?}")))?;
-        for (name, step) in &plan.steps {
+        let cycle = |c: Vec<StepId>| EngineError::InvalidPlan(format!("cycle: {c:?}"));
+        // Both grow as tables are made (ARCHITECTURE.md §4.5).
+        let mut order = dag::topo_order(&plan.steps).map_err(cycle)?;
+        let mut steps = plan.steps.clone();
+        let planner = crate::made::Planner::new(plan)
+            .map_err(|e| EngineError::InvalidPlan(e.to_string()))?
+            .map(Arc::new);
+        let mut waiting = planner.as_ref().map(|p| p.waiting()).unwrap_or_default();
+        for (name, env) in lock.envs() {
             inner
                 .executor
-                .env_lock(&step.env)
+                .env_lock(env)
                 .map_err(|source| EngineError::UnsupportedStep {
                     step: name.clone(),
                     executor: inner.executor.name().to_owned(),
@@ -1195,7 +1220,7 @@ impl Engine {
         // Copying images takes minutes; a run cancelled meanwhile starts
         // only to be recorded as cancelled.
         tokio::select! {
-            kept = self.keep_images(plan) => kept?,
+            kept = self.keep_images(lock) => kept?,
             () = cancel.cancelled() => {}
         }
         // Recorded before any data moves, so the run shows in `elrio status`
@@ -1347,7 +1372,7 @@ impl Engine {
                     if done.contains_key(name) || running.contains(name) {
                         continue;
                     }
-                    let step = &plan.steps[name];
+                    let step = &steps[name];
                     // Steps in plan order ask for their sources, so the first
                     // steps' inputs are mirrored first.
                     let needed = step_sources(step);
@@ -1369,23 +1394,15 @@ impl Engine {
                     if let Some(reason) = skip_reason(step, &done, &failed_inputs) {
                         let (t, e) = Task::new(name.clone()).skip(reason);
                         inner.log.append(run_id, e).await?;
-                        done.insert(
-                            name.clone(),
-                            Done {
-                                failure: None,
-                                task_hash: None,
-                                state: (&t).into(),
-                                manifest: None,
-                                executed: false,
-                                decision: None,
-                            },
-                        );
+                        done.insert(name.clone(), Done::skipped((&t).into()));
                         continue;
                     }
                     if !needed.iter().all(|id| sources.contains_key(*id)) {
                         continue;
                     }
-                    let resources = lock.resources.get(name).cloned().unwrap_or_default();
+                    let resources = Lockfile::for_task(&lock.resources, name)
+                        .cloned()
+                        .unwrap_or_default();
                     if let Some(memory) = &mut memory
                         && !memory.take(
                             name,
@@ -1417,7 +1434,8 @@ impl Engine {
                         identity,
                         resources,
                         input_sizes,
-                        image_ref: lock.image_refs.get(name).cloned(),
+                        image_ref: Lockfile::for_task(&lock.image_refs, name).cloned(),
+                        planner: planner.clone().filter(|p| p.has_tables(name)),
                         cancel: cancel.clone(),
                         usage: tokio::sync::watch::Sender::new(Reading::default()),
                         nth_try: 1,
@@ -1432,6 +1450,21 @@ impl Engine {
                         });
                         Finished::Step(n, result)
                     });
+                }
+                // A step that waits for a table that will never be made has
+                // no tasks to name, so the history skips it by its name.
+                let never: Vec<(StepId, SkipReason)> = waiting
+                    .iter()
+                    .filter_map(|(name, makers)| {
+                        let why = makers.iter().find_map(|m| not_made(m, &done))?;
+                        Some((name.clone().into(), why))
+                    })
+                    .collect();
+                for (name, reason) in never {
+                    waiting.retain(|n, _| n.as_str() != name.as_str());
+                    let (t, e) = Task::new(name.clone()).skip(reason);
+                    inner.log.append(run_id, e).await?;
+                    done.insert(name, Done::skipped((&t).into()));
                 }
                 // Every source is mirrored, even one no step ends up using.
                 for id in plan.sources.keys() {
@@ -1475,6 +1508,15 @@ impl Engine {
                     if let Some(memory) = &mut memory {
                         memory.give_back(&name);
                     }
+                    if let Some(planner) = &planner
+                        && let Some(stretch) = planner.take(&name).await
+                    {
+                        let more = dag::order_after(&stretch.steps, |s| steps.contains_key(s))
+                            .map_err(cycle)?;
+                        order.extend(more);
+                        steps.extend(stretch.steps);
+                        waiting.retain(|n, _| !stretch.tasks.contains_key(n));
+                    }
                     done.insert(name, d);
                     None
                 }
@@ -1516,7 +1558,8 @@ impl Engine {
         let status = if cancel.is_cancelled() {
             RunStatus::Cancelled
         } else if failed_inputs.is_empty()
-            && done.len() == plan.steps.len()
+            && waiting.is_empty()
+            && steps.keys().all(|s| done.contains_key(s))
             && done
                 .values()
                 .all(|d| !matches!(d.state, TaskState::Failed | TaskState::Cancelled))
@@ -1539,11 +1582,15 @@ impl Engine {
             .await?;
         self.after_run_ended().await;
 
-        let steps = plan
-            .steps
-            .keys()
+        let named: BTreeSet<StepId> = steps
+            .into_keys()
+            .chain(done.keys().cloned())
+            .chain(waiting.into_keys().map(StepId::from))
+            .collect();
+        let steps = named
+            .into_iter()
             .map(|name| {
-                let report = match done.get(name) {
+                let report = match done.get(&name) {
                     Some(d) => StepReport {
                         state: state_label(&d.state),
                         executed: d.executed,
@@ -1581,7 +1628,7 @@ impl Engine {
                         failure: None,
                     },
                 };
-                (name.clone(), report)
+                (name, report)
             })
             .collect();
         Ok(RunReport {
@@ -1711,6 +1758,16 @@ fn skip_reason(
         .into_iter()
         .find(|id| failed_inputs.contains_key(*id))
         .map(|id| SkipReason::InputFailed { source: id.clone() })
+}
+
+/// Why the tables of `maker` will never be there, if they will not.
+fn not_made(maker: &StepId, done: &BTreeMap<StepId, Done>) -> Option<SkipReason> {
+    let upstream = maker.clone();
+    match done.get(maker)?.state {
+        TaskState::Failed | TaskState::Cancelled => Some(SkipReason::UpstreamFailed { upstream }),
+        TaskState::Skipped => Some(SkipReason::UpstreamSkipped { upstream }),
+        _ => None,
+    }
 }
 
 pub(crate) async fn identity_for(
@@ -1883,6 +1940,9 @@ pub(crate) struct TaskCtx {
     /// Where workers can pull a container image they lack (not hashed).
     pub(crate) image_ref: Option<String>,
     pub(crate) cancel: CancellationToken,
+    /// Plans the steps that wait for a table, if this step makes one.
+    /// Workers don't: the orchestrator reads the table.
+    pub(crate) planner: Option<Arc<crate::made::Planner>>,
     /// Where the executor sends its readings (ARCHITECTURE.md §6.4). A
     /// worker watches it to put the latest one on its heartbeats.
     pub(crate) usage: tokio::sync::watch::Sender<Reading>,
@@ -1921,10 +1981,21 @@ impl TaskCtx {
                 .await?
         {
             let from_run = reuse.plan.from_run;
-            match self.copy_result_in(&reuse, source).await {
-                Ok((manifest, blobs)) => {
+            let copied = match self.copy_result_in(&reuse, source).await {
+                Ok((manifest, blobs)) => match self.plan_from(&manifest).await {
+                    Ok(Ok(planned)) => Ok((manifest, blobs, planned)),
+                    Ok(Err(reason)) => Err(reason.to_string()),
+                    Err(e) => Err(cas::chain(&e)),
+                },
+                Err(reason) => Err(reason),
+            };
+            match copied {
+                Ok((manifest, blobs, planned)) => {
                     let (t, e) = t.reuse(source, from_run, blobs);
                     self.emit(e).await?;
+                    if let Some(planned) = planned {
+                        self.emit(planned).await?;
+                    }
                     let decision = self.record_decision(&task_hash, &manifest).await?;
                     return Ok(Done {
                         failure: None,
@@ -2031,6 +2102,61 @@ impl TaskCtx {
             }
         }
         Ok((m, blobs))
+    }
+
+    /// Plans the steps that wait for this step's tables, before its result
+    /// is recorded (ARCHITECTURE.md §4.5). Returns the event to record after
+    /// it, if it makes tables. The inner error is the step's fault: a table
+    /// that no step can run over.
+    async fn plan_from(
+        &self,
+        manifest: &OutputManifest,
+    ) -> Result<Result<Option<Event>, FailureReason>, cas::CasError> {
+        let Some(planner) = &self.planner else {
+            return Ok(Ok(None));
+        };
+        let planned = planner.plan(self.blobs.as_ref(), &self.name, manifest);
+        Ok(planned.await?.map(Some))
+    }
+
+    /// [`Self::plan_from`] for an attempt that has just ended. Waits for a
+    /// store that is away, because the step's work is done and may have
+    /// taken hours.
+    async fn plan_tables(&self, outcome: AttemptOutcome) -> (AttemptOutcome, Option<Event>) {
+        let AttemptOutcome::Committed { manifest, .. } = &outcome else {
+            return (outcome, None);
+        };
+        if self.planner.is_none() {
+            return (outcome, None);
+        }
+        let mut pauses = self.inner.retry_pauses.iter();
+        let reason = loop {
+            let read = async {
+                let m = load_manifest(self.blobs.as_ref(), manifest).await?;
+                Ok::<_, EngineError>(self.plan_from(&m).await?)
+            };
+            let error = match read.await {
+                Ok(Ok(planned)) => return (outcome, planned),
+                Ok(Err(reason)) => break reason,
+                Err(e) => e,
+            };
+            let message = cas::chain(&error);
+            let Some(pause) = pauses.next().filter(|_| error.may_pass()) else {
+                break FailureReason::Engine {
+                    message: format!("cannot read the table it made: {message}"),
+                };
+            };
+            tracing::warn!(step = %self.name, error = %message, ?pause, "reading a step's table failed; trying again");
+            if !self.pause(*pause).await {
+                return (AttemptOutcome::Cancelled, None);
+            }
+        };
+        let failed = AttemptOutcome::Failed {
+            reason,
+            scratch: None,
+            stderr_tail: None,
+        };
+        (failed, None)
     }
 
     /// Everything a worker needs to run this attempt.
@@ -2269,6 +2395,7 @@ impl TaskCtx {
             })
             .await?;
         }
+        let (outcome, planned) = self.plan_tables(outcome).await;
         let (t, e, manifest_digest) = match outcome {
             AttemptOutcome::Cancelled => {
                 let (t, e) = t.cancel();
@@ -2333,6 +2460,9 @@ impl TaskCtx {
         };
         // The commit point: the result exists once this is appended.
         self.emit(e).await?;
+        if let Some(planned) = planned {
+            self.emit(planned).await?;
+        }
         let manifest = load_manifest(self.blobs.as_ref(), &manifest_digest).await?;
         let decision = self.record_decision(&task_hash, &manifest).await?;
         Ok(Done {

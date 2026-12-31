@@ -54,7 +54,7 @@
       "$ref": "#/$defs/Digest"
     },
     "resources": {
-      "description": "Scheduling resources per step. Not hashed.",
+      "description": "Scheduling resources per step; for a step planned while running, by\nits name without a key. Not hashed.",
       "type": "object",
       "additionalProperties": false,
       "patternProperties": {
@@ -147,6 +147,112 @@
         }
       ]
     },
+    "DecisionGate": {
+      "type": "object",
+      "properties": {
+        "decision": {
+          "description": "The decision step whose recorded value is tested.",
+          "$ref": "#/$defs/Name"
+        },
+        "equals": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "decision",
+        "equals"
+      ]
+    },
+    "Derived": {
+      "description": "A derived table column. The vocabulary is deliberately small and closed.",
+      "oneOf": [
+        {
+          "description": "`then` if the column is non-empty (a file column: names any file), else `else`.",
+          "type": "object",
+          "properties": {
+            "if_present": {
+              "type": "object",
+              "properties": {
+                "column": {
+                  "$ref": "#/$defs/Name"
+                },
+                "else": {
+                  "type": "string"
+                },
+                "then": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "column",
+                "then",
+                "else"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "if_present"
+          ]
+        },
+        {
+          "description": "Looks up the columns' values joined with `|` in `map`; a missing entry is an error.",
+          "type": "object",
+          "properties": {
+            "lookup": {
+              "type": "object",
+              "properties": {
+                "columns": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Name"
+                  }
+                },
+                "map": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "columns",
+                "map"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "lookup"
+          ]
+        },
+        {
+          "description": "The number of files a file column names in the group.",
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "object",
+              "properties": {
+                "column": {
+                  "$ref": "#/$defs/Name"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "column"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "count"
+          ]
+        }
+      ]
+    },
     "Determinism": {
       "description": "How an output's reproducibility is judged (ARCHITECTURE.md §8).",
       "oneOf": [
@@ -184,6 +290,98 @@
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     },
+    "ForEach": {
+      "description": "What a step runs once per: one table, or every combination of several.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Over"
+        },
+        {
+          "description": "Once per combination, such as each tumour with each region.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Over"
+          }
+        }
+      ]
+    },
+    "FromFolder": {
+      "description": "What kind of folder a table can be built from (ARCHITECTURE.md §15).",
+      "oneOf": [
+        {
+          "description": "FASTQ files, paired by name: `_R1`/`_R2` or `_1`/`_2`, lanes as rows\nwith the same key.",
+          "type": "string",
+          "const": "fastq"
+        }
+      ]
+    },
+    "InputRef": {
+      "description": "`inputs.<name>`, `tables.<name>` (the whole samplesheet the run was started with), `row.<column>` or `steps.<step>[*|<key>]?.outputs.<name>[/<path>]`.",
+      "type": "string",
+      "pattern": "^(inputs\\.[A-Za-z_][A-Za-z0-9_]*|tables\\.[A-Za-z_][A-Za-z0-9_]*|row\\.[A-Za-z_][A-Za-z0-9_]*|steps\\.[A-Za-z_][A-Za-z0-9_]*(\\[(\\*|[A-Za-z0-9_.-]+)\\])?\\.outputs\\.[A-Za-z_][A-Za-z0-9_]*(/.+)?)$"
+    },
+    "Later": {
+      "description": "The part of a pipeline whose tasks depend on tables made while running.",
+      "type": "object",
+      "properties": {
+        "env": {
+          "description": "The steps planned later, each with its pinned environment.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/ResolvedEnv"
+            }
+          }
+        },
+        "spec": {
+          "description": "The whole spec, without what never enters a plan: paths,\ndescriptions, `accepts`, resources and image names.",
+          "$ref": "#/$defs/Spec"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "spec",
+        "env"
+      ]
+    },
+    "MadeTable": {
+      "description": "The columns of a CSV table that a step makes while running, and how many\nrows it may have.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "Columns naming files or folders that the same step made, relative to\nthe table's own folder.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Name"
+          }
+        },
+        "key": {
+          "description": "Column whose distinct values name the tasks, as for a samplesheet.",
+          "$ref": "#/$defs/Name"
+        },
+        "max_rows": {
+          "description": "The step fails if the table has more rows than this. Without it,\nelrio can't say before the run how many tasks there may be.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "values": {
+          "description": "The other columns that steps may read, such as `species`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Name"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key"
+      ]
+    },
     "Name": {
       "description": "Identifier for a step, input, output or param.",
       "type": "string",
@@ -208,6 +406,17 @@
         "path": {
           "description": "Path under `out/`.",
           "$ref": "#/$defs/RelPath"
+        },
+        "table": {
+          "description": "The file is a table that other steps run over: they are planned from\nits rows when this step finishes (ARCHITECTURE.md §4.5). Never part\nof task identity.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MadeTable"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -220,6 +429,48 @@
       "enum": [
         "file",
         "dir"
+      ]
+    },
+    "Over": {
+      "description": "One table a step runs over.",
+      "anyOf": [
+        {
+          "description": "Once per value of the table's key column.",
+          "$ref": "#/$defs/TableRef"
+        },
+        {
+          "$ref": "#/$defs/OverRows"
+        }
+      ]
+    },
+    "OverRows": {
+      "description": "A table, the columns whose values make one task, and the rows kept.",
+      "type": "object",
+      "properties": {
+        "per": {
+          "description": "One task per distinct combination of these columns' values, such as\n`[\"sample\", \"lane\"]`. Defaults to the table's key.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Name"
+          }
+        },
+        "table": {
+          "$ref": "#/$defs/TableRef"
+        },
+        "where": {
+          "description": "Only the tasks whose rows have these values, such as `status: \"1\"`.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "table"
       ]
     },
     "ParamValue": {
@@ -334,6 +585,17 @@
       "description": "A fully pinned pipeline. Its canonical hash is the plan hash.\n\nFan-out is already expanded: every step here is one concrete task. Contains\nno host paths, image tags, timestamps or resources.",
       "type": "object",
       "properties": {
+        "later": {
+          "description": "What is planned while the run goes on, from tables that its steps\nmake (ARCHITECTURE.md §4.5). Absent, and absent from the hash, when\nno step makes one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Later"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "scheme": {
           "type": "integer",
           "format": "uint32",
@@ -652,10 +914,287 @@
         }
       ]
     },
+    "Spec": {
+      "description": "A pipeline spec.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "What the pipeline does, in a sentence or two, for the people who\nstart it. Not part of the plan.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inputs": {
+          "description": "Source data, bound to host files at resolution time.",
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/SpecInput"
+            }
+          }
+        },
+        "pipeline": {
+          "description": "The catalogue pipeline these files belong to, such as `rnaseq`. A\nfolder or file run directly is a draft run of it (ARCHITECTURE.md\n§18). Never hashed: it is not part of the plan.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scheme": {
+          "description": "Spec format version. Must be 1.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "steps": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/SpecStep"
+            }
+          }
+        },
+        "tables": {
+          "description": "Samplesheets that `for_each` steps fan out over.",
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/TableSpec"
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scheme",
+        "steps"
+      ]
+    },
+    "SpecEnv": {
+      "oneOf": [
+        {
+          "description": "Run in a container. `image` may be a tag; resolution pins it to a digest.",
+          "type": "object",
+          "properties": {
+            "container": {
+              "type": "object",
+              "properties": {
+                "image": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "image"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "container"
+          ]
+        },
+        {
+          "description": "Run in a container built from a pixi folder: the folder, relative to\nthe spec's, holding `pixi.toml` and `pixi.lock`. The lock is installed\nas it is, and the image is pinned like any other.",
+          "type": "object",
+          "properties": {
+            "pixi": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "pixi"
+          ]
+        },
+        {
+          "description": "Run as a host process. Not hermetic; intended for tests.",
+          "type": "object",
+          "properties": {
+            "process": {
+              "type": "object",
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "process"
+          ]
+        }
+      ]
+    },
+    "SpecInput": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "description": "What the file is, for the people who choose it. Not part of the plan.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Host path, relative to the spec file's directory, or `s3://` URL.\nNever hashed. Without one, it must be given at launch.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SpecStep": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "Required unless every variant supplies one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandTemplate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "env": {
+          "$ref": "#/$defs/SpecEnv"
+        },
+        "for_each": {
+          "description": "Run once per group of this table's rows, or once per combination of\nseveral tables' groups (ARCHITECTURE.md §4.2). `{key}`\nand `{row.<column>}` in the command, string params, output paths and\n`stage_as` are replaced at plan time, and `row.<column>` inputs name\nthat group's files.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForEach"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/StepInput"
+            }
+          }
+        },
+        "kind": {
+          "$ref": "#/$defs/StepKind",
+          "default": "task"
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/OutputDecl"
+            }
+          }
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/ParamValue"
+            }
+          }
+        },
+        "resources": {
+          "description": "Scheduling resources. Never part of task identity, and templates cannot\nreference them.",
+          "$ref": "#/$defs/Resources",
+          "default": {
+            "cpus": 1,
+            "memory_mb": 1024
+          }
+        },
+        "variants": {
+          "description": "Per-instance alternatives chosen at plan time by a row value.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Variants"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "when": {
+          "description": "Run this step only if a decision step recorded the given value.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionGate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "env",
+        "outputs"
+      ]
+    },
     "StepId": {
       "description": "step id",
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$"
+    },
+    "StepInput": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/InputRef"
+        },
+        "match": {
+          "description": "For a step output: the columns whose values its tasks must share\nwith this task, instead of the columns that step runs once per,\nsuch as `[\"patient\"]` for a tumour's normal.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Name"
+          }
+        },
+        "optional": {
+          "description": "For `row.<column>` inputs: an empty list omits the input instead of\nfailing.",
+          "type": "boolean"
+        },
+        "stage_as": {
+          "description": "Path under `in/`. For a list input it must contain `{key}` or `{i}`.\nDefaults to the input's name (`<name>/{i}` or `<name>/{key}` for lists).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "where": {
+          "description": "For a step output: only its tasks whose rows have these values.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from"
+      ]
     },
     "StepKind": {
       "oneOf": [
@@ -669,6 +1208,150 @@
           "type": "string",
           "const": "decision"
         }
+      ]
+    },
+    "TableRef": {
+      "description": "A samplesheet's name, or `steps.<step>.outputs.<output>` for a table that a step makes.",
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_]{0,63}|steps\\.[A-Za-z_][A-Za-z0-9_]*\\.outputs\\.[A-Za-z_][A-Za-z0-9_]*)$"
+    },
+    "TableSpec": {
+      "description": "A CSV samplesheet, read and pinned at plan time.",
+      "type": "object",
+      "properties": {
+        "accepts": {
+          "description": "The only values a column may hold, such as `status`: `[\"0\", \"1\"]`; a\nsamplesheet with any other is refused. Not part of the plan.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "columns": {
+          "description": "Derived columns, computed per group.",
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/Derived"
+            }
+          }
+        },
+        "description": {
+          "description": "What the samplesheet lists, for the people who fill it in. Not part\nof the plan.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "description": "Columns naming files (relative to the table's directory) to pin.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Name"
+          }
+        },
+        "from_folder": {
+          "description": "The launch wizard may build this table from a folder of files of\nthis kind. Not part of the plan.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FromFolder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "description": "Column whose distinct values become fan-out keys. Rows sharing a key\nform one group; file columns become lists, other columns must agree.",
+          "$ref": "#/$defs/Name"
+        },
+        "path": {
+          "description": "Host path, relative to the spec file's directory, or `s3://` URL.\nNever hashed. Without one, it must be given at launch.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key"
+      ]
+    },
+    "VariantCase": {
+      "description": "Overrides for one variant. `command` replaces the step's; `inputs`,\n`outputs` and `params` are merged into the step's, entry by entry.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandTemplate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/StepInput"
+            }
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/OutputDecl"
+            }
+          }
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "default": {},
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/ParamValue"
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Variants": {
+      "type": "object",
+      "properties": {
+        "by": {
+          "description": "`row.<column>`; its value selects a case.",
+          "type": "string"
+        },
+        "cases": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/VariantCase"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "by",
+        "cases"
       ]
     }
   }

@@ -682,3 +682,47 @@ fn different_memory_is_shown_for_a_step_that_failed() {
     assert_eq!(c["steps"]["count"]["b_state"], "failed", "{c}");
     assert_eq!(c["steps"]["count"]["outside"]["memory_mb"][1], 2048, "{c}");
 }
+
+/// The toy pipeline, which also lists two parts, and runs `part` for each.
+/// `repeat`, which comes before them, never ends unless the file `go` is there.
+fn with_parts(sb: &Sandbox) -> Value {
+    let go = sb.dir.path().join("go");
+    let mut spec = sb.spec();
+    spec["steps"]["repeat"]["command"] = json!({ "script": format!(
+        "while [ ! -e '{}' ]; do sleep 0.05; done\ntoytool repeat in/words.txt 2 {{outputs.out}}",
+        go.display()
+    ) });
+    spec["steps"]["repeat"]["params"] = json!({});
+    spec["steps"]["list"] = json!({
+        "env": { "process": {} },
+        "command": { "script": "printf 'part\\np1\\np2\\n' > {outputs.parts}" },
+        "inputs": { "text": { "from": "steps.repeat.outputs.out" } },
+        "outputs": { "parts": { "path": "parts.csv", "table": { "key": "part" } } }
+    });
+    spec["steps"]["part"] = json!({
+        "for_each": "steps.list.outputs.parts",
+        "env": { "process": {} },
+        "command": { "script": "echo done > {outputs.out}" },
+        "outputs": { "out": { "path": "out.txt" } }
+    });
+    spec
+}
+
+#[test]
+fn steps_planned_from_a_table_are_compared_like_any_others() {
+    let sb = Sandbox::new();
+    let spec = with_parts(&sb);
+    sb.folder(&spec);
+    let cut_short = sb.run_cancelled("./pipe");
+    std::fs::write(sb.dir.path().join("go"), "").unwrap();
+    let [a, b] = [(); 2].map(|()| sb.run_folder(&spec));
+    let (code, c) = sb.compare(&a, &b);
+    assert_eq!(code, Some(0), "{c}");
+    assert_eq!(c["steps"]["part[p2]"]["status"], "same", "{c}");
+
+    // The same plan, but the table that the first run never made could have
+    // had other rows.
+    let (_, c) = sb.compare(&cut_short, &a);
+    assert_eq!(c["steps"]["part[p2]"]["a_state"], "pending", "{c}");
+    assert_eq!(c["may_have_more"], json!([cut_short]), "{c}");
+}

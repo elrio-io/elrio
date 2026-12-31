@@ -368,6 +368,7 @@ pub fn event_step(event: &Event) -> Option<&StepId> {
         | Event::SourceFailed { .. }
         | Event::TaskVerified { .. }
         | Event::ReuseRefused { .. }
+        | Event::StepsPlanned { .. }
         | Event::AttemptMeasured { .. }
         | Event::AttemptLogged { .. }
         | Event::TaskHandedBack { .. } => None,

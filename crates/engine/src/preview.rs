@@ -2,7 +2,7 @@
 //! would reuse, and why each other step would run. It reads the plan and
 //! the named run's results, and runs nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use core_types::StepId;
 use core_types::event::Event;
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::compare::identity_changes;
 use crate::dag;
+use crate::made::HowMany;
 use crate::run::{Done, Engine, EngineError, IngestSpec, Result, identity_for, load_manifest};
 use crate::task::TaskState;
 
@@ -32,6 +33,10 @@ pub struct Preview {
     pub steps: Vec<PreviewStep>,
     pub reused: usize,
     pub to_run: usize,
+    /// Whether more than `to_run` may run: how many tasks some step has
+    /// depends on a table that a step has yet to make.
+    #[serde(default)]
+    pub at_least: bool,
 }
 
 /// What a step was given in a run: CPUs and memory, from its last attempt.
@@ -90,13 +95,19 @@ impl Engine {
             }
         }
 
-        let order = dag::topo_order(&lock.plan.steps)
-            .map_err(|c| EngineError::InvalidPlan(format!("cycle: {c:?}")))?;
+        let cycle = |c: Vec<StepId>| EngineError::InvalidPlan(format!("cycle: {c:?}"));
+        let mut order: VecDeque<StepId> = dag::topo_order(&lock.plan.steps).map_err(cycle)?.into();
+        // The tables of a step that is reused are there already, so what
+        // was planned from them is previewed too (ARCHITECTURE.md §4.5).
+        let mut planned = lock.plan.steps.clone();
+        let planner = crate::made::Planner::new(&lock.plan)
+            .map_err(|e| EngineError::InvalidPlan(e.to_string()))?;
+        let mut waiting = crate::made::waiting_steps(&lock.plan);
         let executor = self.inner().executor.clone();
         let mut done: BTreeMap<StepId, Done> = BTreeMap::new();
         let mut steps = Vec::new();
-        for name in order {
-            let step = &lock.plan.steps[&name];
+        while let Some(name) = order.pop_front() {
+            let step = &planned[&name].clone();
             let mut push = |reused: bool, reason: Option<String>| {
                 steps.push(PreviewStep {
                     step: name.clone(),
@@ -146,8 +157,24 @@ impl Engine {
             match log.run_result(from, task_hash).await? {
                 Some(manifest) if allowed && (identity.env_lock.hermetic || ctx.process_ok) => {
                     let m = load_manifest(source.as_ref(), &manifest).await?;
+                    if let Some(planner) = planner.as_ref().filter(|p| p.has_tables(&name)) {
+                        if let Err(reason) = planner.plan(source.as_ref(), &name, &m).await? {
+                            push(false, Some(format!("in run {from} it {reason}")));
+                            continue;
+                        }
+                        if let Some(stretch) = planner.take(&name).await {
+                            let more =
+                                dag::order_after(&stretch.steps, |s| planned.contains_key(s))
+                                    .map_err(cycle)?;
+                            order.extend(more);
+                            planned.extend(stretch.steps);
+                            waiting.retain(|w| !stretch.tasks.contains_key(&w.name));
+                        }
+                    }
                     let mut notes = Vec::new();
-                    let now = lock.resources.get(&name).cloned().unwrap_or_default();
+                    let now = Lockfile::for_task(&lock.resources, &name)
+                        .cloned()
+                        .unwrap_or_default();
                     if let Some((cpus, memory_mb)) = was_given.get(&name) {
                         if *memory_mb != now.memory_mb {
                             notes.push(format!(
@@ -217,11 +244,21 @@ impl Engine {
                 }
             }
         }
+        let at_least = waiting.iter().any(|w| w.tasks != HowMany::Exactly(1));
+        for w in waiting {
+            let reason = format!("to run {w}");
+            steps.push(PreviewStep {
+                step: w.name.into(),
+                reused: false,
+                reason: Some(reason),
+            });
+        }
         let reused = steps.iter().filter(|s| s.reused).count();
         Ok(Preview {
             from_run: from,
             to_run: steps.len() - reused,
             reused,
+            at_least,
             steps,
         })
     }

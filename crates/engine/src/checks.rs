@@ -262,6 +262,7 @@ struct ColumnFiles {
 /// The columns of `table` that some step reads without `optional`.
 fn needed_columns<'a>(spec: &'a Spec, table: &Name) -> Vec<&'a Name> {
     use core_types::spec::InputRef;
+    let this = core_types::spec::TableRef::Sheet(table.clone());
     let mut out: Vec<&Name> = Vec::new();
     for step in spec.steps.values() {
         if !step.for_each.as_ref().is_some_and(|f| f.uses(table)) {
@@ -274,7 +275,7 @@ fn needed_columns<'a>(spec: &'a Spec, table: &Name) -> Vec<&'a Name> {
             .chain(cases.flat_map(|c| c.inputs.values()));
         for i in inputs {
             if let InputRef::Row(col) = &i.from
-                && crate::sheets::reads_from(spec, step, table, col)
+                && crate::sheets::reads_from(spec, step, &this, col)
                 && !i.optional
                 && !out.contains(&col)
             {

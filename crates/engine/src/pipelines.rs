@@ -264,8 +264,9 @@ pub struct GraphNode {
     pub id: String,
     pub name: Name,
     pub kind: NodeKind,
-    /// The samplesheet a step runs once per row of; the first, for a step
-    /// run once per combination of several.
+    /// The table a step runs once per row of: a samplesheet, or a step's
+    /// output that is one. The first, for a step run once per combination of
+    /// several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_each: Option<Name>,
     /// What picks between a step's variants, such as `row.mode`.
@@ -303,7 +304,8 @@ pub struct StepCommand {
 pub enum Link {
     /// A source input, a whole table, or a step that runs once.
     One,
-    /// A table's rows: one task per row.
+    /// The rows of a samplesheet, or of a table that a step makes: one task
+    /// per row.
     Rows,
     /// Each row's result, by a step that also runs once per row.
     EachRow,
@@ -362,7 +364,12 @@ fn commands(step: &core_types::spec::SpecStep) -> Vec<StepCommand> {
 /// The graph of a pipeline's steps, from its spec alone: no samplesheet is
 /// read, so a step run once per sample is one node.
 pub fn graph(spec: &Spec) -> PipelineGraph {
-    use core_types::spec::{InputRef, Select, SpecEnv, StepKind};
+    use core_types::spec::{InputRef, Select, SpecEnv, StepKind, TableRef};
+    // Rows come from a samplesheet, or from the step that makes the table.
+    let source = |t: &TableRef| match t {
+        TableRef::Sheet(name) => format!("tables.{name}"),
+        TableRef::Made { step, .. } => format!("steps.{step}"),
+    };
     let mut nodes = Vec::new();
     let plain = |id: String, name: &Name, kind| GraphNode {
         id,
@@ -393,7 +400,7 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
         }
         outputs.sort();
         outputs.dedup();
-        let tables: Vec<Name> = step
+        let tables: Vec<TableRef> = step
             .for_each
             .iter()
             .flat_map(|f| f.levels())
@@ -408,7 +415,7 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
                     .iter()
                     .find(|t| crate::sheets::reads_from(spec, step, t, col))
                 {
-                    Some(t) => (format!("tables.{t}"), Link::Rows),
+                    Some(t) => (source(t), Link::Rows),
                     // Refused when the spec is resolved; nothing to draw.
                     None => continue,
                 },
@@ -445,9 +452,11 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
             .iter()
             .any(|e| matches!(e.link, Link::Rows | Link::EachRow));
         for t in &tables {
-            let from = format!("tables.{t}");
+            let from = source(t);
             let has_rows = |e: &GraphEdge| e.from == from && e.link == Link::Rows;
-            if (tables.len() > 1 || !fed) && !mine.iter().any(has_rows) {
+            // Nothing else says that it waits for a table made while running.
+            let made = t.sheet().is_none();
+            if (tables.len() > 1 || !fed || made) && !mine.iter().any(has_rows) {
                 mine.push(GraphEdge {
                     from,
                     to: to.clone(),
@@ -475,7 +484,9 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
                 StepKind::Task => NodeKind::Step,
                 StepKind::Decision => NodeKind::Decision,
             },
-            for_each: tables.first().cloned(),
+            for_each: tables.first().map(|t| match t {
+                TableRef::Sheet(name) | TableRef::Made { output: name, .. } => name.clone(),
+            }),
             variants_by: step.variants.as_ref().map(|v| v.by.clone()),
             image: match &step.env {
                 SpecEnv::Container { image } => Some(image.clone()),

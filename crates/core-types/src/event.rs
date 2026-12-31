@@ -145,6 +145,19 @@ pub enum Event {
         task_hash: Digest,
         value: String,
     },
+    /// A step finished whose output is a table, and the tasks of the steps
+    /// that waited for it were planned from its rows (ARCHITECTURE.md §4.5).
+    /// Appended right after that step's `OutputsCommitted` or `TaskReused`.
+    /// Not a state transition.
+    StepsPlanned {
+        /// The step that made the tables.
+        step: StepId,
+        /// Its tables, by output.
+        tables: BTreeMap<Name, TableMade>,
+        /// Each step planned from them, with its tasks. A step has none when
+        /// no row is for it.
+        tasks: BTreeMap<Name, Vec<StepId>>,
+    },
     TaskSkipped {
         step: StepId,
         reason: SkipReason,
@@ -279,6 +292,14 @@ pub enum Event {
     },
 }
 
+/// A table that a step made while its run went on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TableMade {
+    pub digest: Digest,
+    pub rows: u64,
+}
+
 /// A cloud's notice that it is taking a machine back, such as AWS's spot
 /// interruption notice.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -331,6 +352,7 @@ impl Event {
             Self::CommitDeduplicated { .. } => "commit_deduplicated",
             Self::DeterminismViolation { .. } => "determinism_violation",
             Self::DecisionRecorded { .. } => "decision_recorded",
+            Self::StepsPlanned { .. } => "steps_planned",
             Self::TaskSkipped { .. } => "task_skipped",
             Self::RunFinished { .. } => "run_finished",
             Self::RunLost { .. } => "run_lost",
@@ -394,6 +416,12 @@ pub enum FailureReason {
     },
     WrongOutputKind {
         output: Name,
+    },
+    /// Its output is a table for other steps to run over, and they can't be
+    /// planned from it (ARCHITECTURE.md §4.5).
+    BadTable {
+        output: Name,
+        message: String,
     },
     Engine {
         message: String,
@@ -484,6 +512,9 @@ impl std::fmt::Display for FailureReason {
             }
             Self::WrongOutputKind { output } => {
                 write!(f, "wrote the wrong kind of output for {output}")
+            }
+            Self::BadTable { output, message } => {
+                write!(f, "made a table that can't be used, {output}: {message}")
             }
             Self::Engine { message } => write!(f, "elrio failed: {message}"),
         }

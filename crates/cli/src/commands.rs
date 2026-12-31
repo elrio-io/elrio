@@ -718,16 +718,27 @@ async fn plan(
                     (None, _) => outln!("  {:<20} {what}", s.step)?,
                 }
             }
-            outln!("{} reused, {} to run", preview.reused, preview.to_run)?;
+            let more = if preview.at_least { " or more" } else { "" };
+            outln!("{} reused, {}{more} to run", preview.reused, preview.to_run)?;
         }
         return Ok(ExitCode::SUCCESS);
     }
+    let waiting = engine::made::waiting_steps(&lock.plan);
     if cli.json {
-        print_json(
-            &serde_json::json!({ "plan_hash": lock.plan_hash, "steps": lock.plan.steps.keys().collect::<Vec<_>>() }),
-        )?;
+        let mut plan = serde_json::json!({ "plan_hash": lock.plan_hash, "steps": lock.plan.steps.keys().collect::<Vec<_>>() });
+        if !waiting.is_empty() {
+            let counts = engine::launch::step_counts(&lock.plan).into_iter();
+            plan["later"] = counts
+                .filter(|s| s.made_by.is_some())
+                .map(|s| serde_json::json!(s))
+                .collect();
+        }
+        print_json(&plan)?;
     } else {
         outln!("{}", lock.plan_hash)?;
+        for w in &waiting {
+            outln!("  {:<20} to run {w}", w.name.as_str())?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

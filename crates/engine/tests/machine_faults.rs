@@ -1100,3 +1100,41 @@ async fn a_broken_worker_that_stays_slows_down() {
     broken.stop().await;
     run.abort();
 }
+
+#[tokio::test]
+async fn a_table_made_on_a_worker_waits_for_a_store_that_is_away() {
+    let env = Env::new();
+    let go = env.path("go");
+    let find = env.path("find");
+    let mut maker = step(&format!(
+        "{}\nwhile [ ! -e '{}' ]; do sleep 0.02; done\nprintf 'part\\np1\\np2\\n' > {{outputs.parts}}",
+        counting(&find),
+        go.display()
+    ));
+    maker["outputs"]["parts"] = json!({ "path": "parts.csv", "table": { "key": "part" } });
+    let mut each = step("");
+    each["for_each"] = json!("steps.find.outputs.parts");
+    let lock = env.lock(json!({ "find": maker, "each": each }));
+    let theirs = env.s3.beside();
+    let worker = env.machine("worker", &theirs, process()).await;
+    let worker = Worker::start(worker, env.pg_queue().await, config("w1"));
+    let orchestrator = env.orchestrator().await;
+    let run = start(&orchestrator, lock);
+    until("the first step runs", async || lines(&find) == 1).await;
+
+    // The worker saves the table, and the run cannot read it yet.
+    env.s3.set_away(true);
+    let refused = env.s3.refused();
+    std::fs::write(&go, "").unwrap();
+    until("the run asks for the table", async || {
+        env.s3.refused() > refused
+    })
+    .await;
+    env.s3.set_away(false);
+
+    let report = run.await.unwrap().unwrap();
+    assert_eq!(report.status, RunStatus::Succeeded, "{report:#?}");
+    assert_eq!(report.executed(), ["each[p1]", "each[p2]", "find"]);
+    assert_eq!(lines(&find), 1, "it ran once");
+    worker.stop().await;
+}

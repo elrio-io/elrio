@@ -181,7 +181,8 @@ Plan {
 - **Fan-out** (`tables`, `for_each`, `variants`, `steps.S[*]`) is expanded at
   plan time, so the plan contains only concrete steps such as `fastp[WT_REP1]`.
   The plan also records each parsed table, so the plan hash covers every
-  samplesheet value. The list must be known at plan time.
+  samplesheet value. Tasks over a table that a step makes are the one
+  exception: they are planned during the run (§4.5).
 - **Levels.** `for_each` is a
   table name, `{ table, per, where }`, or a list of those for every
   combination. A task's key joins its `per` values with commas
@@ -262,6 +263,45 @@ outputs are stored as a **Tree** blob, `{ entries: [{ name, kind, executable,
 digest }] }` with entries sorted bytewise by name, and the directory's digest is
 the Tree blob's digest. Only the executable bit is recorded. Mtime, owner and
 other modes are dropped. Symlinks are rejected.
+
+### 4.5 Tables made while running
+
+An output may declare a `table` (`MadeTable { key, files, values, max_rows }`),
+and `for_each` may name it as `steps.S.outputs.O` (`TableRef::Made`) wherever
+it may name a samplesheet. `engine::made` has all of it.
+
+- **The plan.** `Plan.later: Option<Later { spec, env }>` holds the spec,
+  without paths, descriptions, resources and image names, and the pinned
+  environment of each step that waits: one that runs over such a table, and
+  every step that takes something from it, however far on. So the plan hash
+  covers everything that will be planned, and planning needs only the lockfile
+  and the table. A plan without such tables has no `later` and keeps its hash.
+  `Lockfile.resources` and `image_refs` name a waiting step without a key, and
+  `Lockfile::for_task` falls back to that.
+- **Checked before the run** (`made::check`): the columns that a waiting step
+  reads are declared, combined tables share no column, and inputs, variants and
+  templates name things that exist. That is why a table declares `values`:
+  otherwise a misspelled `{row.x}` would be found only after hours of work.
+- **When the step finishes**, or is about to be reused, the orchestrator reads
+  its table from the run's area and plans the steps that wait for no other table
+  (`made::Planner`), before it appends `OutputsCommitted` or `TaskReused`. A
+  table that can't be used, or leads to a plan that fails, is
+  `FailureReason::BadTable { output, message }`, so the step that made it fails
+  and has no result. For a reuse it is a `ReuseRefused`, and the step runs. A
+  store that is away is waited for, as in §7.
+- **`StepsPlanned { step, tables: { output -> { digest, rows } }, tasks: { step ->
+  [step id] } }`** follows at once. It is not a state transition. It is what
+  says how many tasks a step turned out to have, none included. A resume plans
+  again from the reused table, and gets the same tasks, because planning depends
+  on nothing but the lockfile and the table's bytes.
+- **Files** in a `files` column are named relative to the table's own folder and
+  looked up in the step's outputs, folders included. Nothing on a disk is read, so a
+  table can't reach a file that the step didn't make.
+- **Task identity** never includes `table`: the step can't see it, and changing
+  `max_rows` must not run the step again.
+- **A table comes from a step that runs once.** One with a `for_each` is refused.
+- **Never made**, because its step failed or was skipped: the waiting steps are
+  recorded as `TaskSkipped` under their names without a key.
 
 ## 5. Content-addressed store
 
@@ -905,6 +945,8 @@ For one attempt of task `T` in run `R`:
 6. Build the `OutputManifest` and `put_bytes` it, giving digest `M`.
 7. Delete the scratch directory and return `M`. On a worker this is the job's
    result.
+   If the step made a table, the orchestrator first plans the steps that wait
+   for it (§4.5), and a table that it can't use fails the attempt here.
 8. **Commit point:** the orchestrator appends `OutputsCommitted { T, M }` with
    its `elrio_run_results` row `(R, step, T, M)` in the same statement
    (§10, §16.2).
@@ -1094,7 +1136,8 @@ from §17 and §15, absent in older histories), `TaskReady`,
 `TaskReused { from_run, blobs }` (§16.5), `TaskStarted { attempt }`,
 `SourceMirrored { source, digest, size, fetched, copied }`,
 `TaskSucceeded`, `TaskFailed { reason }`, `TaskCancelled`, `OutputsCommitted`,
-`DecisionRecorded`, `TaskSkipped`, `RunFinished { status }`, and
+`DecisionRecorded`, `TaskSkipped`, `StepsPlanned { tables, tasks }` (§4.5, not a
+state transition), `RunFinished { status }`, and
 `ReuseRefused { from_run, reason }`, which is not a state transition.
 `RunNumbered` and `RunTitled` (§18) are not state transitions either, nor
 is `RunStopAsked { by, approved_by }` (§15.2).
@@ -2049,7 +2092,7 @@ that a samplesheet needs.
 **Tasks, not samples**.
 The API and the interface add no noun to a pipeline: a step instance is a
 task, labelled by its row's key. `StepView.key` (the part of
-`name[key]` in brackets), `LaunchPreview.keys` (each table's keys),
+`name[key]` in brackets), `LaunchPreview.keys` (each samplesheet's keys),
 `LaunchProblem.key`, `PairedRow.key`, and the graph's link kinds
 `each_row`, `all_rows` and `one_row { key }` say so; the agent tools
 take `key`.
@@ -2163,7 +2206,9 @@ so runs from before it have it too. A step with `where` or `per` has no count, a
 a table whose rows may name no file (no step that runs for every row needs
 one), because only the samplesheet says, and the file may have changed since.
 Such a step adds nothing to the total, as it may have no task, and
-`StepCounts.at_least` is true. The list is empty for a spec file run directly,
+`StepCounts.at_least` is true. A step over a table that another step makes
+(§4.5) has `made_by`, and `up_to` where the table has a `max_rows`, until
+`StepsPlanned` says how many tasks it has. The list is empty for a spec file run directly,
 and when the snapshot is gone. The engine keeps the specs it has read. A page
 or the list of runs waits at most 1 second for one that is still in the store,
 without holding the list's lock, and shows what the history says meanwhile;
@@ -2444,7 +2489,10 @@ reuse: the orchestrator decides. `--resume` refuses a run that succeeded;
 and each other. Downstream eligibility follows from task hashes, so early cutoff
 needs no extra code. `TaskCacheHit` is no longer written and reads as
 `Reused` with no source. `elrio plan` with reuse options previews the plan,
-with reasons from the identity diff (§16.6).
+with reasons from the identity diff (§16.6). Where it would reuse a step that
+made a table, it plans the later steps from that table and names their tasks.
+Otherwise it lists them by step, with `at_least` set, because `to_run` is then
+not a count of tasks (§4.5).
 
 ### 16.6 Compare
 
@@ -2467,7 +2515,8 @@ a run counts as not in it, and so do the steps skipped after it; one skipped
 after a failure, however far back, is `unfinished`. A run that was cancelled or
 lost names only the steps it came to. The rest come from its pipeline or the
 other run, and `may_have_more` names a run whose history leaves it unknown
-whether there are others. Read-only. Exit 0 only when both runs have the same steps and
+whether there are others. Two runs of one plan have the same steps, apart from
+those planned from a table that a step made (§4.5). Read-only. Exit 0 only when both runs have the same steps and
 each is same or reused; 1 when any step differs, did not finish or is in only
 one run, or when some may be missing; 2 when a run is not found. `GET /api/v1/runs/{run}/compare/{other}`
 answers the same report as `RunComparison`, with run numbers, for the page
@@ -3207,7 +3256,12 @@ can open gzip.
 "once per sample", and can't contain code that decides. So elrio can check and
 preview the whole plan, and the spec stays short: the RNA-seq slice went from
 630 lines to 123. A shape the vocabulary lacks needs a change to the engine
-(§4.2, issue 79).
+(§4.2).
+
+**A run may grow only from a table that a step writes** (§4.5). A step can't
+start others itself. The table is an ordinary output, so it is checked, kept,
+compared and reused like any other, and the history says which tasks came from
+which table. `max_rows` lets a person agree to a limit before the run.
 
 **elrio never runs Nextflow underneath.** It would bring back
 Java, a second language and a second place to look when a run fails. Each
