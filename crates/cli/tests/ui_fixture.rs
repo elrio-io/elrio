@@ -872,7 +872,8 @@ fn serve_the_ui_fixture() {
         catalogue.join("gated/pipeline.json"),
         serde_json::to_vec_pretty(&json!({
             "scheme": 1,
-            "inputs": { "data": {} },
+            "description": "Counts a text, if it is written in capitals.",
+            "inputs": { "data": { "description": "The text to count." } },
             "steps": { "choose": choose, "big": big }
         }))
         .unwrap(),

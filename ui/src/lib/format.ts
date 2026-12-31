@@ -223,6 +223,10 @@ export function runFailure(r: RunFailure): string {
       return `${r.failed.length === 1 ? "a step" : `${r.failed.length} steps`} failed: ${r.failed.join(", ")}`;
     case "source":
       return `input ${r.source} could not be copied: ${sourceFailure(r.cause)}`;
+    case "inputs": {
+      const inputs = `${r.failed.length === 1 ? "an input" : `${r.failed.length} inputs`} could not be copied: ${r.failed.join(", ")}`;
+      return r.steps.length ? `${inputs}; ${runFailure({ type: "steps", failed: r.steps })}` : inputs;
+    }
     case "engine":
       return `elrio failed: ${r.message}`;
   }

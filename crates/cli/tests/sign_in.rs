@@ -4014,3 +4014,25 @@ async fn a_live_stream_ends_when_its_reader_loses_access() {
         assert_eq!(to_the_end, who.starts_with("a member"), "{who}: {text}");
     }
 }
+
+#[tokio::test]
+async fn a_server_with_logins_never_lists_its_own_disk() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    let server = sb.serve_with_logins(&sign_in);
+    // An admin, who may see everything that elrio has.
+    let priya = log_in(&server, "priya@example.com").await;
+    let (_, may) = get(&server, Some(&priya), "/api/v1/permissions").await;
+    assert_eq!(may["can_change"], true);
+    assert_eq!(may["local_files"], false);
+    for location in ["/", "/etc/", "~/", "file:///etc/"] {
+        for path in ["folders?", "tables/from-folder?pipeline=count&"] {
+            let path = format!("/api/v1/{path}location={location}");
+            let (status, body) = get(&server, Some(&priya), &path).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+            assert!(!body.to_string().contains("passwd"), "{path}: {body}");
+        }
+    }
+    let (_, body) = get(&server, Some(&priya), "/api/v1/folders?location=/etc/").await;
+    assert!(body.to_string().contains("only s3:// folders"), "{body}");
+}

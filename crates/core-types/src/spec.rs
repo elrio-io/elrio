@@ -26,6 +26,10 @@ pub struct Spec {
     /// §18). Never hashed: it is not part of the plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<Name>,
+    /// What the pipeline does, in a sentence or two, for the people who
+    /// start it. Not part of the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Source data, bound to host files at resolution time.
     #[serde(default)]
     pub inputs: BTreeMap<Name, SpecInput>,
@@ -35,10 +39,35 @@ pub struct Spec {
     pub steps: BTreeMap<Name, SpecStep>,
 }
 
+/// The most characters of a description that are shown.
+const SHOWN: usize = 500;
+
+/// A description as it is shown: on one line of at most [`SHOWN`]
+/// characters, and without control characters, which could change what a
+/// terminal shows, or marks that turn the direction of text, which could
+/// show its words in another order. None if that leaves nothing.
+pub fn shown(description: Option<&str>) -> Option<String> {
+    let kept: String = description?
+        .chars()
+        .filter(|c| c.is_whitespace() || !c.is_control())
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect();
+    let mut line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((cut, _)) = line.char_indices().nth(SHOWN) {
+        line.truncate(cut);
+        line.push('…');
+    }
+    (!line.is_empty()).then_some(line)
+}
+
 /// A CSV samplesheet, read and pinned at plan time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TableSpec {
+    /// What the samplesheet lists, for the people who fill it in. Not part
+    /// of the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Host path, relative to the spec file's directory, or `s3://` URL.
     /// Never hashed. Without one, it must be given at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +123,9 @@ pub enum Derived {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpecInput {
+    /// What the file is, for the people who choose it. Not part of the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Host path, relative to the spec file's directory, or `s3://` URL.
     /// Never hashed. Without one, it must be given at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -638,5 +670,17 @@ mod tests {
     fn spec_rejects_unknown_fields() {
         let v = json!({"scheme": 1, "steps": {}, "stpes": {}});
         assert!(serde_json::from_value::<Spec>(v).is_err());
+    }
+
+    #[test]
+    fn a_long_or_tricky_description_is_shown_short_and_in_order() {
+        assert_eq!(shown(Some(" \n\t")), None);
+        assert_eq!(shown(Some("a\u{202e}b \u{2066}c")).unwrap(), "ab c");
+        let long = "é".repeat(SHOWN + 1);
+        let s = shown(Some(&long)).unwrap();
+        assert_eq!(s.chars().count(), SHOWN + 1);
+        assert!(s.ends_with("é…"));
+        let fits = "é".repeat(SHOWN);
+        assert_eq!(shown(Some(&fits)).unwrap(), fits);
     }
 }

@@ -17,10 +17,10 @@ export function NewRunButton({ adding }: { adding: Adding }) {
 
 /** The pipelines a run can be started of: those with a default version
  * that is not retired and can be launched. */
-function startable(pipelines: PipelineListing[]): { name: string; version: string }[] {
+function startable(pipelines: PipelineListing[]): { name: string; version: string; description?: string | null }[] {
   return pipelines.flatMap((p) => {
     const v = p.versions.find((x) => x.default && !x.retired && !x.error);
-    return v ? [{ name: p.name, version: v.version }] : [];
+    return v ? [{ name: p.name, version: v.version, description: v.description }] : [];
   });
 }
 
@@ -64,6 +64,7 @@ export function WhichPipeline({
               className="flex flex-wrap items-baseline gap-x-3 px-4 py-2.5 hover:bg-subtle"
             >
               <span className="font-mono font-semibold text-ink">{p.name}</span>
+              {p.description && <span className="wrap-anywhere text-ink-2">{p.description}</span>}
               <span className="text-xs text-muted">
                 {p.version}
                 {p.name === newest && ", as the newest run here"}

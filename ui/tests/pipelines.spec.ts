@@ -155,3 +155,17 @@ test("a_pipeline_says_what_a_run_needs_in_words", async ({ page }) => {
   await expect(page.locator('[data-pipeline="gated"]').locator(needs)).toHaveText("A run needs data.");
   await expect(page.locator("main")).not.toContainText("--samplesheet");
 });
+
+test("a_pipeline_and_its_inputs_say_what_they_are", async ({ page }) => {
+  const what = "Counts a text, if it is written in capitals.";
+  await page.goto("/pipelines");
+  await expect(page.locator('[data-pipeline="gated"]')).toContainText(what);
+  // One without a description says nothing in its place.
+  await expect(page.locator('[data-pipeline="fanout"]')).toBeVisible();
+  await expect(page.locator('[data-pipeline="fanout"] [data-field="description"]')).toHaveCount(0);
+  await page.goto("/pipelines/gated/1.0");
+  await expect(page.locator('[data-field="description"]')).toHaveText(what);
+  await page.getByRole("link", { name: "New run" }).click();
+  await expect(page.locator('[data-field="pipeline-description"]')).toHaveText(what);
+  await expect(page.locator('[data-option="data"]')).toContainText("The text to count.");
+});

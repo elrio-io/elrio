@@ -84,6 +84,23 @@ fn criterion_4_plan_hash_is_location_independent_and_golden() {
 }
 
 #[test]
+fn describing_a_pipeline_and_its_inputs_changes_no_hash() {
+    let spec: Value =
+        serde_json::from_slice(&std::fs::read(fixture_dir().join("spec.json")).unwrap()).unwrap();
+    let mut described = spec.clone();
+    described["description"] = "Counts words.".into();
+    for input in described["inputs"].as_object_mut().unwrap().values_mut() {
+        input["description"] = "A text file.".into();
+    }
+    let (with, without) = (
+        resolve_value(described).unwrap(),
+        resolve_value(spec).unwrap(),
+    );
+    assert_eq!(with.plan_hash, without.plan_hash);
+    assert_eq!(with.plan, without.plan);
+}
+
+#[test]
 fn plan_hash_tracks_content_params_and_ignores_resources() {
     let tmp = tempfile::tempdir().unwrap();
     copy_fixture(tmp.path());

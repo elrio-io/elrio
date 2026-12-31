@@ -569,16 +569,33 @@ pub enum RunFailure {
         source: SourceId,
         cause: SourceFailure,
     },
+    /// These inputs could not be copied, and these steps failed as well, if
+    /// any did. The cause of each is in its `SourceFailed` or `TaskFailed`.
+    Inputs {
+        failed: Vec<SourceId>,
+        steps: Vec<StepId>,
+    },
     /// elrio itself failed.
     Engine { message: String },
 }
 
 impl std::fmt::Display for RunFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let failed_steps = |f: &mut std::fmt::Formatter<'_>, steps: &[StepId]| {
+            let names: Vec<&str> = steps.iter().map(StepId::as_str).collect();
+            write!(f, "failed steps: {}", names.join(", "))
+        };
         match self {
-            Self::Steps { failed } => {
-                let names: Vec<&str> = failed.iter().map(StepId::as_str).collect();
-                write!(f, "failed steps: {}", names.join(", "))
+            Self::Steps { failed } => failed_steps(f, failed),
+            Self::Inputs { failed, steps } => {
+                let names: Vec<&str> = failed.iter().map(SourceId::as_str).collect();
+                let s = if names.len() == 1 { "" } else { "s" };
+                write!(f, "could not copy input{s}: {}", names.join(", "))?;
+                if steps.is_empty() {
+                    return Ok(());
+                }
+                write!(f, "; ")?;
+                failed_steps(f, steps)
             }
             Self::Source { source, cause } => write!(f, "could not copy input {source}: {cause}"),
             Self::Engine { message } => write!(f, "elrio failed: {message}"),
@@ -589,9 +606,20 @@ impl std::fmt::Display for RunFailure {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SkipReason {
-    DecisionGate { decision: StepId, recorded: String },
-    UpstreamFailed { upstream: StepId },
-    UpstreamSkipped { upstream: StepId },
+    DecisionGate {
+        decision: StepId,
+        recorded: String,
+    },
+    UpstreamFailed {
+        upstream: StepId,
+    },
+    UpstreamSkipped {
+        upstream: StepId,
+    },
+    /// An input that it reads could not be copied.
+    InputFailed {
+        source: SourceId,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

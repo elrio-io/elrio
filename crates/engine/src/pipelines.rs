@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use core_types::Name;
-use core_types::spec::Spec;
+use core_types::spec::{Spec, shown};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,9 @@ pub struct LaunchOption {
     pub input: Option<Name>,
     /// True when the spec gives no location of its own.
     pub must_be_given: bool,
+    /// What it is, if the pipeline says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// The spec's own location, which the option replaces.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
@@ -85,6 +88,9 @@ pub struct VersionListing {
     pub version: String,
     pub default: bool,
     pub retired: bool,
+    /// What the pipeline does, if it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub tree: core_types::Digest,
     pub source: core_types::catalogue::PipelineSource,
     pub options: Vec<LaunchOption>,
@@ -118,6 +124,7 @@ pub fn listing(
             version: e.version.clone(),
             default: e.is_default,
             retired: e.retired,
+            description: shown(e.spec.description.as_deref()),
             tree: e.tree,
             source: e.source.clone(),
             options,
@@ -171,6 +178,7 @@ pub fn launch_options(spec: &Spec, reserved: &[&str]) -> Result<Vec<LaunchOption
             samplesheet: Some(name.clone()),
             input: None,
             must_be_given: table.path.is_none(),
+            description: shown(table.description.as_deref()),
             default: table.path.clone(),
             from_folder: table.from_folder,
             columns: crate::sheets::columns(spec, name),
@@ -182,6 +190,7 @@ pub fn launch_options(spec: &Spec, reserved: &[&str]) -> Result<Vec<LaunchOption
             samplesheet: None,
             input: Some(name.clone()),
             must_be_given: input.path.is_none(),
+            description: shown(input.description.as_deref()),
             default: input.path.clone(),
             from_folder: None,
             columns: Vec::new(),

@@ -37,7 +37,7 @@ import type {
   RunStopping,
   RunSummary,
   RunView,
-  S3Folder,
+  Folder,
   Verdict,
   StreamReading,
   StreamWaiting,
@@ -590,7 +590,7 @@ export function tableFromFolder(pipeline: string, option: string, location: stri
 
 /** An S3 folder's files and sub-folders: names and sizes only. */
 export function listFolder(location: string, signal?: AbortSignal) {
-  return getJson<S3Folder>(`/folders?location=${encodeURIComponent(location)}`, signal);
+  return getJson<Folder>(`/folders?location=${encodeURIComponent(location)}`, signal);
 }
 
 export function getReadings(run: string, step: string, attempt?: string, signal?: AbortSignal) {

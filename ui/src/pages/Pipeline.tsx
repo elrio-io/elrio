@@ -147,6 +147,11 @@ export function Pipeline() {
           </span>,
         ]}
       />
+      {v.description && (
+        <p data-field="description" className="wrap-anywhere">
+          {v.description}
+        </p>
+      )}
       <Card title="Graph of steps" flush>
         <PipelineGraph graph={v.graph} selected={chosen} onSelect={setChosen} />
       </Card>

@@ -50,6 +50,12 @@ function Needs({ options }: { options: LaunchOption[] }) {
   );
 }
 
+/** What a pipeline says it does: its default version's words, else its
+ * newest's. */
+function described(p: PipelineListing): string | null | undefined {
+  return (p.versions.find((v) => v.default) ?? p.versions[p.versions.length - 1])?.description;
+}
+
 function Versions({ p, start }: { p: PipelineListing; start: boolean }) {
   return (
     <ul>
@@ -183,6 +189,11 @@ export function Pipelines() {
       {pipelines.data?.map((p) => (
         <div key={p.name} data-pipeline={p.name}>
           <Card title={<span className="font-mono">{p.name}</span>} flush>
+            {described(p) && (
+              <p data-field="description" className="border-b border-line px-4 py-3 wrap-anywhere">
+                {described(p)}
+              </p>
+            )}
             <Versions p={p} start={start} />
           </Card>
         </div>

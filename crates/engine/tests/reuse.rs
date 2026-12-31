@@ -774,20 +774,15 @@ async fn a_copy_that_does_not_match_fails_the_input() {
     std::fs::set_permissions(&imported, std::fs::Permissions::from_mode(0o644)).unwrap();
     std::fs::write(&imported, "tampered\n").unwrap();
 
-    let err = env
-        .engine
-        .run(&env.lock(&env.spec()), CancellationToken::new())
-        .await
-        .unwrap_err();
+    let r = env.run(&env.spec()).await;
+    assert_eq!(r.status, RunStatus::Failed);
+    let copied: Vec<_> = r.failed_inputs.values().collect();
     assert!(
         matches!(
-            &err,
-            EngineError::SourceCopy {
-                cause: core_types::event::SourceFailure::CopyMismatch { .. },
-                ..
-            }
+            copied[..],
+            [core_types::event::SourceFailure::CopyMismatch { .. }]
         ),
-        "{err}"
+        "{copied:?}"
     );
     let run = env.engine.log().latest_run().await.unwrap().unwrap();
     let failed = env.events(run).await.into_iter().any(|e| {

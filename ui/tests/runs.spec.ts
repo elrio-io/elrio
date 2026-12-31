@@ -359,6 +359,8 @@ test("a_run_is_started_from_the_list_by_choosing_its_pipeline", async ({ page })
   await page.getByRole("button", { name: "New run" }).click();
   const which = page.locator('[data-field="which-pipeline"]');
   await expect(which.getByRole("link").first()).toBeFocused();
+  // One that says what it does says so here.
+  await expect(which.getByRole("link", { name: /^gated/ })).toContainText("Counts a text, if it is written in capitals.");
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(which).toHaveCount(0);
   await expect(page.getByRole("button", { name: "New run" })).toBeFocused();
