@@ -307,13 +307,23 @@ test("a_run_that_missed_inputs_names_them_and_the_steps_that_failed", async ({ p
     const view = await res.json();
     view.inputs = { ...view.inputs, failed: { "samples/a/reads/0": gone, "samples/c/reads/0": gone } };
     view.reason = { type: "inputs", failed: ["samples/a/reads/0", "samples/c/reads/0"], steps: ["quant"] };
+    // Two steps of their own, one after the other, that the first input stops.
+    const left = { ...view.steps.merge, key: null, attempts: [], state: "skipped" };
+    view.steps.align = { ...left, name: "align", group: "align", skipped: { type: "input_failed", source: "samples/a/reads/0" } };
+    view.steps.sort = { ...left, name: "sort", group: "sort", skipped: { type: "upstream_skipped", upstream: "align" } };
     await route.fulfill({ response: res, json: view });
   });
   await page.goto(`/runs/${fixture().runs.wide_failed}`);
   await expect(page.locator('[data-field="run-reason"]')).toHaveText(
     "2 inputs could not be copied: samples/a/reads/0, samples/c/reads/0; a step failed: quant",
   );
-  await expect(page.getByText("Input samples/a/reads/0 could not be copied")).toBeVisible();
+  await expect(page.getByText("Input samples/a/reads/0 could not be copied: it no longer exists")).toBeVisible();
+  // What the failed step stopped, and what the input did, are told apart.
+  await expect(page.locator('[data-field="failures"]')).toContainText("3 tasks failed in quant, so merge did not run");
+  await expect(page.locator(row("merge"))).toContainText("not run: quant failed");
+  for (const step of ["align", "sort"]) {
+    await expect(page.locator(row(step))).toContainText("not run: input samples/a/reads/0 could not be copied");
+  }
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 

@@ -55,7 +55,7 @@ import { ProgressBar } from "../components/ui/ProgressBar";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { StepRows, type StepRow } from "../components/ui/StepRows";
 import { agreedBy, bytes, duration, failure, pipelineName, runFailure, sourceFailure, stateWord, toneOf, verdictWords, when, who, type Tone } from "../lib/format";
-import { allSkipped, builtSheet, shapeOf, toneOfAll, type RunShape } from "../lib/run";
+import { allSkipped, builtSheet, missedInput, shapeOf, toneOfAll, type RunShape } from "../lib/run";
 
 const TONE_TEXT: Record<Tone, string> = {
   ok: "text-ok-ink",
@@ -101,12 +101,14 @@ function countWords(list: StepView[], total: number | undefined, state: RunView[
   if (allSkipped(list)) return why ? `not run: ${why}` : "not run";
   if (total === 1) return stateWord(list[0]?.state ?? "pending");
   const toCome = (total ?? list.length) - list.length;
-  if (bad === 0 && run === 0 && queued === 0 && cut === 0 && total !== undefined) return `${ok} of ${total} done`;
+  const left = list.filter((s) => s.state === "skipped").length;
+  if (bad === 0 && run === 0 && queued === 0 && cut === 0 && left === 0 && total !== undefined) return `${ok} of ${total} done`;
   const parts = [`${ok} done`];
   if (run) parts.push(`${run} running`);
   if (queued) parts.push(`${queued} waiting for a machine`);
   if (bad) parts.push(`${bad} failed`);
   if (cut) parts.push(`${cut} cancelled`);
+  if (left) parts.push(`${left} not run`);
   if (toCome > 0) parts.push(going ? `${toCome} to start` : `${toCome} did not start`);
   return parts.join(" · ");
 }
@@ -647,6 +649,12 @@ export function Run() {
     const total = totals.get(group);
     const toCome = (total ?? list.length) - list.length;
     const single = list[0];
+    const missed = [...new Set(list.map((s) => missedInput(v, s)))];
+    const why = missed.every((i) => i !== undefined)
+      ? `${missed.length === 1 ? `input ${missed[0]}` : `${missed.length} inputs`} could not be copied`
+      : failedGroups.length
+        ? `${failedGroups.join(", ")} failed`
+        : undefined;
     const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
     return {
       name: group,
@@ -656,7 +664,7 @@ export function Run() {
       done: n("ok"),
       running: n("run"),
       failed: n("bad"),
-      count: countWords(list, total, v.state, failedGroups.length ? `${failedGroups.join(", ")} failed` : undefined),
+      count: countWords(list, total, v.state, why),
       time: many ? groupTime(list, now, readings) : single ? stepTime(single, now, readings[single.name]) || "–" : "–",
       open: open === group,
       canOpen: list.length > 0 && !allSkipped(list),
