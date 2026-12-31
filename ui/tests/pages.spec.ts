@@ -210,6 +210,8 @@ test("the_menu_is_short_and_shows_settings_to_those_who_may_change_them", async 
   // A member has agents of their own, and changes no accounts.
   await signIn(page, "/", "lee@example.com");
   await expect(page.locator("nav:visible li")).toHaveText([/^Runs$/, /^Pipelines$/, /^Projects$/, /^Requests/, /^Agents$/]);
+  // Left first: a page that is logged out goes to the login by itself.
+  await page.goto("about:blank");
   await page.context().clearCookies();
   await signIn(page, "/", "priya@example.com");
   await expect(page.locator("nav:visible li")).toHaveText([/^Runs$/, /^Pipelines$/, /^Projects$/, /^Requests/, /^Accounts$/, /^Agents$/]);
