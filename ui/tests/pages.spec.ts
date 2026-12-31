@@ -92,6 +92,47 @@ test("no_page_scrolls_sideways_on_a_phone", async ({ page }) => {
   }
 });
 
+test("on_a_phone_every_cell_of_a_table_is_in_sight_under_its_label", async ({ page }) => {
+  test.setTimeout(120_000);
+  // The others are small windows: the sidebar leaves a table little room there too.
+  for (const width of [390, 800, 1000]) {
+    await page.setViewportSize({ width, height: 844 });
+    let tables = 0;
+    for (const [name, path] of await pages()) {
+      await page.goto(path);
+      await settle(page);
+      const seen = await page.evaluate(() => {
+        const bad: string[] = [];
+        const all = document.querySelectorAll('[data-component="ScrollTable"]');
+        for (const table of all) {
+          const box = table.getBoundingClientRect();
+          for (const row of table.querySelectorAll('[role="row"]')) {
+            const cells = [...row.querySelectorAll('[role="cell"]')].map((c) => ({ c, r: c.getBoundingClientRect() }));
+            for (const { c, r } of cells) {
+              const what = c.textContent ?? "";
+              if (r.right > box.right + 1) bad.push(`cut off: ${what}`);
+              if (c.scrollWidth > c.clientWidth + 1) bad.push(`too wide for its place: ${what}`);
+              if (cells.some((o) => o.c !== c && o.r.left < r.right - 1 && r.left < o.r.right - 1 && o.r.top < r.bottom - 1 && r.top < o.r.bottom - 1))
+                bad.push(`overlaps another: ${what}`);
+            }
+          }
+        }
+        return { bad, tables: all.length };
+      });
+      expect(seen.bad, `${name} at ${width}`).toEqual([]);
+      tables += seen.tables;
+    }
+    expect(tables).toBeGreaterThan(4);
+  }
+  // A run's status and progress are read without scrolling sideways.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const run = page.locator("[data-run]").first();
+  await expect(run.getByText("Status", { exact: true })).toBeVisible();
+  await expect(run.locator('[data-field="state"]')).toBeInViewport({ ratio: 1 });
+  await expect(run.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
+});
+
 test("no_page_makes_the_window_scroll_on_a_laptop", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1280, height: 800 });

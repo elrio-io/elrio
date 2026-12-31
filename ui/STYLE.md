@@ -20,8 +20,9 @@ are for and the rules that keep the interface consistent.
   to screen readers.
 - **Monospace for what a machine named:** sample names, step names, run
   ids, file locations. Everything else is Inter.
-- **Every page works on a phone:** the sidebar becomes a menu, wide tables
-  scroll inside their box.
+- **Every page works on a phone:** the sidebar becomes a menu, and each row
+  of a table becomes a block with its labels, because columns that scroll
+  sideways hide a run's status.
 - **Pages fit the window.** On a laptop the window never scrolls: the
   sidebar stays put and only the page's content scrolls, under its header,
   which stays in view. A task page, such as the launch wizard, also keeps
@@ -68,13 +69,14 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 |---|---|
 | `AppShell` | The sidebar (Runs, Pipelines, Start a run) and the page beside it; a menu button on a phone |
 | `PageHeader` | Breadcrumbs, the title with a short description beside it, a status badge, actions or steps on the right, and a line of facts; it stays in view as the page scrolls, and names the browser's tab |
+| `AddButton` | The button in a page's header that opens a form for adding something, with `useAdding`; the page opens on what is there already |
 | `Button` | `primary` (one per page), `secondary`, or a link styled as a button |
 | `Badge` | A state in words with its dot, such as "Failed" |
 | `Card` | A titled box, with optional actions in its header |
 | `Banner` | A message across a page, by tone, such as failures |
 | `AskFirst` | A question over the page before something hard to undo: what will happen, a button that does it, and one that changes nothing |
 | `Chips` | Filters that choose one of a few, such as "All 96 / Failed 3" |
-| `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; a `wide` one scrolls sideways in its box on a phone |
+| `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; where there is no room for columns, as on a phone, each row is a block with its labels, and a column's `narrow` says which heads it. A `wide` one, with many columns, needs more room before it shows them |
 | `StepRows` | One row per step with its state, a progress bar, counts and time; a row opens to show what is inside it |
 | `ProgressBar` | A thin bar of done, running and failed parts |
 | `Field` | A label, a hint, the input, and its problems |

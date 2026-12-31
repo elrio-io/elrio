@@ -498,6 +498,35 @@ mod tests {
     }
 
     #[test]
+    fn a_samplesheets_columns_include_the_ones_an_input_keeps_another_steps_tasks_by() {
+        let step = |inputs| {
+            json!({
+                "for_each": "samples",
+                "env": { "process": {} },
+                "command": { "argv": ["toytool"] },
+                "inputs": inputs,
+                "outputs": { "out": { "path": "out.txt" } }
+            })
+        };
+        let mut all = step(json!({
+            "normals": { "from": "steps.one[*].outputs.out", "where": { "tissue": "normal" } }
+        }));
+        // It runs once, so the column can only be the other step's.
+        all.as_object_mut().unwrap().remove("for_each");
+        let spec: Spec = serde_json::from_value(json!({
+            "scheme": 1,
+            "tables": { "samples": { "key": "sample" } },
+            "steps": { "one": step(json!({})), "all": all }
+        }))
+        .unwrap();
+        let names: Vec<String> = columns(&spec, &"samples".parse().unwrap())
+            .into_iter()
+            .map(|c| c.name.to_string())
+            .collect();
+        assert_eq!(names, ["sample", "tissue"]);
+    }
+
+    #[test]
     fn a_samplesheets_columns_leave_out_words_of_a_script() {
         let spec: Spec = serde_json::from_value(json!({
             "scheme": 1,

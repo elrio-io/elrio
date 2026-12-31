@@ -33,6 +33,8 @@ test("a_person_makes_a_key_for_an_agent_sees_it_once_and_cancels_it", async ({ p
   const errors = noBrowserErrors(page);
   await page.locator("nav:visible").getByRole("link", { name: "Agents" }).click();
   await expect(page).toHaveURL(/\/agents$/);
+  await expect(page.getByLabel("Agent's name")).toHaveCount(0);
+  await page.getByRole("button", { name: "Connect an agent" }).click();
   await page.getByLabel("Agent's name").fill("claude-code");
   await page.getByRole("button", { name: "Make a key" }).click();
   const made = page.locator('[data-field="new-key"]');
@@ -40,6 +42,13 @@ test("a_person_makes_a_key_for_an_agent_sees_it_once_and_cancels_it", async ({ p
   await expect(made).toContainText("claude mcp add elrio --env ELRIO_KEY=elrio_key_");
   const agent = page.locator('[data-key-agent="claude-code"]');
   await expect(agent).toBeVisible();
+  // The form has closed, and opening it again leaves the key in sight:
+  // nothing can show it a second time.
+  await expect(page.getByLabel("Agent's name")).toHaveCount(0);
+  await page.getByRole("button", { name: "Connect an agent" }).click();
+  await expect(made).toContainText("elrio_key_");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(made).toContainText("elrio_key_");
   // It lasts 30 days, and says when it ends.
   const ends = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
   await expect(agent.locator('[data-field="key-ends"]')).toHaveText(ends);

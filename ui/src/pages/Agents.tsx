@@ -5,6 +5,7 @@ import { useState, type FormEvent } from "react";
 import { cancelKey, getPermissions, listKeys, makeKey, type AgentKey, type MadeKey } from "../api/client";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
+import { AddButton, useAdding } from "../components/ui/AddButton";
 import { AskFirst } from "../components/ui/AskFirst";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
@@ -13,35 +14,33 @@ import { PageHeader } from "../components/ui/PageHeader";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { day } from "../lib/format";
 
-function MakeKey({ onMade }: { onMade: () => void }) {
+function MakeKey({ onMade, onCancel }: { onMade: (key: MadeKey) => void; onCancel: () => void }) {
   const [agent, setAgent] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
-  const [made, setMade] = useState<MadeKey>();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(undefined);
     try {
-      setMade(await makeKey(agent.trim()));
-      setAgent("");
-      onMade();
+      onMade(await makeKey(agent.trim()));
     } catch (err) {
       setError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
       setBusy(false);
     }
   };
-  const setup = made ? `claude mcp add elrio --env ELRIO_KEY=${made.token} -- elrio mcp --api ${window.location.origin}` : "";
   return (
     <Card title="Connect an agent">
       <form onSubmit={(e) => void submit(e)} className="grid gap-3 p-4">
         <Field id="agent-name" label="Agent's name" hint="Such as claude-code. The history says it acts for you.">
-          <input id="agent-name" className={inputClass} value={agent} required maxLength={60} onChange={(e) => setAgent(e.target.value)} />
+          <input id="agent-name" autoFocus className={inputClass} value={agent} required maxLength={60} onChange={(e) => setAgent(e.target.value)} />
         </Field>
         <div className="flex flex-wrap items-center gap-3">
           <Button variant="primary" type="submit" disabled={busy || agent.trim() === ""}>
             Make a key
+          </Button>
+          <Button onClick={onCancel} disabled={busy}>
+            Cancel
           </Button>
           {error && <Problem error={error} />}
         </div>
@@ -49,20 +48,25 @@ function MakeKey({ onMade }: { onMade: () => void }) {
           Or, on the computer the agent runs on: <Mono>elrio login {window.location.origin} --agent claude-code</Mono>. It asks you here to
           allow it, and keeps the key for elrio mcp, with nothing to copy.
         </p>
-        {made && (
-          <div data-field="new-key" className="grid gap-2 rounded-md border border-line bg-subtle p-3">
-            <p className="text-ink-2">
-              The key for <span className="font-semibold text-ink">{made.key.agent}</span>. It is shown only now: copy it into the agent's settings. For
-              Claude Code, run:
-            </p>
-            <pre className="overflow-x-auto font-mono text-xs whitespace-pre-wrap break-all">{setup}</pre>
-            <p className="text-xs text-muted">
-              The key itself is <Mono>{made.token}</Mono>. Other agents take it as the environment variable ELRIO_KEY, with elrio mcp.
-            </p>
-          </div>
-        )}
       </form>
     </Card>
+  );
+}
+
+/** A key just made, shown this once. */
+function NewKey({ made }: { made: MadeKey }) {
+  const setup = `claude mcp add elrio --env ELRIO_KEY=${made.token} -- elrio mcp --api ${window.location.origin}`;
+  return (
+    <div data-field="new-key" className="grid gap-2 rounded-md border border-line bg-subtle p-3">
+      <p className="text-ink-2">
+        The key for <span className="font-semibold text-ink">{made.key.agent}</span>. It is shown only now: copy it into the agent's settings. For
+        Claude Code, run:
+      </p>
+      <pre className="overflow-x-auto font-mono text-xs whitespace-pre-wrap break-all">{setup}</pre>
+      <p className="text-xs text-muted">
+        The key itself is <Mono>{made.token}</Mono>. Other agents take it as the environment variable ELRIO_KEY, with elrio mcp.
+      </p>
+    </div>
   );
 }
 
@@ -93,6 +97,8 @@ export function Agents() {
   const loggedIn = !!permissions.data?.account;
   // Keys are for a server with logins; without them, there are none to ask for.
   const keys = useFetch(loggedIn ? "keys" : "no-keys", (signal) => (loggedIn ? listKeys(signal) : Promise.resolve([])));
+  const adding = useAdding();
+  const [made, setMade] = useState<MadeKey>();
   const all = keys.data ?? [];
   if (permissions.data && !loggedIn) {
     return (
@@ -106,12 +112,26 @@ export function Agents() {
   }
   return (
     <section className="grid gap-4">
-      <PageHeader title="Agents" facts={keys.data ? [`${all.length} ${all.length === 1 ? "agent acts" : "agents act"} for you`] : []} />
+      <PageHeader
+        title="Agents"
+        facts={keys.data ? [`${all.length} ${all.length === 1 ? "agent acts" : "agents act"} for you`] : []}
+        actions={loggedIn && <AddButton adding={adding}>Connect an agent</AddButton>}
+      />
       <p className="max-w-prose text-ink-2">
         An agent, such as Claude Code, reaches this server with its own key, which acts for you. It never does more than your role allows, and
         what it asks a person to approve waits on Requests. A key lasts 30 days.
       </p>
-      <MakeKey onMade={keys.reload} />
+      {adding.open && (
+        <MakeKey
+          onMade={(key) => {
+            setMade(key);
+            adding.stop();
+            keys.reload();
+          }}
+          onCancel={adding.stop}
+        />
+      )}
+      {made && <NewKey made={made} />}
       {keys.error && <Problem error={keys.error} />}
       {!keys.data && !keys.error && <Loading />}
       {keys.data && (
@@ -127,6 +147,7 @@ export function Agents() {
               {
                 key: "agent",
                 label: "Agent",
+                narrow: "title",
                 width: 1.6,
                 cell: (k) =>
                   k.as_person ? (

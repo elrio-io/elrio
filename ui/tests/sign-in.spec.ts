@@ -33,7 +33,7 @@ test("signing_in_names_the_person_and_signing_out_ends_it", async ({ page }) => 
 test("a_member_sees_no_buttons_that_change_anything", async ({ page }) => {
   await signIn(page, "/analyses", "lee@example.com");
   await expect(page.locator('[data-analysis="1"]')).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add the analysis" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add an analysis" })).toHaveCount(0);
   await page.goto(`${fixture().url_logins}/analyses/1`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Batch 3 quantification");
   await expect(page.getByRole("button", { name: "Rename" })).toHaveCount(0);

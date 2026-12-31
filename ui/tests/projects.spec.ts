@@ -72,12 +72,24 @@ test("an_address_in_capitals_moves_to_lowercase", async ({ page }) => {
 test("a_project_is_added_on_the_projects_page", async ({ page }) => {
   const errors = noBrowserErrors(page);
   await page.goto("/projects");
+  // What is there already comes first; the form opens when it is asked for.
+  await expect(page.locator('[data-project="ATLAS"]')).toBeVisible();
+  await expect(page.getByLabel("Name")).toHaveCount(0);
+  const add = page.getByRole("button", { name: "Add a project" });
+  await add.click();
+  await expect(page.getByLabel("Name")).toBeFocused();
+  // Changing one's mind closes it, and the keyboard is where it was.
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByLabel("Name")).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await add.click();
   await page.getByLabel("Name").fill("Proteomics pilot");
   await page.getByLabel("Key").fill("PROT");
   await page.getByRole("button", { name: "Add the project" }).click();
   const added = page.locator('[data-project="PROT"]');
   await expect(added).toContainText("Proteomics pilot");
   await expect(added.locator('[data-field="runs"]')).toHaveText("0 runs");
+  await expect(page.getByLabel("Name")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -125,7 +137,8 @@ test("a_run_is_filed_in_a_project_from_its_page", async ({ page }) => {
 test("nothing_can_be_added_or_changed_without_allow_launch", async ({ page }) => {
   const f = fixture();
   await page.goto(`${f.url_no_launch}/projects`);
-  await expect(page.getByRole("button", { name: "Add the project" })).toHaveCount(0);
+  await expect(page.getByText("on the command line")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add a project" })).toHaveCount(0);
   await page.goto(`${f.url_no_launch}/runs/fanout-draft-1`);
   await expect(page.locator('[data-field="run-title"]')).toHaveText("Batch 3");
   await expect(page.getByRole("button", { name: "Edit details" })).toHaveCount(0);

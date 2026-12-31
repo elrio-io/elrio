@@ -18,6 +18,7 @@ import {
 } from "../api/client";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
+import { AddButton, useAdding } from "../components/ui/AddButton";
 import { AskFirst, type Question } from "../components/ui/AskFirst";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
@@ -34,28 +35,20 @@ const ROLES: { role: Role; label: string }[] = [
 
 const ROLE_WORDS: Record<Role, string> = { member: "a member", launch: "someone who starts runs", admin: "an admin" };
 
-function AddAccount({ onAdded }: { onAdded: () => void }) {
+function AddAccount({ onAdded, onCancel }: { onAdded: (account: Account) => void; onCancel: () => void }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [role, setRole] = useState<Role>("member");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
-  const [added, setAdded] = useState<string>();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(undefined);
-    setAdded(undefined);
     try {
-      const p = await addAccount(email.trim(), name.trim(), role);
-      setAdded(`Added ${p.name}. They can now log in with ${p.email}.`);
-      setEmail("");
-      setName("");
-      setRole("member");
-      onAdded();
+      onAdded(await addAccount(email.trim(), name.trim(), role));
     } catch (err) {
       setError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
       setBusy(false);
     }
   };
@@ -63,7 +56,7 @@ function AddAccount({ onAdded }: { onAdded: () => void }) {
     <Card title="Add an account">
       <form onSubmit={(e) => void submit(e)} className="grid gap-3 p-4 sm:grid-cols-3">
         <Field id="account-name" label="Name" hint="As the pages and the history show it.">
-          <input id="account-name" className={inputClass} value={name} required maxLength={100} onChange={(e) => setName(e.target.value)} />
+          <input id="account-name" autoFocus className={inputClass} value={name} required maxLength={100} onChange={(e) => setName(e.target.value)} />
         </Field>
         <Field id="account-email" label="Email" hint="The one they log in with.">
           <input id="account-email" type="email" className={inputClass} value={email} required onChange={(e) => setEmail(e.target.value)} />
@@ -81,11 +74,9 @@ function AddAccount({ onAdded }: { onAdded: () => void }) {
           <Button variant="primary" type="submit" disabled={busy || email.trim() === "" || name.trim() === ""}>
             Add the account
           </Button>
-          {added && (
-            <p data-field="account-added" className="text-ink-2">
-              {added}
-            </p>
-          )}
+          <Button onClick={onCancel} disabled={busy}>
+            Cancel
+          </Button>
           {error && <Problem error={error} />}
         </div>
       </form>
@@ -237,11 +228,32 @@ export function Accounts() {
   const accounts = useFetch("accounts", (signal) => listAccounts(signal));
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const manage = allowed(permissions.data, "manage-accounts");
+  const adding = useAdding();
+  const [added, setAdded] = useState<string>();
   const all = accounts.data ?? [];
   const current = all.filter((p) => !p.removed);
   return (
     <section className="grid gap-4">
-      <PageHeader title="Accounts" facts={accounts.data ? [`${current.length} ${current.length === 1 ? "account" : "accounts"} may log in`] : []} />
+      <PageHeader
+        title="Accounts"
+        facts={accounts.data ? [`${current.length} ${current.length === 1 ? "account" : "accounts"} may log in`] : []}
+        actions={manage && <AddButton adding={adding}>Add an account</AddButton>}
+      />
+      {manage && adding.open && (
+        <AddAccount
+          onAdded={(p) => {
+            setAdded(`Added ${p.name}. They can now log in with ${p.email}.`);
+            adding.stop();
+            accounts.reload();
+          }}
+          onCancel={adding.stop}
+        />
+      )}
+      {added && !adding.open && (
+        <p data-field="account-added" role="status" className="text-ink-2">
+          {added}
+        </p>
+      )}
       {accounts.error && <Problem error={accounts.error} />}
       {!accounts.data && !accounts.error && <Loading />}
       {accounts.data && (
@@ -254,11 +266,12 @@ export function Accounts() {
             rowProps={(p) => ({ "data-account": p.email })}
             empty="Nobody yet."
             columns={[
-              { key: "name", label: "Name", width: 1.6, cell: (p) => <span className="font-semibold text-ink">{p.name}</span> },
-              { key: "email", label: "Email", width: 2, cell: (p) => <Mono>{p.email}</Mono> },
+              { key: "name", label: "Name", narrow: "title", width: 1.6, cell: (p) => <span className="font-semibold text-ink">{p.name}</span> },
+              { key: "email", label: "Email", narrow: "whole", width: 2, cell: (p) => <Mono>{p.email}</Mono> },
               {
                 key: "role",
                 label: "Role",
+                narrow: "whole",
                 width: manage ? 2.6 : 1,
                 cell: (p) =>
                   p.removed ? (
@@ -273,9 +286,7 @@ export function Accounts() {
           />
         </Card>
       )}
-      {manage ? (
-        <AddAccount onAdded={accounts.reload} />
-      ) : (
+      {permissions.data && !manage && (
         <p className="text-sm text-muted">Only an admin adds accounts, changes their role or removes them.</p>
       )}
       {permissions.data?.account && <DirectorySwitch manage={manage} onChanged={accounts.reload} />}

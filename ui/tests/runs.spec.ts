@@ -43,7 +43,7 @@ test("the_runs_list_shows_pipeline_status_progress_tasks_and_who", async ({ page
   await expect(failed.locator('[data-field="state"]')).toHaveText("Failed");
   await expect(failed.locator('[role="progressbar"]')).toHaveAttribute("aria-valuenow", "189");
   await expect(failed).toContainText("189 of 193 tasks · 3 failed");
-  await expect(failed.locator('[data-field="by"]')).toHaveText("the operator");
+  await expect(failed.locator('[data-field="by"]')).toHaveText("a person");
   await expect(failed.locator('[data-field="took"]')).not.toHaveText("–");
   // A run of a spec file, not a catalogue version, is a draft and says so.
   await expect(page.locator(`${row(fixture().runs.ok)} [data-field="pipeline"]`)).toHaveText("toy draft");
