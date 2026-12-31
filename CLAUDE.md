@@ -203,8 +203,8 @@ wrong otherwise, with one real case, and what the choice costs. For example:
 later, your pipeline still has its copy." Use only real reasons, and ask a
 developer when none is recorded.
 
-**Write plainly.** Use short sentences, ordinary words, British spelling,
-absolute dates, and numbers with units. Show real commands and real output.
+**Write plainly.** Use short sentences, ordinary words, American spelling in
+new text ("color", "behavior"), absolute dates, and numbers with units. Show real commands and real output.
 Say what is missing as openly as what works, and never describe planned work in
 the present tense. The one exception is the two bullets that open the README: they
 say what elrio is being built to do, so that a reader sees the goal first, and
