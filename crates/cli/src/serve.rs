@@ -91,7 +91,7 @@ enum Caller {
     /// A person's own command line, with the key `elrio login` gave it. It
     /// reads as them, and changes only what [`COMMAND_LINE_MAY`] lists,
     /// because an agent on their computer can use the same key.
-    CommandLine(engine::accounts::Account),
+    CommandLine(engine::accounts::Account, engine::accounts::AgentKey),
     Agent {
         account: engine::accounts::Account,
         key: engine::accounts::AgentKey,
@@ -119,7 +119,7 @@ impl Caller {
     fn person(&self) -> Option<&engine::accounts::Account> {
         match self {
             Self::Local => None,
-            Self::Account(p) | Self::CommandLine(p) | Self::Agent { account: p, .. } => Some(p),
+            Self::Account(p) | Self::CommandLine(p, _) | Self::Agent { account: p, .. } => Some(p),
         }
     }
 
@@ -133,7 +133,7 @@ impl Caller {
                 name: key.agent.clone(),
                 for_account: Some(account.number),
             }),
-            Self::Account(p) | Self::CommandLine(p) => match claimed {
+            Self::Account(p) | Self::CommandLine(p, _) => match claimed {
                 Some(Actor::Agent { .. } | Actor::Prompt { .. }) => {
                     Err(Fail::Forbidden(AGENTS_NEED_KEYS.into()))
                 }
@@ -254,6 +254,9 @@ impl Pending {
 pub struct Launching {
     /// On workers, as `elrio run --workers`.
     pub workers: bool,
+    /// `--allow-process-steps`: with logins, too, steps may run without a
+    /// container.
+    pub process_steps: bool,
 }
 
 /// A preview, kept until it is started or an hour has passed.
@@ -577,100 +580,112 @@ async fn openapi() -> Response {
     Json(engine::api::openapi()).into_response()
 }
 
+/// Whose request it is, on a server with logins.
+enum Identity {
+    Known(Caller),
+    /// The key it came with has ended.
+    KeyEnded(engine::accounts::AgentKey),
+    /// The key it came with was cancelled, or never worked.
+    KeyUnknown,
+    NoLogin,
+}
+
+/// Reads a request's key or login cookie, and checks it as of now.
+async fn identify(app: &App, headers: &HeaderMap) -> Result<Identity, Fail> {
+    let accounts = app.engine.log().accounts();
+    if let Some(token) = bearer(headers) {
+        let now = engine::live::now_ms();
+        return Ok(match accounts.check_key_at(&token, now).await? {
+            // A person's own command line reads as them; an agent's key acts
+            // for them, under the agents' rules.
+            KeyCheck::Works(account, key) if key.as_person => {
+                Identity::Known(Caller::CommandLine(account, key))
+            }
+            KeyCheck::Works(account, key) => Identity::Known(Caller::Agent { account, key }),
+            KeyCheck::Ended(key) => Identity::KeyEnded(key),
+            KeyCheck::Unknown => Identity::KeyUnknown,
+        });
+    }
+    let person = match login::cookie(headers, login::LOGIN_COOKIE) {
+        Some(token) => accounts.login(&token).await?,
+        None => None,
+    };
+    Ok(person.map_or(Identity::NoLogin, |p| Identity::Known(Caller::Account(p))))
+}
+
 /// Refuses anything but reading, before any route is matched, except a
 /// launch: allowed only with `--allow-launch`, as JSON, sent to this machine
 /// and not from another site's page.
 async fn guard(State(app): State<Shared>, mut req: Request, next: Next) -> Response {
+    let changes = !matches!(*req.method(), Method::GET | Method::HEAD);
+    let path = req.uri().path();
+    let mut key_ends = None;
     let caller = match &app.sign_in {
         None => Caller::Local,
-        Some(s) if bearer(req.headers()).is_some() => {
-            let token = bearer(req.headers()).unwrap_or_default();
-            let now = engine::live::now_ms();
-            match app.engine.log().accounts().check_key_at(&token, now).await {
-                Ok(KeyCheck::Works(account, key)) => {
-                    let (ends, agent) = (key.expires_ms, key.agent.clone());
-                    // A person's own command line reads as them; an agent's
-                    // key acts for them, under the agents' rules.
-                    let caller = if key.as_person {
-                        let path = req.uri().path();
-                        if !matches!(*req.method(), Method::GET | Method::HEAD)
-                            && !COMMAND_LINE_MAY.contains(&path)
-                        {
-                            return Fail::Forbidden(
-                                "a command line's login cannot do this, since an agent on the same computer could use it: do it on the web, signed in".into(),
-                            )
-                            .into_response();
-                        }
-                        Caller::CommandLine(account)
-                    } else {
-                        Caller::Agent { account, key }
-                    };
-                    req.extensions_mut().insert(caller);
-                    let mut res = if matches!(*req.method(), Method::GET | Method::HEAD) {
-                        next.run(req).await
-                    } else {
-                        guarded_change(&app, req, next).await
-                    };
-                    // In its last 5 days, every answer says when it ends.
-                    if ends - now <= engine::accounts::KEY_WARNING_MS
-                        && let Ok(v) = HeaderValue::from_str(&ends.to_string())
-                    {
-                        res.headers_mut().insert(KEY_ENDS, v);
-                        if let Ok(v) = HeaderValue::from_str(&agent) {
-                            res.headers_mut().insert("elrio-key-agent", v);
-                        }
-                    }
-                    return res;
+        Some(s) => match identify(&app, req.headers()).await {
+            Ok(Identity::Known(caller)) => {
+                if let Caller::CommandLine(_, key) | Caller::Agent { key, .. } = &caller {
+                    key_ends = Some((key.expires_ms, key.agent.clone()));
                 }
-                Ok(KeyCheck::Ended(key)) => {
-                    let body = serde_json::json!({
-                        "error": format!(
-                            "{}'s key ended on {}, 30 days after it was made: {}",
-                            key.agent,
-                            engine::accounts::day(key.expires_ms),
-                            engine::accounts::renew_with(&s.address, &key.agent),
-                        ),
-                    });
-                    return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
+                if matches!(caller, Caller::CommandLine(..))
+                    && changes
+                    && !COMMAND_LINE_MAY.contains(&path)
+                {
+                    return Fail::Forbidden(
+                        "a command line's login cannot do this, since an agent on the same computer could use it: do it on the web, signed in".into(),
+                    )
+                    .into_response();
                 }
-                Ok(KeyCheck::Unknown) => {
-                    let body = serde_json::json!({
-                        "error": "this agent's key does not work: it was cancelled, or its person was removed. A person makes a new one on the Agents page",
-                    });
-                    return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
-                }
-                Err(e) => return Fail::Internal(e.to_string()).into_response(),
+                caller
             }
-        }
-        Some(_) => {
-            let person = match login::cookie(req.headers(), login::LOGIN_COOKIE) {
-                Some(token) => match app.engine.log().accounts().login(&token).await {
-                    Ok(p) => p,
-                    Err(e) => return Fail::Internal(e.to_string()).into_response(),
-                },
-                None => None,
-            };
-            match person {
-                Some(p) => Caller::Account(p),
-                // Collecting a handed-off key: its code and verifier are the
-                // proof, and the handler acts on nothing else.
-                None if req.uri().path() == "/api/v1/keys/collect" => Caller::Local,
-                None if req.uri().path().starts_with("/api/") => {
-                    let body = serde_json::json!({
-                        "error": "log in first: this elrio serve needs a login",
-                        "sign_in": "/sign-in",
-                    });
-                    return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
-                }
-                None => Caller::Local,
+            Ok(Identity::KeyEnded(key)) => {
+                let body = serde_json::json!({
+                    "error": format!(
+                        "{}'s key ended on {}, 30 days after it was made: {}",
+                        key.agent,
+                        engine::accounts::day(key.expires_ms),
+                        engine::accounts::renew_with(&s.address, &key.agent),
+                    ),
+                });
+                return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
             }
-        }
+            Ok(Identity::KeyUnknown) => {
+                let body = serde_json::json!({
+                    "error": "this agent's key does not work: it was cancelled, or its person was removed. A person makes a new one on the Agents page",
+                });
+                return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
+            }
+            // Collecting a handed-off key: its code and verifier are the
+            // proof, and the handler acts on nothing else.
+            Ok(Identity::NoLogin) if path == "/api/v1/keys/collect" => Caller::Local,
+            Ok(Identity::NoLogin) if path.starts_with("/api/") => {
+                let body = serde_json::json!({
+                    "error": "log in first: this elrio serve needs a login",
+                    "sign_in": "/sign-in",
+                });
+                return (StatusCode::UNAUTHORIZED, Json(body)).into_response();
+            }
+            Ok(Identity::NoLogin) => Caller::Local,
+            Err(e) => return e.into_response(),
+        },
     };
     req.extensions_mut().insert(caller);
-    if matches!(*req.method(), Method::GET | Method::HEAD) {
-        return next.run(req).await;
+    let mut res = if changes {
+        guarded_change(&app, req, next).await
+    } else {
+        next.run(req).await
+    };
+    // In its last 5 days, every answer to a key says when it ends.
+    if let Some((ends, agent)) = key_ends
+        && ends - engine::live::now_ms() <= engine::accounts::KEY_WARNING_MS
+        && let Ok(v) = HeaderValue::from_str(&ends.to_string())
+    {
+        res.headers_mut().insert(KEY_ENDS, v);
+        if let Ok(v) = HeaderValue::from_str(&agent) {
+            res.headers_mut().insert("elrio-key-agent", v);
+        }
     }
-    guarded_change(&app, req, next).await
+    res
 }
 
 /// The header that tells an agent, in its key's last 5 days, when the key
@@ -1254,6 +1269,37 @@ async fn provenance(
     Ok(Json(trace.tree(|r| visible.contains(&r))).into_response())
 }
 
+/// How often an open stream checks that its reader may still have it.
+const ACCESS_CHECK: Duration = Duration::from_secs(2);
+
+/// Resolves once the reader whose request had these headers may no longer see
+/// the run: their login or key ended, their account was removed, or they left
+/// its project. A stream can stay open for days, so checking as it opens is
+/// not enough.
+async fn access_ends(app: Shared, headers: HeaderMap, run: RunId) {
+    if app.sign_in.is_none() {
+        return std::future::pending().await;
+    }
+    let run_id = run.to_string();
+    loop {
+        tokio::time::sleep(ACCESS_CHECK).await;
+        let seen = async {
+            match identify(&app, &headers).await? {
+                Identity::Known(caller) => visible_run(&app, &caller, &run_id).await.map(|_| true),
+                Identity::KeyEnded(_) | Identity::KeyUnknown | Identity::NoLogin => Ok(false),
+            }
+        };
+        match seen.await {
+            Ok(true) => {}
+            Ok(false) | Err(Fail::NotFound(_)) => return,
+            // The database is away: nothing new can be read from it either.
+            Err(e) => {
+                tracing::debug!(%run, error = %e.message(), "could not check a stream's reader");
+            }
+        }
+    }
+}
+
 /// A run's stream: every history entry after the one named in
 /// `Last-Event-ID` (all of them without it), then each new entry and each
 /// new reading of a running step as it is recorded, until the run ends.
@@ -1273,13 +1319,14 @@ async fn events(
     if first.is_empty() {
         return Err(Fail::NotFound(format!("run {run} not found")));
     }
+    let ended = access_ends(app.clone(), headers, run);
     let (tx, rx) = futures::channel::mpsc::unbounded::<SseEvent>();
     tokio::spawn(async move {
         if let Err(e) = stream_run(&app.engine, run, first, after, &tx).await {
             tracing::warn!(%run, error = %e, "a run's stream stopped");
         }
     });
-    let stream = rx.map(Ok::<_, std::convert::Infallible>);
+    let stream = rx.map(Ok::<_, std::convert::Infallible>).take_until(ended);
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
         .into_response())
@@ -1404,25 +1451,33 @@ async fn log_once(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
     Path((run, step)): Path<(String, String)>,
+    headers: HeaderMap,
     Query(q): Query<LogQuery>,
 ) -> Result<Response, Fail> {
     let run = visible_run(&app, &caller, &run).await?.to_string();
-    step_log(app, &run, step_name(&step, None), q).await
+    step_log(app, headers, &run, step_name(&step, None), q).await
 }
 
 async fn log_sample(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
     Path((run, step, sample)): Path<(String, String, String)>,
+    headers: HeaderMap,
     Query(q): Query<LogQuery>,
 ) -> Result<Response, Fail> {
     let run = visible_run(&app, &caller, &run).await?.to_string();
-    step_log(app, &run, step_name(&step, Some(&sample)), q).await
+    step_log(app, headers, &run, step_name(&step, Some(&sample)), q).await
 }
 
 /// A step's log as JSON lines, the same as `elrio logs --json`, kept open
 /// while the step writes when following.
-async fn step_log(app: Shared, run: &str, step: String, q: LogQuery) -> Result<Response, Fail> {
+async fn step_log(
+    app: Shared,
+    headers: HeaderMap,
+    run: &str,
+    step: String,
+    q: LogQuery,
+) -> Result<Response, Fail> {
     let run = parse_run(&app, run).await?;
     find_step(&app, run, &step).await?;
     let attempt = q
@@ -1446,6 +1501,7 @@ async fn step_log(app: Shared, run: &str, step: String, q: LogQuery) -> Result<R
         streams,
         follow: q.follow,
     };
+    let ended = access_ends(app.clone(), headers, run);
     let (tx, rx) = futures::channel::mpsc::unbounded::<String>();
     tokio::spawn(async move {
         let send = |line: LogLine| {
@@ -1499,7 +1555,8 @@ async fn step_log(app: Shared, run: &str, step: String, q: LogQuery) -> Result<R
         };
         send(last);
     });
-    let body = Body::from_stream(rx.map(Ok::<_, std::convert::Infallible>));
+    let lines = rx.map(Ok::<_, std::convert::Infallible>).take_until(ended);
+    let body = Body::from_stream(lines);
     Ok((
         [
             (header::CONTENT_TYPE, "application/x-ndjson"),
@@ -1725,7 +1782,7 @@ async fn add_pipeline(
     let by = caller.by(None)?;
     // From a person's command line, it waits for their click in the browser:
     // an agent on their computer could have asked with the same key.
-    if let Caller::CommandLine(p) = &caller {
+    if let Caller::CommandLine(p, _) = &caller {
         let actions = [Action::PublishVersion];
         let about = format!("add {} {}", req.name, req.version);
         let summary = format!(
@@ -1775,6 +1832,7 @@ async fn add_and_build(
         &req.version,
         None,
         by.clone(),
+        &|spec| welcome(app, spec),
     )
     .await
     .map_err(|e| Fail::Bad(format!("{e:#}")))?;
@@ -1836,6 +1894,16 @@ async fn catalogue_target(app: &App, pipeline: &str) -> Result<crate::launch::Ta
         .map_err(|e| Fail::Bad(format!("{e:#}")))
 }
 
+/// Refuses a pipeline that this server does not run for anyone.
+fn welcome(app: &App, spec: &core_types::spec::Spec) -> Result<(), String> {
+    // On a laptop, a pipeline runs as whoever starts it.
+    if app.sign_in.is_none() {
+        return Ok(());
+    }
+    let process_steps = app.launching.is_some_and(|l| l.process_steps);
+    engine::checks::not_for_a_shared_server(spec, process_steps).map_or(Ok(()), Err)
+}
+
 /// The pipeline a launch names, and its options as `elrio run` takes them.
 /// A samplesheet given as text is kept in the store first.
 /// It reaches only what the person behind it may (ARCHITECTURE.md §19):
@@ -1848,6 +1916,7 @@ async fn launch_args(
 ) -> Result<(crate::launch::Target, crate::launch::LaunchArgs), Fail> {
     let target = catalogue_target(app, &req.pipeline).await?;
     let name = &req.pipeline;
+    welcome(app, &target.spec).map_err(|e| Fail::Bad(format!("{name}: {e}")))?;
     let options =
         crate::launch::options_for(&target.spec).map_err(|e| Fail::Bad(format!("{name}: {e}")))?;
     let seen = seeing_as(app, person_behind(app, by).await?.as_ref()).await?;
@@ -2409,7 +2478,7 @@ async fn launch_preview(
         title: req.title.clone(),
         // Workers have their own machines; only a run here is checked.
         warnings: match app.launching {
-            Some(Launching { workers: true }) => Vec::new(),
+            Some(Launching { workers: true, .. }) => Vec::new(),
             _ => app.engine.memory_warnings(&lock),
         },
         waiting_for,
@@ -2732,9 +2801,9 @@ async fn record_upgrade(
     Json(u): Json<engine::launch::NewUpgrade>,
 ) -> Result<Response, Fail> {
     match &caller {
-        Caller::Account(p) | Caller::CommandLine(p)
+        Caller::Account(p) | Caller::CommandLine(p, _)
             if p.role == core_types::account::Role::Admin => {}
-        Caller::Account(p) | Caller::CommandLine(p) => {
+        Caller::Account(p) | Caller::CommandLine(p, _) => {
             return Err(Fail::Forbidden(format!(
                 "only an admin can upgrade this install, and {}'s role is {}",
                 p.name,
@@ -2772,9 +2841,9 @@ async fn record_install_change(
     Json(c): Json<engine::launch::NewInstallChange>,
 ) -> Result<Response, Fail> {
     match &caller {
-        Caller::Account(p) | Caller::CommandLine(p)
+        Caller::Account(p) | Caller::CommandLine(p, _)
             if p.role == core_types::account::Role::Admin => {}
-        Caller::Account(p) | Caller::CommandLine(p) => {
+        Caller::Account(p) | Caller::CommandLine(p, _) => {
             return Err(Fail::Forbidden(format!(
                 "only an admin can take this install down or bring it back, and {}'s role is {}",
                 p.name,
@@ -2811,7 +2880,7 @@ async fn record_install_change(
 fn key_owner(caller: &Caller) -> Result<&engine::accounts::Account, Fail> {
     match caller {
         // The guard refuses every change from a command line.
-        Caller::Account(p) | Caller::CommandLine(p) => Ok(p),
+        Caller::Account(p) | Caller::CommandLine(p, _) => Ok(p),
         Caller::Agent { .. } => Err(Fail::Forbidden(
             "an agent cannot make or cancel keys, even with its person's: a logged-in person does, on the Agents page".into(),
         )),
@@ -3259,6 +3328,8 @@ async fn start_version_builds(
             "{named:?} is not a pipeline in the catalogue"
         )));
     }
+    let target = catalogue_target(app, &named).await?;
+    welcome(app, &target.spec).map_err(|e| Fail::Bad(format!("{named}: {e}")))?;
     let wanted = crate::commands::version_images(&app.cli, &app.engine, name, version)
         .await
         .map_err(|e| Fail::NotFound(format!("{e:#}")))?;

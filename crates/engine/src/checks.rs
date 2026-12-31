@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 
 use core_types::Name;
 use core_types::exec::RemoteSources;
-use core_types::spec::Spec;
+use core_types::spec::{Spec, SpecEnv};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::resolve::Launch;
+use crate::resolve::{Launch, MayName};
 
 /// One thing wrong with a launch's inputs, with the input or samplesheet
 /// it concerns.
@@ -33,6 +33,42 @@ pub struct LaunchProblem {
 pub struct LaunchProblems {
     pub error: String,
     pub problems: Vec<LaunchProblem>,
+}
+
+/// Why a server with logins does not take a pipeline, whoever launches it
+/// (ARCHITECTURE.md §19). Its author may be neither the person who launches it
+/// nor the one who runs the server, so its steps run only in containers, or
+/// they could read the server's secrets (`process_steps` lets them), and the
+/// files it names are in its own folder or in S3. Those its samplesheets'
+/// rows name are checked as they are read ([`MayName`]).
+pub fn not_for_a_shared_server(spec: &Spec, process_steps: bool) -> Option<String> {
+    let outside = |path: &str| {
+        (!path.starts_with("s3://") && crate::resolve::leads_outside(Path::new(path)))
+            .then(|| crate::resolve::not_in_folder(path))
+    };
+    for (name, input) in &spec.inputs {
+        if let Some(why) = input.path.as_deref().and_then(outside) {
+            return Some(format!("input {name}: {why}"));
+        }
+    }
+    for (name, table) in &spec.tables {
+        if let Some(why) = table.path.as_deref().and_then(outside) {
+            return Some(format!("samplesheet {name}: {why}"));
+        }
+    }
+    for (name, step) in &spec.steps {
+        let why = match &step.env {
+            SpecEnv::Pixi(folder) => outside(folder),
+            SpecEnv::Process {} if !process_steps => Some(
+                "it runs without a container, so it could read the server's own files and passwords, and this server doesn't allow that. Give the step a container or a pixi folder. If you trust everyone who writes pipelines for this server, start elrio serve with --allow-process-steps".to_owned(),
+            ),
+            SpecEnv::Process {} | SpecEnv::Container { .. } => None,
+        };
+        if let Some(why) = why {
+            return Some(format!("step {name}: {why}"));
+        }
+    }
+    None
 }
 
 /// Every problem with `launch`'s inputs. Launch locations are relative to
@@ -87,8 +123,7 @@ pub fn check_launch(
             problem(None, format!("samplesheet {name} must be given"));
             continue;
         };
-        let s3_only =
-            launch.s3_only && (launch.tables.contains_key(name) || location.starts_with("s3://"));
+        let may_name = MayName::of(launch, name, &location);
         let (bytes, dir) = match sheet(&location, &base, remote) {
             Ok(got) => got,
             Err(m) => {
@@ -170,14 +205,8 @@ pub fn check_launch(
                     continue;
                 }
                 let location = dir.locate(value);
-                if s3_only && !location.starts_with("s3://") {
-                    problem(
-                        Some(sample.clone()),
-                        format!(
-                            "{sample}'s {col} file {}",
-                            crate::resolve::not_from_s3(value)
-                        ),
-                    );
+                if let Some(why) = may_name.refuses(value, matches!(dir, SheetDir::S3(_))) {
+                    problem(Some(sample.clone()), format!("{sample}'s {col} file {why}"));
                     files.with.push(line);
                     continue;
                 }

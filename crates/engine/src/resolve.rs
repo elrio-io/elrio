@@ -109,8 +109,8 @@ pub struct Launch {
     /// launch was made, not the spec's folder.
     pub base: PathBuf,
     /// Takes files only from S3, and from the pipeline's own folder: set on
-    /// a server with logins (ARCHITECTURE.md §19), whose disk is not the
-    /// launching person's to read.
+    /// a server with logins (ARCHITECTURE.md §19), whose disk is neither the
+    /// launching person's to read nor the pipeline's author's.
     pub s3_only: bool,
     /// S3 folders whoever launches it may not read, which the caller's
     /// `RemoteSources` refuses (ARCHITECTURE.md §18).
@@ -120,6 +120,67 @@ pub struct Launch {
 /// Why a location is refused with [`Launch::s3_only`].
 pub(crate) fn not_from_s3(location: &str) -> String {
     format!("{location}: only s3:// files can be used on this server, not files on its own disk")
+}
+
+/// Why a file a pipeline names is refused with [`Launch::s3_only`].
+pub(crate) fn not_in_folder(location: &str) -> String {
+    format!(
+        "{location} is outside the pipeline's folder, and on this server a pipeline can use only the files in its own folder and s3:// files"
+    )
+}
+
+/// Whether a path in a pipeline's folder leads out of it. The path alone
+/// tells, because a catalogue version holds no links.
+pub(crate) fn leads_outside(path: &Path) -> bool {
+    use std::path::Component;
+    let mut depth = 0_usize;
+    for c in path.components() {
+        match c {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir if depth > 0 => depth -= 1,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    false
+}
+
+/// Which files a samplesheet's rows may name.
+pub(crate) enum MayName {
+    Any,
+    /// `s3://` files, for a samplesheet given at launch or kept in S3.
+    S3,
+    /// Also those in the pipeline's folder, for its own samplesheet: this
+    /// one's folder, relative to the pipeline's.
+    Own(PathBuf),
+}
+
+impl MayName {
+    /// For the samplesheet of `table`, read from `location`.
+    pub(crate) fn of(launch: &Launch, table: &Name, location: &str) -> Self {
+        if !launch.s3_only {
+            Self::Any
+        } else if launch.tables.contains_key(table) || location.starts_with("s3://") {
+            Self::S3
+        } else {
+            let folder = Path::new(location).parent().unwrap_or(Path::new(""));
+            Self::Own(folder.to_owned())
+        }
+    }
+
+    /// Why a row may not name `file`; `in_s3` when relative names are looked
+    /// up beside a samplesheet in S3.
+    pub(crate) fn refuses(&self, file: &str, in_s3: bool) -> Option<String> {
+        if file.starts_with("s3://") {
+            return None;
+        }
+        match self {
+            Self::Any => None,
+            Self::S3 if in_s3 && !file.contains("://") && !Path::new(file).is_absolute() => None,
+            Self::S3 => Some(not_from_s3(file)),
+            Self::Own(folder) => leads_outside(&folder.join(file)).then(|| not_in_folder(file)),
+        }
+    }
 }
 
 /// The largest samplesheet read from S3.
@@ -312,15 +373,13 @@ pub fn resolve_launch(
     let mut samplesheets = BTreeMap::new();
     for (name, table) in &spec.tables {
         let (location, base) = locate(launch.tables.get(name), &table.path);
-        // The files a pipeline's own table names are the pipeline's.
-        let s3_only =
-            launch.s3_only && (launch.tables.contains_key(name) || location.starts_with("s3://"));
+        let may_name = MayName::of(launch, name, &location);
         let (resolved, sheet, read_from) = read_table(
             name,
             table,
             &location,
             &base,
-            s3_only,
+            &may_name,
             &mut sources,
             &mut bindings,
         )?;
@@ -479,7 +538,7 @@ fn read_table<'a>(
     spec: &'a TableSpec,
     location: &str,
     base: &Path,
-    s3_only: bool,
+    may_name: &MayName,
     sources: &mut BTreeMap<SourceId, SourcePin>,
     bindings: &mut Bindings<'_>,
 ) -> Result<(ResolvedTable, Sheet<'a>, String), ResolveError> {
@@ -578,10 +637,8 @@ fn read_table<'a>(
                             "{key}.{col}: only local paths and s3:// URLs are supported; download {v:?} first"
                         )));
                     }
-                    let relative_to_s3 =
-                        matches!(dir, SheetDir::S3(_)) && !Path::new(v).is_absolute();
-                    if s3_only && !v.starts_with("s3://") && !relative_to_s3 {
-                        return Err(err(format!("{key}.{col}: {}", not_from_s3(v))));
+                    if let Some(why) = may_name.refuses(v, matches!(dir, SheetDir::S3(_))) {
+                        return Err(err(format!("{key}.{col}: {why}")));
                     }
                     let n = counts.entry(col).or_default();
                     let id = SourceId::table_file(name, &key, col, *n);

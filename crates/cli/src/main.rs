@@ -343,6 +343,12 @@ enum Command {
         /// https://elrio.example.com.
         #[arg(long, requires = "sign_in")]
         address: Option<String>,
+        /// Let launched pipelines run steps without a container on a server
+        /// with logins. Such a step can read what the server can, its
+        /// passwords included, so use it only if you trust everyone who
+        /// writes its pipelines; off by default.
+        #[arg(long, requires = "allow_launch")]
+        allow_process_steps: bool,
         /// The sign-in service is this Amazon Cognito user pool, such as
         /// eu-west-1_AbCdEf123: adding an account on the Accounts page makes
         /// its Cognito user, which emails an invite.
