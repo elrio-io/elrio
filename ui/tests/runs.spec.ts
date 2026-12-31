@@ -571,6 +571,15 @@ test("a_run_that_left_the_list_a_moment_ago_is_not_moved", async ({ page }) => {
   expect(asked).toEqual([]);
 });
 
+test("the_list_of_projects_stays_on_the_screen_of_a_tablet", async ({ page }) => {
+  await page.setViewportSize({ width: 780, height: 1000 });
+  await page.goto("/");
+  await tick(page, fixture().runs.wide_ok).check();
+  await page.getByRole("button", { name: "Move to a project" }).click();
+  const list = await page.getByRole("list", { name: "Projects" }).boundingBox();
+  expect((list?.x ?? 0) + (list?.width ?? 999)).toBeLessThanOrEqual(780);
+});
+
 test("ticked_runs_move_to_a_project_and_back", async ({ page }) => {
   test.setTimeout(90_000);
   // Its own runs, because moving one is kept in its history for good.

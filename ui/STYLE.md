@@ -79,10 +79,11 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 | `Chips` | Filters that choose one of a few, such as "All 96 / Failed 3" |
 | `Picker` | A small list to choose one thing from, for a toolbar; what is chosen stands out. Without a first entry that chooses nothing, one is always chosen, such as a version |
 | `FilterMenu` | A button that opens a list to tick several things in, such as the statuses a table is narrowed to, each with how many rows it would give. The button says what is chosen. With `any`, one of them is chosen, such as a date; with `plain`, the button keeps its name, as for a table's columns |
+| `SearchBox` | Searches a list, once the typing pauses |
 | `Tabs` | The parts of one thing's page, each with its own address |
 | `Facts` | What is known about one thing, a label and its value to a line |
-| `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; where there is no room for columns, as on a phone, each row is a block with its labels, and a column's `narrow` says which heads it. A `wide` one, with many columns, needs more room before it shows them |
-| `DataTable` | A long list, such as the runs: headings that order it, columns to choose, rows to tick, and pages, with the headings and the pages always in view. The server orders and pages. On a phone each row is a block with its labels, and the order is a list. Use `ScrollTable` for a list that is short or all there |
+| `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; where there is no room for columns, as on a phone, each row is a block with its labels, and a column's `narrow` says which heads it. |
+| `DataTable` | A long list, such as the runs: headings that order it, columns to choose, rows to tick, and pages, with the headings and the pages always in view. Whoever gives it the rows orders and pages them; without `pages` it has no page buttons. On a phone each row is a block with its labels, and the order is a list. Use `ScrollTable` for a list that is short or all there |
 | `StepRows` | One row per step with its state, a progress bar, counts and time; a row leads to more about the step |
 | `ProgressBar` | A thin bar of done, running and failed parts |
 | `Field` | A label, a hint, the input, and its problems |

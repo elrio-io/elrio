@@ -26,7 +26,6 @@ import {
 } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
 import { agreedBy, day, dayOnly, duration, pipelineName, toneOf, toneOfVerdict, VERDICT, verdictWords, who } from "../lib/format";
-import { cx } from "../lib/cx";
 import { SIGN_OFF, STARTED, STATE, useRunFilters } from "../lib/runFilters";
 import { useOpen } from "../lib/useOpen";
 import { Loading, Problem } from "./common";
@@ -35,7 +34,8 @@ import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
 import { DataTable, type DataColumn } from "./ui/DataTable";
-import { FilterMenu, OPEN_LIST } from "./ui/FilterMenu";
+import { FilterMenu, openList } from "./ui/FilterMenu";
+import { SearchBox } from "./ui/SearchBox";
 
 const dateClass = "min-w-0 rounded-md border border-line-strong bg-surface px-2 py-1 text-sm text-ink";
 
@@ -56,39 +56,6 @@ function progress(r: RunSummary): string {
   if (s.failed) parts.push(`${s.failed} failed`);
   if (s.cancelled) parts.push(`${s.cancelled} cancelled`);
   return parts.join(", ");
-}
-
-/** Asks for what is typed once the typing pauses. */
-function Search({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const [text, setText] = useState(value);
-  // What this box asked for last: another value came from elsewhere, such as
-  // "Clear all".
-  const sent = useRef(value);
-  const change = useRef(onChange);
-  change.current = onChange;
-  useEffect(() => {
-    if (value === sent.current) return;
-    sent.current = value;
-    setText(value);
-  }, [value]);
-  useEffect(() => {
-    if (text.trim() === sent.current) return;
-    const wait = setTimeout(() => {
-      sent.current = text.trim();
-      change.current(sent.current);
-    }, 300);
-    return () => clearTimeout(wait);
-  }, [text]);
-  return (
-    <input
-      type="search"
-      aria-label="Search by name or title"
-      placeholder="Search name or title"
-      value={text}
-      onChange={(e) => setText(e.target.value)}
-      className="min-w-0 flex-1 basis-32 rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm text-ink"
-    />
-  );
 }
 
 /** Its name, with the version in grey: many rows have the same name. */
@@ -187,7 +154,7 @@ function WithTicked({
   onMoved: (m: Moved) => void;
   onClear: () => void;
 }) {
-  const { open, setOpen, box, button } = useOpen();
+  const { open, setOpen, toggle, end, box, button } = useOpen();
   const [busy, setBusy] = useState(false);
   // The one that ran first is on the left of the comparison.
   const [a, b] = [...ticked].sort((x, y) => (x.started_ms ?? 0) - (y.started_ms ?? 0));
@@ -220,13 +187,13 @@ function WithTicked({
             type="button"
             aria-expanded={open}
             disabled={busy}
-            onClick={() => setOpen(!open)}
+            onClick={toggle}
             className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 py-1.5 font-medium text-ink hover:bg-subtle disabled:opacity-50"
           >
             {busy ? "Moving" : "Move to a project"} <span aria-hidden="true">▾</span>
           </button>
           {open && (
-            <ul aria-label="Projects" className={cx(OPEN_LIST, "sm:right-auto sm:left-0")}>
+            <ul aria-label="Projects" className={openList(end)}>
               {[...projects.map((p) => ({ key: p.key, name: p.name })), { key: "", name: undefined }].map((p) => (
                 <li key={p.key}>
                   <button type="button" onClick={() => void move(p.key, p.name)} className="w-full rounded-md px-2 py-1.5 text-left wrap-anywhere hover:bg-subtle">
@@ -604,7 +571,7 @@ export function RunList({
     <div className="grid gap-3">
       <NotUpdating late={list.late ?? counts.late} />
       <div role="search" aria-label="Filter the runs" className="flex flex-wrap items-center gap-2 text-sm">
-        <Search key={cleared} value={f.search} onChange={(search) => set({ search })} />
+        <SearchBox key={cleared} label="Search by name or title" placeholder="Search name or title" value={f.search} onChange={(search) => set({ search })} />
         <FilterMenu
           label="Status"
           chosen={f.status}

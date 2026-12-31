@@ -18,6 +18,7 @@ import { Picker } from "../components/ui/Picker";
 import { ProgressBar } from "../components/ui/ProgressBar";
 import { FilterMenu } from "../components/ui/FilterMenu";
 import { DataTable } from "../components/ui/DataTable";
+import { SearchBox } from "../components/ui/SearchBox";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { Tabs } from "../components/ui/Tabs";
 import { Split } from "../components/ui/Split";
@@ -141,7 +142,6 @@ export function StyleGuide() {
         >
           <ScrollTable
             label="Tasks"
-            wide
             rows={rows}
             rowKey={(r) => r.sample}
             columns={[
@@ -200,6 +200,7 @@ export function StyleGuide() {
           />
         </Card>
         <div className="flex flex-wrap gap-2 text-sm">
+          <SearchBox label="Search by name or title" placeholder="Search name or title" value="" onChange={() => {}} />
           <FilterMenu label="Pipeline" chosen={[]} onChange={() => {}} choices={[{ value: "rnaseq", label: "rnaseq", count: 12 }]} />
           <FilterMenu
             label="Status"

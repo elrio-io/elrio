@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from "react";
 
 export function useOpen() {
   const [open, setOpen] = useState(false);
+  /** Whether the list lines up with the button's right side, because on that
+   * side of it there is no room. */
+  const [end, setEnd] = useState(false);
   /** Around the button and the list. */
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -27,5 +30,12 @@ export function useOpen() {
       document.removeEventListener("keydown", escape);
     };
   }, [open]);
-  return { open, setOpen, box, button };
+  /** Opens it, or closes it. */
+  const toggle = () => {
+    const at = button.current?.getBoundingClientRect();
+    // The list is 16rem wide.
+    setEnd(!!at && at.left + 272 > window.innerWidth);
+    setOpen(!open);
+  };
+  return { open, setOpen, toggle, end, box, button };
 }

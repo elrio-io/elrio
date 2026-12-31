@@ -1,7 +1,7 @@
 // What a list of runs is narrowed by, kept in the page's address, so that a
 // narrowed list can be bookmarked or sent to someone.
-import { useSearchParams } from "react-router";
 import type { Order } from "../components/ui/DataTable";
+import { orderOf, orderWord, pageOf, sizeOf, useAddress } from "./address";
 import type { RunQuery, RunSummary, Verdict } from "../api/client";
 
 export const STATE: Record<RunSummary["state"], string> = {
@@ -22,7 +22,6 @@ const DAYS: Record<keyof typeof STARTED, number> = { today: 1, "7-days": 7, "30-
 /** The columns that the server orders runs by. */
 const ORDERS = ["name", "title", "pipeline", "project", "analysis", "state", "started_by", "started", "ended", "took"];
 const NEWEST: Order = { by: "started", down: true };
-export const PAGE_SIZES = [25, 50, 100];
 
 /** Those that take several values, and those that take one. */
 const LISTS = ["status", "pipeline", "version", "project", "sign-off", "by"] as const;
@@ -80,40 +79,16 @@ function asked(f: Filters): RunQuery {
   };
 }
 
-function readOrder(at: URLSearchParams): Order {
-  const word = at.get("order") ?? "";
-  const down = word.startsWith("-");
-  const by = down ? word.slice(1) : word;
-  return ORDERS.includes(by) ? { by, down } : NEWEST;
-}
-
 /** `pipeline`, where the page is about one, always narrows the list. */
 export function useRunFilters(pipeline?: string) {
-  const [at, setAt] = useSearchParams();
+  const [at, put] = useAddress();
   const filters = read(at, pipeline);
-  const order = readOrder(at);
-  const page = Math.max(1, Math.floor(Number(at.get("page"))) || 1);
-  const size = PAGE_SIZES.find((n) => String(n) === at.get("rows")) ?? 50;
+  const order = orderOf(at.get("order"), ORDERS, NEWEST);
+  const page = pageOf(at.get("page"));
+  const size = sizeOf(at.get("rows"), 50);
+  const usual = orderWord(order) === orderWord(NEWEST);
   // Any change but of the page itself starts at the first page again.
-  const change = (some: Partial<Record<FilterName | "order" | "rows" | "page", string | string[]>>) =>
-    setAt(
-      (old) => {
-        const next = new URLSearchParams(old);
-        next.delete("page");
-        for (const [k, v] of Object.entries(some)) {
-          const all = (Array.isArray(v) ? v : [v ?? ""]).filter(Boolean);
-          // One value keeps its place in the address.
-          if (all.length === 1) next.set(k, all[0] ?? "");
-          else {
-            next.delete(k);
-            for (const one of all) next.append(k, one);
-          }
-        }
-        return next;
-      },
-      // Going back leaves the list, and doesn't undo its filters one by one.
-      { replace: true },
-    );
+  const change = (some: Partial<Record<FilterName | "order" | "rows" | "page", string | string[]>>) => put({ page: "", ...some });
   return {
     filters,
     order,
@@ -121,9 +96,9 @@ export function useRunFilters(pipeline?: string) {
     size,
     query: asked(filters),
     /** What the server calls the order; nothing for the usual one. */
-    asked: order.by === NEWEST.by && order.down ? undefined : `${order.down ? "-" : ""}${order.by}`,
+    asked: usual ? undefined : orderWord(order),
     set: (some: Partial<Filters>) => change(some),
-    setOrder: (o: Order) => change({ order: o.by === NEWEST.by && o.down ? "" : `${o.down ? "-" : ""}${o.by}` }),
+    setOrder: (o: Order) => change({ order: orderWord(o) === orderWord(NEWEST) ? "" : orderWord(o) }),
     setPage: (n: number) => change({ page: n > 1 ? String(n) : "" }),
     setSize: (n: number) => change({ rows: n === 50 ? "" : String(n) }),
     clear: () => change(Object.fromEntries([...LISTS, ...ONES].map((n) => [n, ""]))),

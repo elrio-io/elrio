@@ -12,7 +12,8 @@ web reports open in the page. For other files, such as a PDF, press **Download**
 A long table shows its first 1,000 rows. Download it to see the rest.
 
 Files that a step made for the next one, such as trimmed reads, are under the **Results**
-tab. You can search them by name.
+tab. Search them by name or step, or press **Step** to see only the files of the steps you
+choose. Press a column's heading to order them, such as **Size** to find the largest.
 
 If a report has blank parts, it is trying to load something from the internet. elrio
 blocks that, because a report can contain code that sends your data elsewhere. Download

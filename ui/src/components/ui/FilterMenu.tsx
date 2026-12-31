@@ -7,9 +7,12 @@ import { useOpen } from "../../lib/useOpen";
 import { Button } from "./Button";
 
 /** A list that opens under its button, and along the bottom of a phone, where
- * it would run off the side. It still needs a side to line up with. */
-export const OPEN_LIST =
+ * it would run off the side. */
+const LIST =
   "fixed inset-x-2 bottom-2 z-30 max-h-box-tall overflow-y-auto rounded-lg border border-line-strong bg-surface p-1.5 text-sm shadow-lg sm:absolute sm:top-full sm:bottom-auto sm:mt-1 sm:w-64";
+
+/** The same, lined up with the button's right side for want of room, or its left. */
+export const openList = (end: boolean) => cx(LIST, end ? "sm:right-0 sm:left-auto" : "sm:right-auto sm:left-0");
 
 export interface Choice {
   value: string;
@@ -46,11 +49,8 @@ export function FilterMenu({
   /** Under the choices, such as two dates to fill in. */
   children?: ReactNode;
 }) {
-  const { open, setOpen, box, button } = useOpen();
+  const { open, toggle: openOrClose, end, box, button } = useOpen();
   const [find, setFind] = useState("");
-  /** Whether the list lines up with the button's right side, for want of room
-   * on that side. */
-  const [end, setEnd] = useState(false);
   const id = useId();
   // What an address asks for is shown, though nothing here offers it.
   const unknown = chosen.filter((v) => !choices.some((c) => c.value === v)).map((value): Choice => ({ value, label: value }));
@@ -59,11 +59,8 @@ export function FilterMenu({
   const used = !plain && chosen.length > 0;
   const shown = all.filter((c) => c.label.toLowerCase().includes(find.trim().toLowerCase()));
   const toggle = () => {
-    const at = button.current?.getBoundingClientRect();
-    // The list is 16rem wide.
-    setEnd(!!at && at.left + 272 > window.innerWidth);
     setFind("");
-    setOpen(!open);
+    openOrClose();
   };
   const row = "flex items-center gap-2 rounded-md px-2 py-1.5 hover:bg-subtle";
   return (
@@ -87,10 +84,7 @@ export function FilterMenu({
           id={id}
           role="group"
           aria-label={label}
-          className={cx(
-            OPEN_LIST,
-            end ? "sm:right-0 sm:left-auto" : "sm:right-auto sm:left-0",
-          )}
+          className={openList(end)}
         >
           {all.length >= MANY && !plain && (
             <input

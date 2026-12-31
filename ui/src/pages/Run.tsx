@@ -548,7 +548,13 @@ export function Run() {
   const navigate = useNavigate();
   const [at] = useSearchParams();
   const search = at.toString();
-  const view = useFetch(`run:${run}`, (signal) => getRun(run, signal));
+  const fetched = useFetch(`run:${run}`, (signal) => getRun(run, signal));
+  // The address changes from the run's ID to its name once that is known. It
+  // is the same run, so it stays on the page while it is asked for again.
+  const last = useRef<RunView>(undefined);
+  if (fetched.data) last.current = fetched.data;
+  const same = [last.current?.run_id, last.current?.number?.toLowerCase()].includes(run);
+  const view = { ...fetched, data: fetched.data ?? (same ? last.current : undefined) };
   const projects = useFetch("projects", (signal) => listProjects(signal));
   const analyses = useFetch("analyses", (signal) => listAnalyses(signal));
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));

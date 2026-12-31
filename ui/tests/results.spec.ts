@@ -2,7 +2,7 @@
 import { createSocket } from "node:dgram";
 import { expect, test, type Page } from "@playwright/test";
 import { tableOf } from "../src/lib/table";
-import { fixture, noBrowserErrors } from "./fixture";
+import { fixture, noBrowserErrors, runAt } from "./fixture";
 
 /** Opens one of the results of the run that made one of each kind. */
 async function open(page: Page, name: string) {
@@ -28,11 +28,110 @@ test("a_runs_page_lists_its_end_results_by_their_file_names", async ({ page }) =
   await expect(between.getByRole("link", { name: "model.rds", exact: true })).toBeVisible();
   await between.getByLabel("Search files").fill("DRAW");
   await expect(between).toContainText("No file matches.");
+  await expect(between.locator('[data-field="files"]')).toHaveText("0 of 1 file");
   await between.getByLabel("Search files").fill("fit");
   await expect(between.locator("[data-result]")).toHaveCount(1);
   const [download] = await Promise.all([page.waitForEvent("download"), results.getByRole("link", { name: "Download volcano.png" }).click()]);
   expect(download.suggestedFilename()).toBe("volcano.png");
   expect(errors).toEqual([]);
+});
+
+test("a_runs_files_are_ordered_filtered_by_step_and_come_in_pages", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  await page.goto(`/runs/${runAt("wide_ok")}?tab=results`);
+  const between = page.locator('[data-field="files-between"]');
+  const files = between.locator("[data-result]");
+  const names = () => files.evaluateAll((rows) => rows.map((r) => r.querySelector("a")?.textContent ?? ""));
+  const head = (name: string) => between.getByRole("columnheader", { name, exact: true });
+  await expect(between.locator('[data-field="files"]')).toHaveText("288 files");
+  await expect(files).toHaveCount(25);
+  await expect(between.locator('[data-field="shown"]')).toHaveText("1 to 25 of 288");
+  // In the order the steps run in, until a heading is pressed.
+  await expect(head("Made by")).toHaveAttribute("aria-sort", "ascending");
+  const first = await files.first().getAttribute("data-result");
+  await between.getByRole("button", { name: "Next" }).click();
+  await expect(between.locator('[data-field="shown"]')).toHaveText("26 to 50 of 288");
+  await expect(files.first()).not.toHaveAttribute("data-result", first ?? "");
+  await head("File").getByRole("button").click();
+  await expect(head("File")).toHaveAttribute("aria-sort", "ascending");
+  await expect(between.locator('[data-field="shown"]')).toHaveText("1 to 25 of 288");
+  const sorted = await names();
+  expect(sorted).toEqual([...sorted].sort(new Intl.Collator("en", { numeric: true }).compare));
+  // One step's files, and how many each has.
+  await between.getByRole("button", { name: /^Step/ }).click();
+  const steps = between.getByRole("group", { name: "Step" }).locator("label");
+  await expect(steps).toHaveCount(2);
+  await expect(steps.nth(1)).toContainText("96");
+  const step = (await steps.nth(1).locator("span").first().textContent()) ?? "";
+  await steps.nth(1).click();
+  await expect(between.locator('[data-field="files"]')).toHaveText("96 of 288 files");
+  for (const made of await files.evaluateAll((rows) => rows.map((r) => r.getAttribute("data-result")))) expect(made?.startsWith(step)).toBe(true);
+  // It is the same after opening a file and going back.
+  await page.keyboard.press("Escape");
+  await files.first().getByRole("link").first().click();
+  await expect(between).toHaveCount(0);
+  await page.goBack();
+  await expect(between.locator('[data-field="files"]')).toHaveText("96 of 288 files");
+  await expect(head("File")).toHaveAttribute("aria-sort", "ascending");
+  // The end results on the same page keep their own order.
+  const end = page.locator('[data-field="results"]');
+  await expect(end.getByRole("columnheader", { name: "Made by" })).toHaveAttribute("aria-sort", "descending");
+  await between.getByRole("button", { name: "Clear all" }).click();
+  await expect(between.locator('[data-field="files"]')).toHaveText("288 files");
+  expect(errors).toEqual([]);
+});
+
+test("clear_all_also_drops_a_search_of_files_still_being_typed", async ({ page }) => {
+  await page.goto(`/runs/${runAt("wide_ok")}?tab=results&files-step=trim`);
+  const between = page.locator('[data-field="files-between"]');
+  await expect(between.locator('[data-field="files"]')).toHaveText(/^\d+ of 288 files$/);
+  const search = between.getByLabel("Search files");
+  await page.clock.install();
+  await search.fill("liver");
+  await between.getByRole("button", { name: "Clear all" }).click();
+  await page.clock.runFor(1_000);
+  await expect(search).toHaveValue("");
+  await expect(between.locator('[data-field="files"]')).toHaveText("288 files");
+});
+
+test("the_next_page_starts_at_its_top", async ({ page }) => {
+  const between = page.locator('[data-field="files-between"]');
+  const files = between.locator("[data-result]");
+  for (const [width, height] of [[1280, 700], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto(`/runs/${runAt("wide_ok")}?tab=results`);
+    await expect(files).toHaveCount(25);
+    await files.last().scrollIntoViewIfNeeded();
+    await between.getByRole("button", { name: "Next" }).click();
+    await expect(between.locator('[data-field="shown"]')).toHaveText("26 to 50 of 288");
+    // Its first file is in sight, and nothing lies over it.
+    const link = files.first().getByRole("link").first();
+    await expect
+      .poll(() =>
+        link.evaluate((a) => {
+          const { left, top, height } = a.getBoundingClientRect();
+          return a.contains(document.elementFromPoint(left + 5, top + height / 2));
+        }),
+      )
+      .toBe(true);
+  }
+});
+
+test("files_are_ordered_by_size_with_folders_last", async ({ page }) => {
+  await page.goto("/runs/plots-1");
+  const results = page.locator('[data-field="results"]');
+  const sizes = () => results.locator("[data-result]").evaluateAll((rows) => rows.map((r) => (r.querySelector("td:nth-child(3)")?.lastElementChild?.textContent ?? "").trim()));
+  const bytes = (s: string) => Number.parseFloat(s) * (s.endsWith("KiB") ? 1024 : 1);
+  const size = results.getByRole("columnheader", { name: "Size" });
+  for (const way of ["descending", "ascending"]) {
+    await size.getByRole("button").click();
+    await expect(size).toHaveAttribute("aria-sort", way);
+    const all = await sizes();
+    expect(all.at(-1)).toBe("folder");
+    const files = all.slice(0, -1).map(bytes);
+    expect(new Set(files).size).toBeGreaterThan(1);
+    expect(files).toEqual([...files].sort((a, b) => (way === "ascending" ? a - b : b - a)));
+  }
 });
 
 test("a_run_that_failed_lists_no_end_results", async ({ page }) => {
