@@ -716,6 +716,7 @@ export function Run() {
             <Menu
               items={[
                 ...(canEdit ? [{ label: "Edit details", onChoose: () => setPanel("details") }] : []),
+                { label: "Compare with another run", onChoose: () => navigate(`${runAddress(v)}/compare`) },
                 { label: "Copy the run's address", onChoose: () => void copyAddress() },
               ]}
             />

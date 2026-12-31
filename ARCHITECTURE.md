@@ -1864,6 +1864,7 @@ for anything missing and 400 for a malformed id.
 | `GET /api/v1/runs/{run}` | `RunView`; `order` has its steps in the order the history first names them, and `numbers` the numbers of the other runs it names, of those the caller sees |
 | `GET /api/v1/runs/{run}/graph` | `PipelineGraph` of the files that the run ran with, from its own snapshot; no nodes for a spec file run directly, or when the snapshot is gone |
 | `GET /api/v1/runs/{run}/history` | `RunHistory`: what people and agents did to the run, newest first (below) |
+| `GET /api/v1/runs/{run}/compare/{other}` | `RunComparison`: two runs step by step, as `elrio --json compare` (§16.6) |
 | `GET /api/v1/runs/{run}/events` | Server-Sent Events: `entry` (id = `seq`, resumable with `Last-Event-ID`), `reading`, `waiting` (`StreamWaiting`: the steps that wait for a worker machine, each time that changes), and a comment every 15 s |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/log` | a log, streamed; `?attempt=&stream=&follow=` |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/readings` | an attempt's readings |
@@ -2408,10 +2409,30 @@ Same task hash: compare output digests (or `normalised_digest`); a
 difference is "differs though nothing changed". Different task hash: diff
 the identities field by field (image, argv, inputs by name, params,
 outputs). It also shows requested CPUs and memory (from `AttemptMeasured`),
-outside the fingerprint, and warns when a differing file contains its run's
-date or a gzip header stamped then. Read-only. Exit 0 only when both runs
-have the same steps and each is same or reused; 1 when any step differs or
-is in only one run; 2 when a run is not found. `elrio verify`
+outside the fingerprint, and warns when a file that differs though nothing
+changed contains its run's date or a gzip header stamped then. A changed
+input names the steps that made what differs in it (`made_by`), found by the
+files' digests; a file inside a step's folder is not found that way. Two steps
+can make the same file, so only steps that the pipeline has that input come from
+are named; for a spec file run directly, which keeps no copy of its pipeline, a
+file that several steps made names none. A step
+that gave no result in one run or in both is `unfinished`, with how it ended
+in each (`a_state`, `b_state`), and its `changes` come from the two pipelines'
+definitions of it, where both runs keep one. A step that a decision left out of
+a run counts as not in it, and so do the steps skipped after it; one skipped
+after a failure, however far back, is `unfinished`. A run that was cancelled or
+lost names only the steps it came to. The rest come from its pipeline or the
+other run, and `may_have_more` names a run whose history leaves it unknown
+whether there are others. Read-only. Exit 0 only when both runs have the same steps and
+each is same or reused; 1 when any step differs, did not finish or is in only
+one run, or when some may be missing; 2 when a run is not found. `GET /api/v1/runs/{run}/compare/{other}`
+answers the same report as `RunComparison`, with run numbers, for the page
+`/runs/{run}/compare/{other}`; `/runs/{run}/compare` is where the other run
+is chosen. The page adds from the two `RunView`s which files and settings
+differ. Only an equal plan hash lets it say that everything that went in was the
+same: a run's history has where its samplesheet was, and not the rows, so
+otherwise the page says that they are not compared. The caller must see both runs, and the server searches at most 32 MB
+of files for the warnings, because a person is waiting. `elrio verify`
 and `TaskVerified` writes are removed.
 
 ### 16.7 `elrio runs`

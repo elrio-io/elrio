@@ -193,6 +193,9 @@
     "run_choices": {
       "$ref": "#/$defs/RunChoices"
     },
+    "run_comparison": {
+      "$ref": "#/$defs/RunComparison"
+    },
     "run_counts": {
       "$ref": "#/$defs/RunCounts"
     },
@@ -272,6 +275,7 @@
     "images_building",
     "run_history",
     "run_graph",
+    "run_comparison",
     "version_images",
     "build",
     "request_answer",
@@ -1087,6 +1091,114 @@
       ]
     },
     "Change": {
+      "description": "One way two task identities differ, in plain words.",
+      "oneOf": [
+        {
+          "description": "The container image, or between a container and process mode.",
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            },
+            "b": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "program"
+            }
+          },
+          "required": [
+            "type",
+            "a",
+            "b"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "command"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "An input's files, or its name, list or staging.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/Name"
+            },
+            "type": {
+              "type": "string",
+              "const": "input"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "b": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            },
+            "type": {
+              "type": "string",
+              "const": "param"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "outputs"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "The sandbox or the identity rules themselves.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "sandbox"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "Change2": {
       "description": "Adds an account that may log in (ARCHITECTURE.md §19).\nWhich of `elrio cloud up` or `down` to keep in the install's history.",
       "oneOf": [
         {
@@ -3103,7 +3215,7 @@
           "$ref": "#/$defs/Actor"
         },
         "change": {
-          "$ref": "#/$defs/Change"
+          "$ref": "#/$defs/Change2"
         },
         "ts_ms": {
           "description": "When, in milliseconds since the Unix epoch.",
@@ -3944,7 +4056,7 @@
       "type": "object",
       "properties": {
         "change": {
-          "$ref": "#/$defs/Change"
+          "$ref": "#/$defs/Change2"
         },
         "version": {
           "description": "The version the server runs.",
@@ -4045,6 +4157,45 @@
         "domain"
       ]
     },
+    "OutputComparison": {
+      "type": "object",
+      "properties": {
+        "a": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "b": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "same": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "description": "Signs that the output can never reproduce, such as its run's date.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "same",
+        "warnings"
+      ]
+    },
     "OutputKind": {
       "type": "string",
       "enum": [
@@ -4087,6 +4238,52 @@
         "size",
         "kind"
       ]
+    },
+    "Outside": {
+      "description": "Settings that are not part of the fingerprint, as each run had them.",
+      "type": "object",
+      "properties": {
+        "cpus": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          ]
+        },
+        "memory_mb": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          ]
+        }
+      }
     },
     "PairedRow": {
       "description": "A row's files, paired from a folder, with the key they suggest.",
@@ -5456,6 +5653,51 @@
         "started_by"
       ]
     },
+    "RunComparison": {
+      "description": "The answer of `GET /api/v1/runs/{run}/compare/{other}`.",
+      "type": "object",
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/RunId"
+        },
+        "b": {
+          "$ref": "#/$defs/RunId"
+        },
+        "may_have_more": {
+          "description": "The runs that ended, or stand, before every step had its turn, and\nwhose history does not say which steps are missing from this report.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunId"
+          },
+          "uniqueItems": true
+        },
+        "numbers": {
+          "description": "The numbers of the two runs, and of those that they reused results\nfrom, of the runs that the caller sees.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[0-9A-HJKMNP-TV-Z]{26}$": {
+              "$ref": "#/$defs/RunNumber"
+            }
+          }
+        },
+        "steps": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$": {
+              "$ref": "#/$defs/StepComparison"
+            }
+          }
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "steps",
+        "numbers"
+      ]
+    },
     "RunCounts": {
       "description": "How many runs stand at each state.",
       "type": "object",
@@ -6715,6 +6957,102 @@
         "command"
       ]
     },
+    "StepComparison": {
+      "type": "object",
+      "properties": {
+        "a_from": {
+          "description": "The run each side's result was reused from, if it was.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "a_state": {
+          "description": "How it ended in each run; absent in one that does not have it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "b_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "b_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changes": {
+          "description": "What differs between the two tasks; for one that did not finish in\nboth, between its definitions in the two pipelines, where both runs\nhave one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Change"
+          }
+        },
+        "made_by": {
+          "description": "The steps that made what differs in each changed input, by input. One\nthat no step made, or that is a file in a step's folder, is not here.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/OutputComparison"
+            }
+          }
+        },
+        "outside": {
+          "description": "Differences outside the fingerprint, when there are any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Outside"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/StepStatus"
+        }
+      },
+      "required": [
+        "status",
+        "changes",
+        "outputs"
+      ]
+    },
     "StepCount": {
       "description": "A step and how many times it would run.",
       "type": "object",
@@ -6836,6 +7174,42 @@
           "description": "Copied in from another run (ARCHITECTURE.md §16.5).",
           "type": "string",
           "const": "reused"
+        }
+      ]
+    },
+    "StepStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "only_in_a",
+            "only_in_b"
+          ]
+        },
+        {
+          "description": "Same fingerprint, same bytes.",
+          "type": "string",
+          "const": "same"
+        },
+        {
+          "description": "One run reused it from the other, or both from the same run.",
+          "type": "string",
+          "const": "reused"
+        },
+        {
+          "description": "Its fingerprint differs: see `changes`.",
+          "type": "string",
+          "const": "differs"
+        },
+        {
+          "description": "Same fingerprint, different bytes: it did not reproduce.",
+          "type": "string",
+          "const": "differs_though_nothing_changed"
+        },
+        {
+          "description": "It gave no result in one of them, or in neither: `a_state` and\n`b_state` say how it ended.",
+          "type": "string",
+          "const": "unfinished"
         }
       ]
     },

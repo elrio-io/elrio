@@ -14,6 +14,7 @@ import type {
   FolderListing,
   LaunchPreview,
   ImagesBuilding,
+  RunComparison,
   RunHistory,
   VersionImages,
   LaunchView,
@@ -57,6 +58,7 @@ export type {
   BuiltTable,
   ImageWait,
   ImagesBuilding,
+  RunComparison,
   RunHistory,
   VersionImages,
   LaunchView,
@@ -191,6 +193,11 @@ export function getRun(run: string, signal?: AbortSignal) {
 /** What people and agents did to a run, newest first. */
 export function getRunHistory(run: string, signal?: AbortSignal) {
   return getJson<RunHistory>(`/runs/${encodeURIComponent(run)}/history`, signal);
+}
+
+/** Two runs, step by step: `a` is the first of them. */
+export function compareRuns(a: string, b: string, signal?: AbortSignal) {
+  return getJson<RunComparison>(`/runs/${encodeURIComponent(a)}/compare/${encodeURIComponent(b)}`, signal);
 }
 
 /** The graph of the steps of a run's pipeline; without nodes when elrio has no copy of it. */

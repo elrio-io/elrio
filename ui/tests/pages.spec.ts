@@ -2,7 +2,7 @@
 // accessibility checks, light and dark, and no sideways scrolling on a phone.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { fixture, noBrowserErrors, signIn } from "./fixture";
+import { fixture, noBrowserErrors, runAt, signIn } from "./fixture";
 
 async function pages(): Promise<[string, string][]> {
   const f = fixture();
@@ -45,6 +45,8 @@ async function pages(): Promise<[string, string][]> {
     ["an analysis", "/analyses/1"],
     ["a project's analyses", "/projects/atlas?tab=analyses"],
     ["what is in no project", "/projects/-"],
+    ["a comparison", `/runs/${runAt("ok")}/compare/${runAt("failed")}`],
+    ["what to compare a run with", `/runs/${runAt("ok")}/compare`],
     ["accounts", "/accounts"],
     ["agents", "/agents"],
     ["requests", "/requests"],

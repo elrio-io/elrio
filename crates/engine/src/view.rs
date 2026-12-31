@@ -737,6 +737,7 @@ pub struct ApiTypes {
     pub images_building: crate::launch::ImagesBuilding,
     pub run_history: crate::deeds::RunHistory,
     pub run_graph: crate::pipelines::PipelineGraph,
+    pub run_comparison: crate::compare::RunComparison,
     pub version_images: crate::launch::VersionImages,
     pub build: crate::builds::BuildDetail,
     pub request_answer: crate::launch::RequestAnswer,
@@ -1210,7 +1211,7 @@ impl RunFold {
 }
 
 /// How many manifests are read at once.
-const MANIFESTS_AT_ONCE: usize = 32;
+pub(crate) const MANIFESTS_AT_ONCE: usize = 32;
 
 /// An output of a step in a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

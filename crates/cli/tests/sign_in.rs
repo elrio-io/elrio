@@ -1921,6 +1921,21 @@ async fn a_run_does_not_say_the_number_of_a_run_its_reader_does_not_see() {
     assert!(shown.to_string().contains("COUNT-1"), "{shown}");
     let hidden = numbers("lee@example.com").await;
     assert!(!hidden.to_string().contains("COUNT-1"), "{hidden}");
+    // Nor does comparing them, or a run with itself, say it.
+    let priya = log_in(&server, "priya@example.com").await;
+    let lee = log_in(&server, "lee@example.com").await;
+    let both = "/api/v1/runs/COUNT-2/compare/COUNT-1";
+    let (status, c) = get(&server, Some(&priya), both).await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    assert_eq!(c["steps"]["report"]["status"], "reused", "{c}");
+    for path in [both, "/api/v1/runs/COUNT-1/compare/COUNT-2"] {
+        let (status, c) = get(&server, Some(&lee), path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{c}");
+    }
+    let (status, c) = get(&server, Some(&lee), "/api/v1/runs/COUNT-2/compare/COUNT-2").await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    assert!(c["steps"]["report"]["a_from"].is_string(), "{c}");
+    assert!(!c["numbers"].to_string().contains("COUNT-1"), "{c}");
 }
 
 #[tokio::test]
