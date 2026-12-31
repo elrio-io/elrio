@@ -481,7 +481,7 @@ enum PipelinesAction {
         api: Option<String>,
         /// With `--api`, on a server with logins: print the page where you
         /// approve it instead of opening a browser.
-        #[arg(long, requires = "api")]
+        #[arg(long)]
         no_browser: bool,
         /// The pipeline's code, if this is its first version and it is not
         /// in the catalogue yet. Suggested from the name when not given.

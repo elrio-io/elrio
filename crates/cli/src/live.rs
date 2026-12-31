@@ -725,6 +725,8 @@ pub async fn watch_through(cli: &Cli, server: &Server, run: Option<&str>) -> Res
             continue;
         };
         away = false;
+        // A new stream says who waits only once somebody does.
+        followed.waiting.clear();
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + POLL, POLL);
         loop {
             tokio::select! {

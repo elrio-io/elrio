@@ -3115,6 +3115,7 @@ may do is not built (issue 97).
   the fingerprint itself, because they can come straight from S3 by a signed
   link. A comparison searches at most 32 MiB for signs that a file can never
   repeat, as on the web, where the one beside the database searches everything.
+  The API sends logs as JSON, so bytes in them that are not UTF-8 are replaced.
 - **Keys end** (`elrio_agent_keys.expires_ms`, `KEY_LIFE_MS` = 30 days
   from `created_ms`; rows from before 2026-12-16 get now + 30 days when the
   schema is applied). `check_key_at` gives `Works`, `Ended` or `Unknown`;

@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -154,6 +154,16 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// Stopped with its test, also when that fails.
+struct Stopped(Child);
+
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -408,6 +418,174 @@ fn watch_and_a_followed_log_go_on_while_the_run_does_and_after_the_server_restar
     assert!(seen.ends_with("Succeeded\n"), "{seen}");
     assert_eq!(seen.matches("run COUNT-DRAFT-1").count(), 1, "{seen}");
     assert!(run.wait().unwrap().success());
+}
+
+/// A new stream says who waits only if somebody does.
+#[test]
+fn watch_stops_saying_that_a_step_waits_once_it_runs_though_the_server_was_away() {
+    let sb = Sandbox::new();
+    let gate = testkit::Gate::new(sb.dir.path());
+    let file = sb.dir.path().join("pipelines/count/pipeline.json");
+    let mut spec: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let script = spec["steps"]["count"]["command"]["script"]
+        .as_str()
+        .unwrap();
+    spec["steps"]["count"]["command"]["script"] = json!(format!(
+        "toytool use --hold-until {} /dev/null && {script}",
+        gate.path()
+    ));
+    std::fs::write(&file, spec.to_string()).unwrap();
+    // No worker is running yet, so its steps wait for one.
+    let run = sb
+        .cmd(&["run", "./pipelines/count", "--workers", "--samplesheet"])
+        .args(["data/samples.csv", "--header", "data/words.txt"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut run = Stopped(run);
+    let status_line = |state: &str| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let out = text(&sb.cmd(&["status"]).output().unwrap().stdout);
+            let line = out
+                .lines()
+                .find(|l| l.contains("count[") && l.contains(state));
+            if let Some(l) = line {
+                return l.split_whitespace().next().unwrap().to_owned();
+            }
+            assert!(Instant::now() < deadline, "no step is {state}: {out}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    status_line("queued");
+    let mut server = sb.serve("127.0.0.1:0");
+    let watch = sb
+        .laptop(&["watch", "--api", &server.api])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut watch = Stopped(watch);
+    let lines = BufReader::new(watch.0.stdout.take().unwrap()).lines();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || lines.map_while(Result::ok).try_for_each(|l| tx.send(l)));
+    let shows = |step: &str, state: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut seen = Vec::new();
+        while !seen
+            .last()
+            .is_some_and(|l: &String| l.contains(step) && l.contains(state))
+        {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(l) => seen.push(l),
+                Err(_) => panic!("watch never showed {step} {state}: {seen:#?}"),
+            }
+        }
+    };
+    shows("count[", "queued");
+
+    // While the server is away, a worker takes them.
+    let listen = server.api.trim_start_matches("http://").to_owned();
+    server.child.kill().unwrap();
+    server.child.wait().unwrap();
+    let mut said = BufReader::new(watch.0.stderr.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    assert!(line.contains("trying again until it answers"), "{line}");
+    let _worker = Stopped(sb.cmd(&["worker", "--id", "w"]).spawn().unwrap());
+    let step = status_line("running");
+    let _server = sb.serve(&listen);
+    shows(&step, "running");
+
+    gate.open();
+    assert!(watch.0.wait().unwrap().success());
+    assert!(run.0.wait().unwrap().success());
+}
+
+#[test]
+fn watch_through_a_server_ends_when_the_run_is_lost() {
+    let sb = Sandbox::new();
+    let mut run = sb
+        .cmd(&["run", "./pipelines/count", "--workers", "--samplesheet"])
+        .args(["data/samples.csv", "--header", "data/words.txt"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !sb.cmd(&["status"]).output().unwrap().status.success() {
+        assert!(Instant::now() < deadline, "the run never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Its process dies without a word, and has been silent for a while.
+    run.kill().unwrap();
+    run.wait().unwrap();
+    testkit::sql(
+        &sb.db,
+        "UPDATE elrio_runs SET last_seen = now() - interval '5 minutes'",
+    );
+    let server = sb.serve("127.0.0.1:0");
+    let mut watch = sb
+        .laptop(&["watch", "--api", &server.api])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while watch.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            watch.kill().unwrap();
+            panic!("watch goes on after the run is lost");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = watch.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stdout).contains("lost"), "{}", text(&out.stdout));
+}
+
+/// As when the person may no longer see the run: the answer ends, but not
+/// with the line that ends a log.
+#[test]
+fn a_log_that_the_server_cuts_short_is_an_error() {
+    let sb = Sandbox::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = s.read(&mut [0; 4096]).unwrap();
+        let line = json!({"type": "output", "stream": "stdout", "ts_ms": null, "text": "half\n"});
+        let body = format!("{line}\n");
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        s.write_all((head + &body).as_bytes()).unwrap();
+    });
+    let args = ["logs", "report", "--run", "COUNT-1", "--api", &api];
+    let out = sb.laptop(&args).output().unwrap();
+    assert_eq!(text(&out.stdout), "half\n");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    let said = text(&out.stderr);
+    assert!(said.contains("before its end"), "{said}");
+}
+
+#[test]
+fn adding_a_pipeline_without_a_browser_asks_the_server_that_the_setting_names() {
+    let sb = Sandbox::new();
+    let server = sb.serve("127.0.0.1:0");
+    let add = ["pipelines", "add", "count", "./x", "--version", "2.0"];
+    let add = [&add[..], &["--no-browser"]].concat();
+    let said = |c: &mut Command| {
+        let out = c.output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        text(&out.stderr)
+    };
+    // This server adds none, and says so itself.
+    let by_setting = said(sb.laptop(&add).env("ELRIO_API", &server.api));
+    let by_name = said(&mut sb.laptop(&[&add[..], &["--api", &server.api]].concat()));
+    assert_eq!(by_setting, by_name);
+    let alone = said(&mut sb.laptop(&add));
+    assert!(alone.contains("--no-browser needs --api"), "{alone}");
 }
 
 /// From S3 a file comes by a signed link, straight from the bucket.

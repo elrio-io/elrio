@@ -146,10 +146,14 @@ pub fn server_for(cli: &mut Cli) -> Result<Option<Server>> {
                             api,
                             code,
                             no_build,
+                            no_browser,
                             ..
                         }),
                 } => {
                     *api = own(api);
+                    if api.is_none() && *no_browser {
+                        bail!("--no-browser needs --api, or {ADDRESS}, to name a server");
+                    }
                     if api.is_some() && (code.is_some() || *no_build) {
                         bail!(
                             "--code and --no-build are for adding a pipeline on this computer, and {ADDRESS} names a server"
