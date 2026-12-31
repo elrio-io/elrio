@@ -107,7 +107,8 @@ makes and runs. Runs, Versions and Images have tabs of their own. If elrio still
 build an image for a step, the Images tab says so and has a Build images button. A run
 waits for its images, so building them earlier lets the run start at once. Image builds,
 on the Pipelines page, lists every build with its log, also those of a pipeline that is
-still only a folder.
+still only a folder. View runs, beside each pipeline there, opens the list of runs with
+only that pipeline's.
 
 The form takes files from the computer that elrio runs on. Type a path, such as
 `~/batch-3/samples.csv`, or press Browse, which starts in your home folder. Nothing is
