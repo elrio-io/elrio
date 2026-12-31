@@ -35,6 +35,14 @@ The name comes from *el río*, Spanish for "the river", and is said the same way
 
 [Try it locally](#try-it) · [Develop with an AI agent](#develop-a-pipeline-with-an-ai-agent) · [Run on AWS](#share-the-pipeline-on-aws)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/run-dark.png">
+  <img width="720" src="docs/images/run-light.png" alt="A finished RNA-seq run in the web UI: a graph of its steps, each marked as done, and beside it the eight samples of the salmon step with their times and memory.">
+</picture>
+
+The samples in the pictures on this page are made up, and small stand-in
+programs take the place of the real tools.
+
 ## Why build the web UI and the engine together?
 
 The person who started elrio had built a web UI around a workflow engine
@@ -46,6 +54,11 @@ That web UI comes with elrio, even on your laptop. And because elrio also
 runs the steps and manages the machines, you can follow a failed sample
 all the way down to the worker. Did the script exit with an error? Did it
 run out of memory? Did AWS take the machine back?
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/failed-step-dark.png">
+  <img width="720" src="docs/images/failed-step-light.png" alt="The page of a failed step for the sample kidney_2: its peak memory, the error that its two read files hold different numbers of reads, and its log.">
+</picture>
 
 A coding agent gets the benefit of that integration too. Ask it to
 investigate the failed sample and it can read the step's log and memory
@@ -162,6 +175,11 @@ If your team already has a server, you can use it for the next step.
 Otherwise, the [AWS guide](deploy/aws/README.md) covers setup and costs.
 The server keeps a shared run history and stores files in S3. Independent
 steps can run on different workers, so several samples can run at once.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/runs-dark.png">
+  <img width="720" src="docs/images/runs-light.png" alt="The list of runs in the web UI, with filters for status, pipeline, project, sign-off, person and date. One run is going on, one failed, and one was accepted.">
+</picture>
 
 ### Publish the revision you tested
 

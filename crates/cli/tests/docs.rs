@@ -31,7 +31,8 @@ fn repo_root() -> PathBuf {
 struct Doc {
     /// GitHub's anchors for its headings.
     anchors: BTreeSet<String>,
-    /// `(line, target)` of each inline link or image.
+    /// `(line, target)` of each inline link or image, and of each picture
+    /// given in HTML.
     links: Vec<(usize, String)>,
 }
 
@@ -81,7 +82,7 @@ fn parse(text: &str) -> Doc {
         }
         prose.push('\n');
     }
-    for (at, target) in inline_links(&prose) {
+    for (at, target) in inline_links(&prose).into_iter().chain(pictures(&prose)) {
         let line = prose[..at].matches('\n').count() + 1;
         links.push((line, target));
     }
@@ -153,6 +154,35 @@ fn inline_links(prose: &str) -> Vec<(usize, String)> {
         let target = target.trim_start_matches('<').trim_end_matches('>');
         if !target.is_empty() {
             out.push((at, target.to_owned()));
+        }
+    }
+    out
+}
+
+/// `(byte offset, target)` of each file that an HTML `src` or `srcset`
+/// names, as `<picture>` does for a light and a dark version of an image.
+fn pictures(prose: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for attribute in ["src=", "srcset="] {
+        for (at, _) in prose.match_indices(attribute) {
+            // Not the end of a longer name, such as data-src.
+            if !prose[..at].ends_with(char::is_whitespace) {
+                continue;
+            }
+            let value = &prose[at + attribute.len()..];
+            let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+                continue;
+            };
+            let value = &value[1..];
+            let Some(end) = value.find(quote) else {
+                continue;
+            };
+            // A srcset may list several files, each with a size after it.
+            for one in value[..end].split(',') {
+                if let Some(target) = one.split_whitespace().next() {
+                    out.push((at, target.to_owned()));
+                }
+            }
         }
     }
     out
@@ -468,6 +498,10 @@ fn the_checker_reads_markdown_like_github() {
         inline_links("see [a](b.md#c) and ![i](img.png \"t\") and [x]\n(y) [w](\nz)"),
         vec![(6, "b.md#c".to_owned()), (23, "img.png".to_owned())]
     );
+    let picture = "<picture>\n  <source srcset=\"d.png 1x, e.png 2x\">\n  <img alt=\"A\" src='l.png' data-src=\"no.png\">\n</picture>\n";
+    let mut targets: Vec<String> = parse(picture).links.into_iter().map(|(_, t)| t).collect();
+    targets.sort();
+    assert_eq!(targets, ["d.png", "e.png", "l.png"]);
     assert_eq!(percent_decode("a%20b%2"), "a b%2");
     assert_eq!(
         resolve(Path::new("docs"), "../crates/x.rs"),
