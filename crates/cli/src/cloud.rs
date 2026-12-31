@@ -265,12 +265,11 @@ impl Change {
             }) {
                 existing
             } else {
-                targets.push(Target {
+                targets.push_mut(Target {
                     name,
                     path: t.path(),
                     ..Default::default()
-                });
-                targets.last_mut().unwrap()
+                })
             };
             target.before = target.before.or(t.before_value());
             target.after = target.after.or(t.after_value());
