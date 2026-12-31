@@ -502,7 +502,7 @@ async fn a_worker_that_is_silent_for_long_is_counted_as_leaving() {
 async fn freezes(client: &tokio_postgres::Client) {
     for silent in [
         "UPDATE elrio_workers SET last_seen = now() - interval '7 min'",
-        "UPDATE elrio_tasks SET lease_expires = now() - interval '5 min'",
+        "UPDATE elrio_tasks SET lease_expires = now() - interval '5 min', updated_at = now() - interval '7 min'",
     ] {
         client.execute(silent, &[]).await.unwrap();
     }
@@ -561,6 +561,113 @@ async fn a_leaving_machine_that_freezes_is_replaced_too() {
     on.wait(3);
     assert_eq!(on.scale(8), Value::Null, "elrio did run on it");
     assert_eq!(on.ec2.running(), ["i-1"]);
+}
+
+/// What the pool remembers is in /run, which a restart empties.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frozen_machine_is_no_failed_start_after_the_server_restarts() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale(8);
+    on.ec2.age("i-0", 60);
+    queue.touch_worker("i-0").await.unwrap();
+    let client = works_on(&on, "i-0", 8).await;
+    on.scale(8);
+    freezes(&client).await;
+    std::fs::remove_file(on.path("run/pool-starts.json")).unwrap();
+    on.scale(8);
+    on.wait(3);
+    assert_eq!(on.scale(8), Value::Null, "elrio did run on it");
+    assert_eq!(on.ec2.running(), ["i-1"]);
+}
+
+/// The 20 minutes are for machines on which elrio has yet to start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_machine_that_freezes_is_replaced_as_soon_as_an_old_one() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale(8);
+    on.ec2.age("i-0", 10);
+    queue.touch_worker("i-0").await.unwrap();
+    let client = works_on(&on, "i-0", 4).await;
+    on.scale(8);
+    freezes(&client).await;
+    // The 4 CPUs that wait do not wait for it, though it has room for them.
+    on.scale(8);
+    assert_eq!(on.ec2.running(), ["i-0", "i-1"]);
+    on.wait(3);
+    on.scale(8);
+    assert_eq!(on.ec2.running(), ["i-1"]);
+}
+
+/// A day old, it was told to stop, and freezes on its last step.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_tagged_as_finishing_that_freezes_is_replaced_too() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale(8);
+    on.ec2.age("i-0", 30 * 60);
+    let tag = ("elrio-finishing".to_owned(), "true".to_owned());
+    on.ec2.account.lock().unwrap().machines[0]
+        .tags
+        .extend([tag]);
+    let client = works_on(&on, "i-0", 8).await;
+    queue.sign_off("i-0").await.unwrap();
+    on.scale(8);
+    on.wait(60);
+    on.scale(8);
+    assert_eq!(on.ec2.running(), ["i-0"], "it works on its step");
+    freezes(&client).await;
+    on.scale(8);
+    on.wait(3);
+    assert_eq!(on.scale(8), Value::Null);
+    assert_eq!(on.ec2.running(), ["i-1"]);
+}
+
+/// Only its step shows that it lives, and that has a lease of 2 minutes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leaving_machine_may_be_silent_for_as_long_as_any_other() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale(8);
+    on.ec2.age("i-0", 60);
+    queue.touch_worker("i-0").await.unwrap();
+    let client = works_on(&on, "i-0", 8).await;
+    queue.sign_off("i-0").await.unwrap();
+    on.scale(8);
+    let silent = "UPDATE elrio_tasks SET lease_expires = now() - interval '3 min', updated_at = now() - interval '5 min'";
+    client.execute(silent, &[]).await.unwrap();
+    on.scale(8);
+    on.wait(3);
+    on.scale(8);
+    assert_eq!(on.ec2.running(), ["i-0"]);
+}
+
+/// Workers can say that they are alive only once it answers again, so the
+/// time that the pool itself waited for it must not count against them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_is_missed_only_from_when_a_database_that_hung_answers() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale(8);
+    on.ec2.age("i-0", 60);
+    queue.touch_worker("i-0").await.unwrap();
+    let mut client = works_on(&on, "i-0", 8).await;
+    on.scale(8);
+    freezes(&client).await;
+    // The pool's question waits, as on a database whose disk stalls.
+    let hung = client.transaction().await.unwrap();
+    hung.execute("LOCK TABLE elrio_workers", &[]).await.unwrap();
+    let mut hook = on.hook(8).spawn().unwrap();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(hook.try_wait().unwrap().is_none(), "it waits");
+    let back = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    hung.rollback().await.unwrap();
+    assert!(hook.wait().unwrap().success());
+    let starts = std::fs::read(on.path("run/pool-starts.json")).unwrap();
+    let starts: Value = serde_json::from_slice(&starts).unwrap();
+    let since = starts["missing"]["i-0"].as_u64().unwrap();
+    assert!(since >= back.as_secs(), "{since} is before {back:?}");
 }
 
 /// Its worker lives, and takes the step again itself.
