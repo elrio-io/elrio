@@ -1,6 +1,7 @@
 // The launch wizard (ARCHITECTURE.md §15): its steps come from the pipeline, a step per table named
 // after its input, Inputs for its other files, then Review and Start. Each
-// file is an s3:// location typed or browsed or, for a table whose
+// file is typed or browsed, in S3 or, where the server allows it, on the
+// computer elrio runs on; or, for a table whose
 // pipeline allows it, built from a folder. Next waits until a step is complete; Review checks
 // everything and links each problem back to its step. Start asks which
 // analysis the run joins, if any (`?analysis=N` chooses it in advance), and
@@ -31,7 +32,7 @@ import type { LaunchOption, SheetColumn } from "../api/types";
 import { isAway, useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
-import { browseFrom, S3Browser } from "../components/S3Browser";
+import { browseFrom, FolderBrowser, isPlace } from "../components/FolderBrowser";
 import { missing, missingWords, SheetBuilder, toCsv, type Sheet } from "../components/SheetBuilder";
 import { Banner } from "../components/ui/Banner";
 import { Button } from "../components/ui/Button";
@@ -43,6 +44,7 @@ import { inOrder } from "../lib/pipeline";
 import { builtSheet, inPipeline } from "../lib/run";
 
 const S3_EXAMPLE = "s3://lab-data/2026-11-10/samples.csv";
+const LOCAL_EXAMPLE = "~/data/samples.csv";
 
 /** The project last chosen on this browser, a convenience only; "" is no
  * project. */
@@ -103,22 +105,23 @@ function optionOf(options: LaunchOption[], p: LaunchProblem): string | undefined
 }
 
 /** What a samplesheet's column holds. */
-function holds(c: SheetColumn): string {
+function holds(c: SheetColumn, local: boolean): string {
   if (c.kind === "key") return "a name for the row. Several rows may share one, such as two lanes of one sample";
+  if (c.kind === "file" && local) return "a file: its path, whole or from the samplesheet's folder, or its s3:// address";
   if (c.kind === "file") return "a file: its s3:// address, or its path from the samplesheet's folder";
   const choices = (c.choices ?? []).map((v) => v || "nothing");
   if (choices.length === 0) return "a value that the pipeline uses";
   return choices.length === 1 ? choices[0]! : `${choices.slice(0, -1).join(", ")} or ${choices[choices.length - 1]}`;
 }
 
-function Columns({ columns }: { columns: SheetColumn[] }) {
+function Columns({ columns, local }: { columns: SheetColumn[]; local: boolean }) {
   return (
     <div data-field="columns" className="grid gap-1 rounded-md bg-subtle px-3 py-2">
       <p>Its first line must name these columns:</p>
       <ul className="grid gap-1">
         {columns.map((c) => (
           <li key={c.name} data-column={c.name} className="text-ink-2">
-            <span className="font-mono font-semibold text-ink">{c.name}</span>: {holds(c)}
+            <span className="font-mono font-semibold text-ink">{c.name}</span>: {holds(c, local)}
           </li>
         ))}
       </ul>
@@ -137,6 +140,7 @@ function OptionField({
   kept,
   onReplace,
   was,
+  local,
 }: {
   option: LaunchOption;
   value: string;
@@ -149,16 +153,20 @@ function OptionField({
   /** The samplesheet this form built for an earlier run, used again. */
   kept?: { run: string; rows: number };
   onReplace: () => void;
-  /** The file an earlier run read from a computer's own disk. */
+  /** The file an earlier run read from a computer's own disk, where this
+   * form takes none. */
   was?: string;
+  /** Whether files may be on the computer elrio runs on. */
+  local: boolean;
 }) {
   const name = option.option.replace(/^--/, "");
   const building = option.samplesheet != null && option.from_folder != null && sheet !== null;
   const id = `option-${name}`;
   const [browsing, setBrowsing] = useState<{ start: string } | { problem: string }>();
   const cannot = browsing && "problem" in browsing ? [browsing.problem] : [];
-  const hint = option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required.";
-  const label = option.samplesheet == null ? name : building ? "FASTQ files in S3" : "CSV file in S3";
+  const where = local ? " A path on the computer that elrio runs on, or an address in S3." : "";
+  const hint = (option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required.") + where;
+  const label = option.samplesheet == null ? name : (building ? "FASTQ files" : "CSV file") + (local ? "" : " in S3");
   if (kept) {
     return (
       <Field id={id} option={name} label="Rows" hint={hint} problems={problems}>
@@ -185,8 +193,8 @@ function OptionField({
           </label>
         </div>
       )}
-      {!building && (option.columns ?? []).length > 0 && <Columns columns={option.columns ?? []} />}
-      {building && <SheetBuilder pipeline={pipeline} option={name} sheet={sheet ?? undefined} onChange={onSheet} />}
+      {!building && (option.columns ?? []).length > 0 && <Columns columns={option.columns ?? []} local={local} />}
+      {building && <SheetBuilder pipeline={pipeline} option={name} local={local} sheet={sheet ?? undefined} onChange={onSheet} />}
       <div className={cx("flex gap-2", building && "hidden")}>
         <input
           id={id}
@@ -196,12 +204,14 @@ function OptionField({
             onChange(e.target.value);
             if (cannot.length > 0) setBrowsing(undefined);
           }}
-          placeholder={option.samplesheet ? S3_EXAMPLE : "s3://…"}
+          placeholder={
+            option.samplesheet ? (local ? `${LOCAL_EXAMPLE} or ${S3_EXAMPLE}` : S3_EXAMPLE) : local ? "~/… or s3://…" : "s3://…"
+          }
           aria-invalid={problems.length > 0}
           aria-describedby={`${id}-hint`}
           className={cx(inputClass, "flex-1")}
         />
-        <Button onClick={() => setBrowsing(browseFrom(value))}>Browse</Button>
+        <Button onClick={() => setBrowsing(browseFrom(value, { local }))}>Browse</Button>
       </div>
       {was && !building && value.trim() === "" && (
         <p data-field="was-local" className="text-warn-ink">
@@ -209,7 +219,7 @@ function OptionField({
         </p>
       )}
       {!building && browsing && "start" in browsing && (
-        <S3Browser
+        <FolderBrowser
           key={browsing.start}
           start={browsing.start}
           onFile={(l) => {
@@ -290,7 +300,7 @@ interface Like {
   values: Record<string, string>;
   /** By option: the text of a samplesheet that this form built then. */
   kept: Record<string, string>;
-  /** By option: a file that was on a computer, which this form can't take. */
+  /** By option: the whole path of a file that was on a computer. */
   local: Record<string, string>;
 }
 
@@ -387,7 +397,7 @@ function LaunchForm({
   const view = useFetch(`pipeline:${name}:${version}`, (signal) => getPipeline(name, version, signal));
   const [search, setSearch] = useSearchParams();
   const [empty] = useState<Draft>(() => ({
-    values: like?.values ?? {},
+    values: { ...like?.values, ...(permissions?.local_files && like?.local) },
     sheets: {},
     kept: like?.kept ?? {},
     project: like ? (like.run.project ?? "") : lastProject(),
@@ -440,6 +450,9 @@ function LaunchForm({
     changed();
   };
 
+  // Whether files on the computer that elrio runs on may be given too.
+  const here = permissions?.local_files ?? false;
+
   /** What is wrong with an option before anything is sent, and what to send. */
   const local = (o: LaunchOption): { problem?: string; given?: string; built?: string } => {
     const n = nameOf(o);
@@ -453,7 +466,10 @@ function LaunchForm({
     }
     const value = (values[n] ?? "").trim();
     if (value === "") return o.default != null ? {} : { problem: `${n} must be given` };
-    if (!value.startsWith("s3://")) return { problem: `Give an s3:// location, such as ${S3_EXAMPLE}` };
+    if (!isPlace(value, here)) {
+      const s3 = `an s3:// location, such as ${S3_EXAMPLE}`;
+      return { problem: here ? `Give the file's whole path, such as ${LOCAL_EXAMPLE}, or ${s3}` : `Give ${s3}` };
+    }
     return { given: value };
   };
 
@@ -625,7 +641,8 @@ function LaunchForm({
         setKept(({ [nameOf(o)]: _, ...rest }) => rest);
         changed();
       }}
-      was={like?.local[nameOf(o)]}
+      was={here ? undefined : like?.local[nameOf(o)]}
+      local={here}
       onSheet={(s) => {
         setSheets((all) => ({ ...all, [nameOf(o)]: s }));
         changed();

@@ -1859,9 +1859,9 @@ for anything missing and 400 for a malformed id.
 | `GET /api/v1/projects` | `[ProjectView]`, as `elrio projects --json` (§18) |
 | `GET /api/v1/pipelines` | as `elrio pipelines --json` |
 | `GET /api/v1/pipelines/{name}/{version}` | `PipelineVersionView`: the version's listing and its `PipelineGraph`; `default` as the version picks the default |
-| `GET /api/v1/folders?location=s3://…` | an S3 folder's files (names and sizes) and sub-folders, at most 1,000 of each; `not_listed` counts the rest |
+| `GET /api/v1/folders?location=` | `Folder`: an S3 folder's files (names and sizes) and sub-folders, at most 1,000 of each; `not_listed` counts the rest. Also a folder on this machine, where `local_files` allows it (below) |
 | `POST /api/v1/launches/preview` | `LaunchPreview` for `{pipeline, options, reuse}`, or `422 LaunchProblems` when a check fails; `can_start` says whether `--allow-launch` is on |
-| `GET /api/v1/tables/from-folder?pipeline=&option=&location=` | `BuiltTable`: a table's columns, and rows built from an S3 folder's files, for a table whose spec has `from_folder`; 400 for any other |
+| `GET /api/v1/tables/from-folder?pipeline=&option=&location=` | `BuiltTable`: a table's columns, and rows built from a folder's files, in S3 or where `local_files` allows it on this machine, for a table whose spec has `from_folder`; 400 for any other |
 | `POST /api/v1/runs` | with `--allow-launch`: starts a preview, `201 LaunchStarted {run_id, starting, …}` within about 10 s; `started_by` absent (the operator) or `web_page`; for an agent, `202 LaunchWaiting` or `403` (§15.1) |
 | `POST /api/v1/runs/{run}/stop` | with `--allow-launch`: stops a run, `RunStopping {run_id, number}`; for an agent, `202 LaunchWaiting` (§15.2) |
 | `GET /api/v1/permissions` | `Permissions`: every `Action` with its rule (§15.1) |
@@ -1917,16 +1917,33 @@ resolution, so a repeated key is not a problem. `422` answers
 `LaunchProblems { error, problems }`; `elrio mcp`'s `preview_launch` gives
 the problems to the agent as a result, not an error.
 
+**Files on this machine** (`cli::this_machine`). `Permissions.local_files` is
+true with `--allow-launch` and without logins, when whoever uses the pages is
+at this machine and could read the files anyway. Only then do `GET /folders`
+and `GET /tables/from-folder` list a local folder: names and sizes, without
+names that start with a dot, and with `~` standing for the home folder of
+whoever runs `elrio serve`. These two also need a local `Host` and no foreign
+`Origin`, unlike other `GET`s. A website can point its own name at 127.0.0.1,
+and a browser then lets its pages read the answers, but the `Host` it sends is
+still the website's name. A `Sec-Fetch-Site` other than `same-origin` or
+`none` is refused as well: a link or an embedded object on another site's page
+sends no `Origin`, and tells that page whether the folder exists. A listing
+counts links that lead nowhere and names that aren't UTF-8 in `not_listed`,
+and a table is refused if one of them looks like a FASTQ file, because it
+would leave out a sample. `elrio mcp` lists only S3 folders: the person at
+the computer can see its files, and hasn't said that an agent may.
+
 **The launch form** (`/pipelines/<name>/<version>/start`) accepts `s3://`
-locations only, browsed through `GET /api/v1/folders`; leaving a field
-empty keeps the spec's own file. It sends the preview, shows problems by
+locations and, where `local_files` is true, whole paths on the machine that
+`elrio serve` runs on, both browsed through `GET /api/v1/folders`; leaving a
+field empty keeps the spec's own file. It sends the preview, shows problems by
 field, and starts with `started_by: {type: "web_page"}`, which `elrio run`
 records as `Actor::WebPage` (`--started-from-web`).
-`?like=<run>` fills it in from that run's view: the `s3://` locations of its
-samplesheets and files, and its analysis, project and title. A samplesheet built
+`?like=<run>` fills it in from that run's view: the locations of its
+samplesheets and files that this form accepts, and its analysis, project and title. A samplesheet built
 in the form (`<store>/samplesheets/<digest>.csv`) is read back and sent again
 as text, so it gets the same fingerprint. The pipeline's own files stay empty, and
-a file on a computer is named but not filled in. While the server can't be
+a file on a computer is named but not filled in where `local_files` is false. While the server can't be
 reached there is no form, because an empty one would start a run on the
 pipeline's own files. It never resumes the run, because
 work is reused only when someone asks for that

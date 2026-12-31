@@ -1,11 +1,18 @@
-// Choosing a file, or a folder, by looking through S3 (ARCHITECTURE.md §15).
+// Choosing a file, or a folder, by looking through S3 or, where the server
+// allows it, the computer elrio runs on (ARCHITECTURE.md §15).
 import { useEffect, useState } from "react";
 import { listFolder } from "../api/client";
-import type { S3Folder } from "../api/types";
+import type { Folder } from "../api/types";
 import { useFetch } from "../api/useFetch";
 import { bytes } from "../lib/format";
 import { Loading, Problem } from "./common";
 import { Button } from "./ui/Button";
+
+/** Whether `value` is an address or a path that a launch takes: in S3 or,
+ * with `local`, a whole path on the computer elrio runs on. */
+export function isPlace(value: string, local: boolean): boolean {
+  return value.startsWith("s3://") || (local && /^(\/|~\/)/.test(value));
+}
 
 /** The folder last looked in on this browser, where an empty field starts:
  * elrio does not ask S3 which buckets there are. */
@@ -35,19 +42,28 @@ function folderOf(location: string): string {
 /** Where to start looking, given what a field holds, or what to type first.
  * A bucket needs no slash after it, and neither does the folder in a field
  * for folders. */
-export function browseFrom(value: string, folders = false): { start: string } | { problem: string } {
+export function browseFrom(
+  value: string,
+  { folders = false, local = false }: { folders?: boolean; local?: boolean } = {},
+): { start: string } | { problem: string } {
   const at = value.trim();
   if (at === "") {
     const last = lastFolder();
-    return last ? { start: last } : { problem: "Type a bucket's address first, such as s3://lab-data/, then Browse" };
+    if (last && isPlace(last, local)) return { start: last };
+    return local ? { start: "~/" } : { problem: "Type a bucket's address first, such as s3://lab-data/, then Browse" };
   }
   const inside = /^s3:\/\/[^/]+(\/?)/.exec(at);
+  if (!inside && local) {
+    if (at === "~") return { start: "~/" };
+    if (!isPlace(at, local)) return { problem: "Browse needs a whole path, such as ~/data/, or an address in S3, such as s3://lab-data/" };
+    return { start: at.endsWith("/") ? at : folders ? `${at}/` : folderOf(at) };
+  }
   if (!inside) return { problem: "Browse looks in S3, so the address starts with s3://, such as s3://lab-data/" };
   if (at.endsWith("/")) return { start: at };
   return { start: inside[1] === "" || folders ? `${at}/` : folderOf(at) };
 }
 
-export function S3Browser({
+export function FolderBrowser({
   start,
   onFile,
   onFolder,
@@ -58,9 +74,12 @@ export function S3Browser({
   /** Chooses the folder that is open. */
   onFolder?: (location: string) => void;
 }) {
-  const [at, setAt] = useState(start);
-  const folder = useFetch(`folder:${at}`, (signal) => listFolder(at, signal));
-  const f: S3Folder | undefined = folder.data;
+  const [asked, setAt] = useState(start);
+  const folder = useFetch(`folder:${asked}`, (signal) => listFolder(asked, signal));
+  const f: Folder | undefined = folder.data;
+  // The server's own name for it: `~/` is given as the home folder's path.
+  const at = f?.location ?? asked;
+  const top = at.startsWith("s3://") ? /^s3:\/\/[^/]+\/?$/.test(at) : at === "/";
   useEffect(() => {
     if (f) rememberFolder(at);
   }, [f, at]);
@@ -74,7 +93,7 @@ export function S3Browser({
       {!f && !folder.error && <Loading />}
       {f && (
         <ul aria-label="Files" className="grid max-h-box gap-0.5 overflow-y-auto">
-          {at.replace(/^s3:\/\/[^/]+\//, "") !== "" && (
+          {!top && (
             <li>
               <button type="button" className="text-link" onClick={() => setAt(folderOf(at.slice(0, -1)))}>
                 ↑ up

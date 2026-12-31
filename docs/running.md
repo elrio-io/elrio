@@ -83,10 +83,23 @@ can leave the pages open, or show them to others, without worrying that somebody
 starts a run.
 
 To start a run, open a pipeline and press Start a run. The form names the columns that
-the pipeline's samplesheet needs, and the values each may have. Inputs you choose there have
-to be in S3. Browse looks through a bucket once you have typed its address, such as
+the pipeline's samplesheet needs, and the values each may have.
+
+The form takes files from the computer that elrio runs on. Type a path, such as
+`~/batch-3/samples.csv`, or press Browse, which starts in your home folder. Nothing is
+uploaded. elrio reads each of these files whole to check it, and again when the run
+starts, so large FASTQ files make the review slow. Files whose names start with a dot are
+not listed, but you can type their paths. If a FASTQ file in a folder can't be read,
+such as a link to a disk that isn't connected, elrio names it and builds no
+samplesheet, so that no sample goes missing. Two kinds of server take only files in S3 here:
+
+- A server with logins. Its disk isn't yours, and anyone who can log in could look
+  through it.
+- One started without `--allow-launch`, because its pages only show things.
+
+For files in S3, Browse looks through a bucket once you have typed its address, such as
 `s3://lab-data/`, because elrio doesn't ask S3 which buckets you have. The next time, it
-opens the folder you looked in last. If the pipeline [allows it](writing-pipelines.md#name-the-inputs), you can
+opens the folder you looked in last, on your computer or in S3. If the pipeline [allows it](writing-pipelines.md#name-the-inputs), you can
 pick a folder of FASTQ files and elrio
 pairs the files into a samplesheet by their names. It shows the files it couldn't
 pair, so that a sample doesn't go missing without anyone noticing. Before anything
@@ -103,8 +116,8 @@ the run afterwards.
 
 Once a run has ended, its page has a Run again button. It opens the form with the same
 inputs, title and project, so after a mistake in one file you change that file and leave
-the rest. An input that was on someone's computer has to be put in S3 first, because the
-server can't read it there. The new run runs every step. To keep the steps that finished,
+the rest. On a server with logins, an input that was on someone's computer has to be put in
+S3 first, because the server can't read it there. The new run runs every step. To keep the steps that finished,
 use `--resume`, or ask your agent to; the page of a run that failed or was stopped shows the
 command.
 

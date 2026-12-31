@@ -53,7 +53,7 @@ starts. Rows with the same key are one sample with several files, which is how y
 list a sample that was sequenced twice.
 
 If those files are FASTQ files, you can add `"from_folder": "fastq"` to the table.
-The web pages then offer to fill in the samplesheet from a folder in S3, pairing the
+The web pages then offer to fill in the samplesheet from a folder, pairing the
 files by name. elrio doesn't offer this by itself, because it can't know which tables
 list reads.
 
