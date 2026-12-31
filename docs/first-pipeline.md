@@ -67,7 +67,8 @@ software the scripts need, such as R and DESeq2. That software stays inside Dock
 your own R and Python don't change.
 
 The download takes a few minutes and prints a lot of text. It has finished when the last
-line starts with `image for compare_groups`. You only wait for this once.
+line starts with `image for compare_groups`. An image holds the software of one step, ready
+to run. You only wait for this once.
 
 ## 4. Run it
 
@@ -94,7 +95,9 @@ Succeeded
 `EXPRESSION-2`.
 
 Each line below it is one piece of work. `check_reads` has six, with the sample's name in
-brackets. `committed` means that its results are saved.
+brackets. `committed` means that its results are saved, and
+`executed` that elrio did the work now, not in an earlier run. The code after `plan` stands
+for exactly this pipeline and these files. You can ignore it.
 
 ## 5. Open the report
 

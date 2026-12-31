@@ -140,7 +140,9 @@ elrio fills in these names. For a real brace, write it twice: `{{` or `}}`.
 | `row.fastq` | The files in that column for this sample |
 | `tables.samples` | The whole samplesheet, as it was given |
 | `steps.count.outputs.count` | What `count` made for the same sample |
-| `steps.count[*].outputs.count` | What `count` made for every sample |
+| `steps.count[*].outputs.count` | What `count` made for every sample, in order of sample name |
+| `steps.count[liver_1].outputs.count` | What `count` made for one sample, whichever sample this step is for |
+| `steps.index.outputs.folder/genome.fa` | One file in a folder that a step made |
 
 ### Outputs of a step
 

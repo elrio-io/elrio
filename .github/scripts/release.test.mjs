@@ -123,6 +123,13 @@ test('the docs website gets the pages of a release that was published, and no ot
   assert.match(read('docs.yml'), /^  workflow_call:/m);
 });
 
+// Without the releases' tags, the script would take main for the newest version
+// and put it at the root of the site, without an error.
+test('the docs website is built with every release, and with main as it is now', () => {
+  assert.match(read('docs.yml'), /^          fetch-depth: 0 *$/m);
+  assert.match(read('docs.yml'), /^          ref: \$\{\{ github\.event_name != 'pull_request' && 'main' \|\| '' \}\}$/m);
+});
+
 test('a pull request never publishes the docs website', () => {
   const publish = read('docs.yml').match(/^  publish:\n[^]*/m)[0];
   assert.match(publish, /^    if: github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'$/m);

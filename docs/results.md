@@ -18,6 +18,10 @@ If a report has blank parts, it is trying to load something from the internet. e
 blocks that, because a report can contain code that sends your data elsewhere. Download
 the report to see all of it.
 
+The block isn't complete in Firefox, Safari, and versions of Chrome and Edge before 152.
+There, a report written to do harm could still send out what is in the report itself. It
+can't reach your login or your other files.
+
 ## Find out how a file was made
 
 Below each file is **Where it came from**: the step and run that made it, the step's

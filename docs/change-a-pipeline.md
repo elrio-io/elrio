@@ -8,6 +8,8 @@ folder you cloned there, and the run `EXPRESSION-1`.
 
 ## 1. Edit the script
 
+Open a terminal and go to the `elrio` folder. All the commands below are run from there.
+
 Open `examples/expression/scripts/compare_groups.R` in any editor. Find `firebrick`, near
 the end, and change it to `navy`. Save the file.
 
@@ -57,16 +59,17 @@ unless you name the run it comes from.
 elrio compare EXPRESSION-1 EXPRESSION-DRAFT-1
 ```
 
-The end of the output says what is different, and why:
+The output calls the two runs by long codes. Its last lines say what is different, and why:
 
 ```
   compare_groups       differs: its input script changed
   report               differs: its input plot changed
 ```
 
-To see the files side by side, start `elrio serve` and open EXPRESSION-1. Press **⋯**,
-then **Compare with another run**, and choose EXPRESSION-DRAFT-1. The plot differs. The
-table of genes, `de.tsv`, is the same.
+To see the files themselves, start `elrio serve` and open EXPRESSION-1. Press **⋯**, then
+**Compare with another run**, and choose EXPRESSION-DRAFT-1. The page lists only the files
+that differ, with a link to each run's copy. The plot is there. The table of genes,
+`de.tsv`, isn't, because it came out the same.
 
 ## 5. Save it as a new version
 

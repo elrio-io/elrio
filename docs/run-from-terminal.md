@@ -11,8 +11,9 @@ elrio pipelines                  # the pipelines you can run
 elrio run expression --help      # the files one of them needs
 ```
 
-The end of the help lists an option for each file. A pipeline's samplesheet is always
-`--samplesheet`.
+The end of the help lists an option for each file. The samplesheet is
+`--samplesheet`, unless the pipeline has more than one table. Then each has an option with
+its own name, such as `--samples` and `--chromosomes`.
 
 ## Give it your files
 
@@ -61,13 +62,15 @@ If your shell complains about the square brackets, put the step in quotes:
 
 Press Ctrl-C in the terminal where the run is going. The steps that finished are kept.
 
-The run also stops if that computer goes to sleep or shuts down. You can then carry on
-from where it was:
+The run also stops if that computer shuts down. You can carry on from where it was:
 
 ```sh
 elrio run rnaseq --samplesheet samples.csv --genome genome.fa --gtf genes.gtf \
   --resume RNASEQ-14
 ```
+
+If the computer only went to sleep, the run may carry on when it wakes. Look at it with
+`elrio status` before you start another.
 
 ## Reuse earlier work
 

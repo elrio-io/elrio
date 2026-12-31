@@ -38,7 +38,7 @@ For a step that runs once per sample, give the sample too: `elrio logs 'trim[liv
 | An input could not be copied | The file was deleted, or elrio may not read it | Put it back, or fix the access |
 
 If AWS takes a machine away or a machine breaks, you don't have to do anything. elrio
-tries the step again on another machine, up to three times.
+runs the step again on another machine. It tries each step up to three times in all.
 
 ## 3. Carry on
 

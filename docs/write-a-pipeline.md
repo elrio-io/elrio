@@ -14,12 +14,16 @@ done
 python scripts/combine.py reads.tsv liver_1.txt liver_2.txt kidney_1.txt
 ```
 
-You can use your own scripts in their place. They need no changes for elrio, as long as
-they take their file names from the command line.
+You can use your own scripts in their place. They need no changes for elrio if:
+
+- they take the names of all their files from the command line, and
+- they write no other files, such as a log, in the current folder. A script that needs one
+  can [write it to `tmp/`](#where-a-step-can-read-and-write).
 
 ## 1. Make a folder
 
-Copy the scripts and the data from the example into a new folder:
+Open a terminal and go to the `elrio` folder that you cloned. Then copy the scripts and the
+data from the example into a new folder:
 
 ```sh
 mkdir my-pipeline
@@ -86,11 +90,15 @@ Compare the `command` with the first command above. It is the same, with names i
 where the files were. elrio fills them in.
 
 - `for_each` runs the step once for each sample. It takes the place of the `for` loop.
-- `env` is the software. This step uses a public container that has Python.
+- `env` is the software. A container is a small Linux system with programs already in it.
+  This step uses a public one that has Python.
 - `inputs` lists every file the step reads. `row.fastq` is the file in the `fastq` column
-  of this sample's row. `stage_as` is the name the file gets inside the step, and `{i}` is
-  a number, in case a sample has several files.
+  of this sample's row. `stage_as` is the name the file gets inside the step, under
+  `in/`. `{i}` is a number, in case a sample has several files.
 - `outputs` lists the files the step makes. `{key}` is the sample's name.
+
+A step gets one processor and 1 GB of memory. For an aligner, or anything else that needs
+more, add a line such as `"resources": { "cpus": 8, "memory_mb": 32000 }` to the step.
 
 ## 4. Add a step that combines them
 
@@ -110,7 +118,12 @@ After the closing brace of `count`, add a comma, and then:
 
 There is no `for_each`, so this step runs once. `steps.count[*].outputs.count` means the
 `count` file of every sample. Because `combine` needs those files, elrio knows that it has
-to run after `count`. You never write the order down.
+to run after `count`. You never write the order of the steps down.
+
+**The files arrive in order of sample name, not in the samplesheet's order.** Here
+`kidney_1` comes first, although it is the last row. If your script treats the first files
+as the controls, for example, give it [the whole samplesheet](#common-problems-with-scripts)
+too, and have it look up each sample's group there.
 
 The finished file is
 [examples/reads/pipeline.json](../examples/reads/pipeline.json), if you want to compare.
@@ -127,11 +140,13 @@ If something is wrong, elrio names it. For example, with a mistyped output:
 error: step count[kidney_1]: `{outputs.counts}` is not declared by this step
 ```
 
-If all is well, it prints a long code.
+If all is well, it prints a long code, which stands for exactly this pipeline and these
+files. You don't need to write it down.
 
 ## 6. Run it
 
-Give elrio the pipeline's name once, then run the folder:
+Tell elrio the pipeline's name once, then run the folder. The name is the one in
+`pipeline.json`:
 
 ```sh
 elrio pipelines new reads
@@ -147,6 +162,10 @@ run READS-DRAFT-1  plan ce06fdb2…
 Succeeded
 ```
 
+`pipelines new` only sets up the name, so that you can run the folder while you work on it.
+When it is ready, `elrio pipelines add` saves a version that others can run, as in [Run your
+first pipeline](first-pipeline.md).
+
 The first run takes a little longer, because Docker downloads the container. To see the
 table, start `elrio serve`, open http://127.0.0.1:8080, and click the run and then
 `reads.tsv`:
@@ -157,7 +176,9 @@ table, start `elrio serve`, open http://127.0.0.1:8080, and click the run and th
 | liver_1 | 120 |
 | liver_2 | 95 |
 
-Check that your own pipeline gives the same answer as your scripts did before you go on.
+The counts are the same as from the scripts by hand. Only the order of the rows differs,
+because `combine.py` writes them in the order it gets the files. Before you go on, check your
+own pipeline against your scripts in the same way.
 
 ## Where a step can read and write
 
@@ -169,7 +190,11 @@ Every step gets a folder of its own, with three folders in it:
 | `out/` | The step's outputs. `{outputs.table}` stands for `out/reads.tsv` |
 | `tmp/` | Temporary files. They are deleted afterwards |
 
-Writing anywhere else fails with `Read-only file system`. A step can't reach the internet
+A step starts in the folder that holds these three. Writing anywhere else, including directly
+in that folder, fails with `Read-only file system`. To keep a script's log, list it as an
+output. If you don't need the file, write it to `tmp/`.
+
+A step can't reach the internet
 either, so a file that your script used to download has to be an input. That way the
 pipeline still works when the website is down.
 
@@ -181,9 +206,10 @@ pipeline still works when the website is down.
   `<(…)`, write `bash -c '…'`.
 - **A script that imports another of yours.** List both files as inputs, and use `stage_as`
   to put them in the same folder with their real names, such as `"code/main.py"` and
-  `"code/helper.py"`.
+  `"code/helper.py"`. If the first input is called `main`, run it with `python {inputs.main}`,
+  which stands for `in/code/main.py`.
 - **A comparison that needs the groups.** Give the step the whole samplesheet, as
-  `{ "from": "tables.samples", "stage_as": "samples.csv" }`. Don't list the same file under
+  `{ "from": "tables.samples", "stage_as": "samples.csv" }`. It is then at `in/samples.csv`. Don't list the same file under
   `inputs` as well, or a run with a new samplesheet would go on using the old groups.
 - **`grep` or `head`.** Some everyday commands [count as
   failures](failed-runs.md#2-fix-it).
@@ -194,3 +220,4 @@ pipeline still works when the website is down.
   pairs, or work split by chromosome
 - [Choose the software for a step](software.md), when no ready-made container fits
 - [Share a pipeline with your team](share-a-pipeline.md)
+- [Every field in pipeline.json](pipeline-json.md), to look things up

@@ -96,12 +96,15 @@ Then give the step a command for each:
   "cases": {
     "paired": {
       "command": { "script": "fastp -i {inputs.r1} -I {inputs.r2} …" },
-      "inputs": { "r2": { "from": "row.fastq_2" } }
+      "inputs": { "r2": { "from": "row.fastq_2", "optional": true } }
     },
     "single": { "command": { "script": "fastp -i {inputs.r1} …" } }
   }
 }
 ```
+
+`optional` lets a sample leave `fastq_2` empty. Without it, elrio refuses the samplesheet,
+because an empty file name is usually a mistake.
 
 ## Refuse a misspelled value
 
