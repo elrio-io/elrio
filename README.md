@@ -1,24 +1,49 @@
 # elrio
 
-elrio is an open-source workflow engine for bioinformatics. Write your steps in
-Python, R or whatever you use, and list them in a [JSON file](examples/expression/pipeline.json).
-We're building elrio for two things.
+elrio is an open-source workflow engine for bioinformatics. **Develop a
+pipeline on your laptop. Give your lab a web page where they can run it
+at scale in your own AWS account.**
 
-- **From a laptop to a team on AWS.** Test a pipeline on your laptop with
-  Docker. Publish the same pipeline to a shared server in your AWS account.
-  Your colleagues can start runs in the built-in web UI while elrio starts
-  worker machines as work arrives and shuts them down when they're idle.
-- **Production-grade omics pipelines.** We want teams to be able to rely on
-  their pipelines even when machines fail. Today a run can survive losing a
-  worker. If the server itself stops, you [resume the run yourself](#what-it-cant-do-yet).
+Getting an analysis to work on six samples is often only half the job.
+Someone has to set up the cloud machines, build a way for colleagues to
+submit the next batch and work out why one sample failed overnight.
+On a small biotech team, that someone is often the person who wrote the
+analysis.
 
-The web UI works on your laptop too. Start a run in the terminal and you can
-open it in your browser, read a step's log or trace a result back to the
-script and software that made it. A connected AI agent can read the same
-records and link you straight to the evidence for a suggested fix.
+We're building elrio to take on that work, with two goals.
 
-elrio is new. See [what we've tested](docs/status.md). It's free under the
-[Apache 2.0 licence](LICENSE).
+- **Make scaling up as easy as sharing a pipeline.** Keep your Python or R
+  scripts and describe how they fit together in a [JSON file](examples/expression/pipeline.json).
+  Test it locally with Docker. Publish the same pipeline from Git and elrio
+  starts AWS workers as samples queue up, then shuts them down when idle.
+- **Make production-grade omics pipelines practical for small teams.**
+  A run can carry on when AWS takes a worker away. Months later, you can
+  open a result and see exactly which inputs, script and software produced
+  it, even if the pipeline has changed since.
+
+[Try it locally](#try-it) · [Develop with an AI agent](#develop-a-pipeline-with-an-ai-agent) · [Run on AWS](#share-the-pipeline-on-aws)
+
+## Why build the web UI and the engine together?
+
+The person who started elrio had built a web UI around a workflow engine
+several times, for different teams. Each time, the lab needed much the
+same thing. Pick a folder of FASTQ files, check the samplesheet before
+spending money on a run, then open the report when it's ready.
+
+That web UI comes with elrio, even on your laptop. And because elrio also
+runs the steps and manages the machines, you can follow a failed sample
+all the way down to the worker. Did the script exit with an error? Did it
+run out of memory? Did AWS take the machine back?
+
+A coding agent gets the benefit of that integration too. Ask it to
+investigate the failed sample and it can read the step's log and memory
+measurements alongside the code it's helping you change. It can link you
+to the same evidence in your browser. When you're ready to test the fix,
+elrio can tell you which work you'd have to repeat.
+
+elrio is free under the [Apache 2.0 licence](LICENSE). It's early in
+development. See [what we've tested](docs/status.md) and
+[what's still missing](#what-it-cant-do-yet).
 
 ## Try it
 
@@ -159,24 +184,21 @@ corresponding Git revision locally and run the folder with a small example
 that reproduces the problem. Use local run IDs for comparisons. When the fix
 works, publish a new version. The old version stays available for earlier runs.
 
-## Why elrio?
+## Why describe a pipeline in JSON?
 
-Small biotech teams often look after their own pipelines. When a step fails,
-the person who wrote it needs to know whether the script failed, the machine
-ran out of memory or AWS took the worker away. elrio manages the workers and
-runs the steps, so it can report what happened in the same place you inspect
-the results.
+Suppose you change the colour of a plot. You know you shouldn't have to
+process every sample again. How does elrio know?
 
-The web UI also helps the person starting the run. It can build a samplesheet
-from a folder of FASTQ files and check for missing files before work starts.
-elrio copies inputs into its own storage before a step uses them. Container
-steps run without network access, so they don't depend on a download site
-being available halfway through a run.
+The pipeline file tells elrio which files each step reads and writes.
+It can draw the graph before a run starts and show you how far a change
+could travel. If a step produces the same files as before, the next step
+may be able to reuse its old results too.
 
-The [pipeline file](docs/writing-pipelines.md) describes how steps fit
-together. elrio can read it before running anything, draw the graph and
-tell you what an edit will rerun. You keep your scripts, though you'll need
-to describe the steps again if you're moving from another workflow engine.
+You can write the file yourself or ask a coding agent to draft it. Both
+can check it against the [schema](schema/spec.schema.json). The trade-off
+is that JSON gets verbose and has no comments. We keep the analysis itself
+in ordinary scripts. [Write a pipeline](docs/writing-pipelines.md) walks
+through a complete example.
 
 ## Does it get the right answer?
 
@@ -217,3 +239,5 @@ building next, in order.
 If something breaks, please [open an
 issue](https://github.com/elrio-io/elrio/issues). To work on elrio itself, start
 with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+The name comes from *el río*, Spanish for "the river", and is said the same way.
