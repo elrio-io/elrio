@@ -2412,16 +2412,26 @@ outputs). It also shows requested CPUs and memory (from `AttemptMeasured`),
 outside the fingerprint, and warns when a file that differs though nothing
 changed contains its run's date or a gzip header stamped then. A changed
 input names the steps that made what differs in it (`made_by`), found by the
-files' digests; a file inside a step's folder is not found that way. A step
+files' digests; a file inside a step's folder is not found that way. Two steps
+can make the same file, so only steps that the pipeline has that input come from
+are named; for a spec file run directly, which keeps no copy of its pipeline, a
+file that several steps made names none. A step
 that gave no result in one run or in both is `unfinished`, with how it ended
-in each (`a_state`, `b_state`); one that a decision left out of a run counts
-as not in it. Read-only. Exit 0 only when both runs have the same steps and
+in each (`a_state`, `b_state`), and its `changes` come from the two pipelines'
+definitions of it, where both runs keep one. A step that a decision left out of
+a run counts as not in it, and so do the steps skipped after it; one skipped
+after a failure, however far back, is `unfinished`. A run that was cancelled or
+lost names only the steps it came to. The rest come from its pipeline or the
+other run, and `may_have_more` names a run whose history leaves it unknown
+whether there are others. Read-only. Exit 0 only when both runs have the same steps and
 each is same or reused; 1 when any step differs, did not finish or is in only
-one run; 2 when a run is not found. `GET /api/v1/runs/{run}/compare/{other}`
+one run, or when some may be missing; 2 when a run is not found. `GET /api/v1/runs/{run}/compare/{other}`
 answers the same report as `RunComparison`, with run numbers, for the page
 `/runs/{run}/compare/{other}`; `/runs/{run}/compare` is where the other run
 is chosen. The page adds from the two `RunView`s which files and settings
-differ. The caller must see both runs, and the server searches at most 32 MB
+differ. Only an equal plan hash lets it say that everything that went in was the
+same: a run's history has where its samplesheet was, and not the rows, so
+otherwise the page says that they are not compared. The caller must see both runs, and the server searches at most 32 MB
 of files for the warnings, because a person is waiting. `elrio verify`
 and `TaskVerified` writes are removed.
 

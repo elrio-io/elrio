@@ -5663,6 +5663,14 @@
         "b": {
           "$ref": "#/$defs/RunId"
         },
+        "may_have_more": {
+          "description": "The runs that ended, or stand, before every step had its turn, and\nwhose history does not say which steps are missing from this report.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunId"
+          },
+          "uniqueItems": true
+        },
         "numbers": {
           "description": "The numbers of the two runs, and of those that they reused results\nfrom, of the runs that the caller sees.",
           "type": "object",
@@ -6995,6 +7003,7 @@
           ]
         },
         "changes": {
+          "description": "What differs between the two tasks; for one that did not finish in\nboth, between its definitions in the two pipelines, where both runs\nhave one.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Change"

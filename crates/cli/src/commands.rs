@@ -1420,15 +1420,17 @@ async fn compare(cli: &Cli, a: &str, b: &str) -> Result<ExitCode> {
                 StepStatus::Unfinished => {
                     let ended = |s: Option<StepState>| s.map_or("did not run", how_it_ended);
                     let (in_a, in_b) = (ended(c.a_state), ended(c.b_state));
-                    if in_a == in_b {
-                        if in_a == "did not run" {
-                            "did not run in either".to_owned()
-                        } else {
-                            format!("{in_a} in both")
-                        }
-                    } else {
+                    let mut said = if in_a != in_b {
                         format!("{in_a} in {a}, {in_b} in {b}")
+                    } else if in_a == "did not run" {
+                        "did not run in either".to_owned()
+                    } else {
+                        format!("{in_a} in both")
+                    };
+                    for change in &c.changes {
+                        said.push_str(&format!("; {change}"));
                     }
+                    said
                 }
                 StepStatus::OnlyInA => format!("only in {a}"),
                 StepStatus::OnlyInB => format!("only in {b}"),
@@ -1452,6 +1454,9 @@ async fn compare(cli: &Cli, a: &str, b: &str) -> Result<ExitCode> {
                 }
                 outln!("      not part of the fingerprint: {}", parts.join(", "))?;
             }
+        }
+        for run in &report.may_have_more {
+            outln!("  {run} did not get to every step, so some may be missing here")?;
         }
     }
     Ok(if report.same() {

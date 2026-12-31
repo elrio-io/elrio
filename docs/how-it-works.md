@@ -220,7 +220,9 @@ compare …  …
 
 In the browser, open a run, press ⋯ and choose "Compare with another run". The page
 also shows which input files and settings differ, and links to both versions of each
-file that isn't the same.
+file that isn't the same. It can't compare the rows of two samplesheets, because a
+run's history says only where its samplesheet was, so it tells you when to look there
+yourself.
 
 If a step failed in one of the runs, elrio says so, because a missing result is no sign
 that the results agree.

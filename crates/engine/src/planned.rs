@@ -216,17 +216,22 @@ impl crate::run::Engine {
 }
 
 impl crate::run::Engine {
+    /// The pipeline of `view`'s run, which [`crate::view::load_run`] has
+    /// read. `None` when [`Self::planned_steps`] has no steps for it.
+    pub(crate) fn run_spec(&self, view: &RunView) -> Option<Arc<Spec>> {
+        let tree = view.pipeline_version.as_ref()?.tree;
+        match self.inner().specs.held().get(&tree) {
+            Some(Held::Read(spec)) => spec.clone(),
+            _ => None,
+        }
+    }
+
     /// The graph of the steps of `view`'s run, which [`crate::view::load_run`]
     /// has read. Empty when [`Self::planned_steps`] is.
     pub fn run_graph(&self, view: &RunView) -> crate::pipelines::PipelineGraph {
-        let tree = view.pipeline_version.as_ref().map(|p| p.tree);
-        match tree.and_then(|t| self.inner().specs.held().get(&t).cloned()) {
-            Some(Held::Read(Some(spec))) => crate::pipelines::graph(&spec),
-            _ => crate::pipelines::PipelineGraph {
-                nodes: Vec::new(),
-                edges: Vec::new(),
-            },
-        }
+        self.run_spec(view)
+            .map(|spec| crate::pipelines::graph(&spec))
+            .unwrap_or_default()
     }
 }
 

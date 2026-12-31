@@ -2783,6 +2783,11 @@ export interface RunComparison {
   a: RunId;
   b: RunId;
   /**
+   * The runs that ended, or stand, before every step had its turn, and
+   * whose history does not say which steps are missing from this report.
+   */
+  may_have_more?: RunId[];
+  /**
    * The numbers of the two runs, and of those that they reused results
    * from, of the runs that the caller sees.
    */
@@ -2808,6 +2813,11 @@ export interface StepComparison {
   a_state?: StepState | null;
   b_from?: RunId | null;
   b_state?: StepState | null;
+  /**
+   * What differs between the two tasks; for one that did not finish in
+   * both, between its definitions in the two pipelines, where both runs
+   * have one.
+   */
   changes: Change[];
   /**
    * The steps that made what differs in each changed input, by input. One

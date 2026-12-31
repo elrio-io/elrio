@@ -9,11 +9,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use core_types::event::SkipReason;
+use core_types::event::{RunFailure, SkipReason};
 use core_types::identity::{ExecutorLock, TaskIdentity};
 use core_types::ids::RunId;
 use core_types::manifest::OutputManifest;
-use core_types::spec::OutputKind;
+use core_types::spec::{OutputKind, ParamValue, Spec, SpecEnv, SpecStep};
 use core_types::{Digest, Name, StepId};
 use futures::{StreamExt, TryStreamExt};
 use schemars::JsonSchema;
@@ -94,8 +94,15 @@ pub fn identity_changes(a: &TaskIdentity, b: &TaskIdentity) -> Vec<Change> {
             out.push(Change::Input { name: name.clone() });
         }
     }
-    let params: BTreeSet<&Name> = a.params.keys().chain(b.params.keys()).collect();
-    let show = |v: Option<&core_types::spec::ParamValue>| {
+    out.extend(param_changes(&a.params, &b.params));
+    if a.outputs != b.outputs {
+        out.push(Change::Outputs);
+    }
+    out
+}
+
+fn param_changes(a: &BTreeMap<Name, ParamValue>, b: &BTreeMap<Name, ParamValue>) -> Vec<Change> {
+    let show = |v: Option<&ParamValue>| {
         v.map(|v| {
             serde_json::to_string(v)
                 .unwrap_or_default()
@@ -103,16 +110,69 @@ pub fn identity_changes(a: &TaskIdentity, b: &TaskIdentity) -> Vec<Change> {
                 .to_owned()
         })
     };
-    for name in params {
-        if a.params.get(name) != b.params.get(name) {
-            out.push(Change::Param {
-                name: name.clone(),
-                a: show(a.params.get(name)),
-                b: show(b.params.get(name)),
-            });
+    let names: BTreeSet<&Name> = a.keys().chain(b.keys()).collect();
+    names
+        .into_iter()
+        .filter(|name| a.get(*name) != b.get(*name))
+        .map(|name| Change::Param {
+            name: name.clone(),
+            a: show(a.get(name)),
+            b: show(b.get(name)),
+        })
+        .collect()
+}
+
+/// What differs between a step's definitions in two pipelines, for one that
+/// has no result to take an identity from.
+fn spec_changes(a: &SpecStep, b: &SpecStep) -> Vec<Change> {
+    let mut out = Vec::new();
+    if a.env != b.env {
+        let show = |env: &SpecEnv| match env {
+            SpecEnv::Container { image } => format!("image {image}"),
+            SpecEnv::Pixi(folder) => format!("pixi folder {folder}"),
+            SpecEnv::Process {} => "process mode".to_owned(),
+        };
+        out.push(Change::Program {
+            a: show(&a.env),
+            b: show(&b.env),
+        });
+    }
+    let mut command = a.command != b.command;
+    let mut outputs = a.outputs != b.outputs;
+    let names = a.inputs.keys().chain(b.inputs.keys());
+    let mut inputs: BTreeSet<&Name> = names
+        .filter(|n| a.inputs.get(*n) != b.inputs.get(*n))
+        .collect();
+    let mut params = param_changes(&a.params, &b.params);
+    // What a variant has of its own.
+    let cases = |s: &SpecStep| s.variants.clone().map(|v| v.cases).unwrap_or_default();
+    let (in_a, in_b) = (cases(a), cases(b));
+    for (name, x) in &in_a {
+        let Some(y) = in_b.get(name) else { continue };
+        command |= x.command != y.command;
+        outputs |= x.outputs != y.outputs;
+        let names = a
+            .inputs
+            .keys()
+            .chain(x.inputs.keys())
+            .chain(y.inputs.keys());
+        inputs.extend(names.filter(|n| x.inputs.get(*n) != y.inputs.get(*n)));
+        for change in param_changes(&x.params, &y.params) {
+            if !params.contains(&change) {
+                params.push(change);
+            }
         }
     }
-    if a.outputs != b.outputs {
+    if command {
+        out.push(Change::Command);
+    }
+    out.extend(
+        inputs
+            .into_iter()
+            .map(|n| Change::Input { name: n.clone() }),
+    );
+    out.extend(params);
+    if outputs {
         out.push(Change::Outputs);
     }
     out
@@ -160,6 +220,9 @@ pub struct StepComparison {
     pub a_state: Option<StepState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub b_state: Option<StepState>,
+    /// What differs between the two tasks; for one that did not finish in
+    /// both, between its definitions in the two pipelines, where both runs
+    /// have one.
     pub changes: Vec<Change>,
     /// The steps that made what differs in each changed input, by input. One
     /// that no step made, or that is a file in a step's folder, is not here.
@@ -178,6 +241,10 @@ pub struct CompareReport {
     pub a: RunId,
     pub b: RunId,
     pub steps: BTreeMap<StepId, StepComparison>,
+    /// The runs that ended, or stand, before every step had its turn, and
+    /// whose history does not say which steps are missing from this report.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub may_have_more: BTreeSet<RunId>,
 }
 
 /// The answer of `GET /api/v1/runs/{run}/compare/{other}`.
@@ -193,9 +260,11 @@ pub struct RunComparison {
 impl CompareReport {
     /// Whether both runs have the same steps and every one is the same.
     pub fn same(&self) -> bool {
-        self.steps
-            .values()
-            .all(|s| matches!(s.status, StepStatus::Same | StepStatus::Reused))
+        self.may_have_more.is_empty()
+            && self
+                .steps
+                .values()
+                .all(|s| matches!(s.status, StepStatus::Same | StepStatus::Reused))
     }
 }
 
@@ -208,6 +277,11 @@ struct Side {
     /// The steps that made each file or folder, without `[sample]`, apart from
     /// one with the bytes of a file from outside.
     makers: BTreeMap<Digest, BTreeSet<String>>,
+    /// Its pipeline, where it has one that can still be read.
+    spec: Option<std::sync::Arc<Spec>>,
+    /// The steps that each input of a step comes from, by step and input,
+    /// where the pipeline is known.
+    from: Option<BTreeMap<(String, Name), BTreeSet<String>>>,
 }
 
 impl Side {
@@ -215,18 +289,93 @@ impl Side {
     /// a decision left it out.
     fn state(&self, step: &StepId) -> Option<StepState> {
         if let Some(s) = self.view.steps.get(step.as_str()) {
-            let left_out = matches!(
-                s.skipped,
-                Some(SkipReason::DecisionGate { .. } | SkipReason::UpstreamSkipped { .. })
-            );
-            return (!left_out).then_some(s.state);
+            return (!self.left_out(step.as_str())).then_some(s.state);
         }
         // The history of a run that ended early does not name every step.
+        // Where its pipeline is not known either, a step that it does not
+        // have did not run in it all the same.
         let (group, _) = split_name(step.as_str());
-        let to_come = self.view.state != RunState::Succeeded
-            && self.view.planned.iter().any(|p| p.name == group)
-            && !self.view.steps.values().any(|s| s.group == group);
+        let to_come = !self.had_every_step()
+            && (self.view.planned.is_empty() || self.view.planned.iter().any(|p| p.name == group));
         to_come.then_some(StepState::Pending)
+    }
+
+    /// Whether a decision left a step out, and not a failure before it: the
+    /// first step that was skipped says why.
+    fn left_out(&self, step: &str) -> bool {
+        let mut at = step;
+        // A step is skipped for one before it, so this ends; the count keeps
+        // it so for a history that says otherwise.
+        for _ in 0..=self.view.steps.len() {
+            match self.view.steps.get(at).and_then(|s| s.skipped.as_ref()) {
+                Some(SkipReason::DecisionGate { .. }) => return true,
+                Some(SkipReason::UpstreamSkipped { upstream }) => at = upstream.as_str(),
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Whether the run went on until every step had finished, failed or been
+    /// skipped, so that its history names them all.
+    fn had_every_step(&self) -> bool {
+        match self.view.state {
+            RunState::Succeeded => true,
+            RunState::Failed => !matches!(self.view.reason, Some(RunFailure::Engine { .. }) | None),
+            _ => false,
+        }
+    }
+
+    /// Whether it may have steps, or rows of one, that are not in `steps`.
+    fn may_have_more(&self, other: &Self, steps: &BTreeMap<StepId, StepComparison>) -> bool {
+        let same_plan =
+            self.view.plan_hash.is_some() && self.view.plan_hash == other.view.plan_hash;
+        if self.had_every_step() || (same_plan && other.had_every_step()) {
+            return false;
+        }
+        let mut listed: BTreeMap<String, usize> = BTreeMap::new();
+        for step in steps.keys() {
+            let (group, key) = split_name(step.as_str());
+            // Alone, the name of a step with rows stands for all of them.
+            let n = if key.is_some() { 1 } else { usize::MAX };
+            let all = listed.entry(group).or_default();
+            *all = all.saturating_add(n);
+        }
+        self.view.planned.is_empty()
+            || self.view.planned.iter().any(|p| {
+                let n = listed.get(&p.name).copied().unwrap_or(0);
+                n < p.tasks.unwrap_or(usize::MAX)
+            })
+    }
+
+    /// The step's definition in the run's pipeline.
+    fn defined(&self, step: &StepId) -> Option<&SpecStep> {
+        let (group, _) = split_name(step.as_str());
+        let steps = &self.spec.as_ref()?.steps;
+        steps
+            .iter()
+            .find(|(n, _)| n.as_str() == group)
+            .map(|(_, s)| s)
+    }
+
+    /// The steps that made this file, of those that the input can come from.
+    /// Two steps can make the same file, such as an empty one. Where the
+    /// pipeline is not known, a file that several made names none.
+    fn made_for(&self, reader: &str, input: &Name, file: &Digest) -> BTreeSet<String> {
+        let mut makers = self.makers.get(file).cloned().unwrap_or_default();
+        match &self.from {
+            Some(from) => {
+                let from = from.get(&(reader.to_owned(), input.clone()));
+                makers.retain(|m| from.is_some_and(|f| f.contains(m)));
+            }
+            None => {
+                makers.remove(reader);
+                if makers.len() > 1 {
+                    makers.clear();
+                }
+            }
+        }
+        makers
     }
 
     /// The CPUs and memory that a step's latest attempt asked for.
@@ -246,6 +395,7 @@ impl Side {
 /// The steps that made what `a` read as this input and `b` did not, and the
 /// other way round.
 fn makers_of(
+    reader: &str,
     name: &Name,
     (a, ma): (&Side, &OutputManifest),
     (b, mb): (&Side, &OutputManifest),
@@ -257,15 +407,11 @@ fn makers_of(
             .unwrap_or_default()
     };
     let (in_a, in_b) = (read(ma), read(mb));
-    let of = |side: &Side, files: Vec<&Digest>| -> Vec<String> {
-        let made = files.into_iter().filter_map(|d| side.makers.get(d));
-        made.flatten().cloned().collect()
-    };
-    let mut out: BTreeSet<String> = of(a, in_a.difference(&in_b).collect())
-        .into_iter()
-        .collect();
-    out.extend(of(b, in_b.difference(&in_a).collect()));
-    out
+    let (only_a, only_b) = (in_a.difference(&in_b), in_b.difference(&in_a));
+    only_a
+        .flat_map(|d| a.made_for(reader, name, d))
+        .chain(only_b.flat_map(|d| b.made_for(reader, name, d)))
+        .collect()
 }
 
 impl Engine {
@@ -282,6 +428,13 @@ impl Engine {
         for name in a.view.steps.keys().chain(b.view.steps.keys()) {
             // Every one was a step's name when its run began.
             names.extend(name.parse::<StepId>().ok());
+        }
+        // A step that neither run came to is in no history.
+        let named: BTreeSet<String> = names.iter().map(|n| split_name(n.as_str()).0).collect();
+        for p in a.view.planned.iter().chain(&b.view.planned) {
+            if !named.contains(&p.name) {
+                names.extend(p.name.parse::<StepId>().ok());
+            }
         }
         let mut steps = BTreeMap::new();
         for step in names {
@@ -306,6 +459,11 @@ impl Engine {
                     (None, Some(_)) => StepStatus::OnlyInB,
                     (Some(_), Some(_)) => StepStatus::Unfinished,
                 };
+                if c.status == StepStatus::Unfinished
+                    && let (Some(x), Some(y)) = (a.defined(&step), b.defined(&step))
+                {
+                    c.changes = spec_changes(x, y);
+                }
                 steps.insert(step, c);
                 continue;
             };
@@ -313,7 +471,7 @@ impl Engine {
             c.changes = identity_changes(&ma.identity, &mb.identity);
             for change in &c.changes {
                 if let Change::Input { name } = change {
-                    let makers = makers_of(name, (&a, ma), (&b, mb));
+                    let makers = makers_of(&split_name(step.as_str()).0, name, (&a, ma), (&b, mb));
                     if !makers.is_empty() {
                         c.made_by.insert(name.clone(), makers);
                     }
@@ -342,10 +500,16 @@ impl Engine {
             };
             steps.insert(step, c);
         }
+        let may_have_more = [(&a, &b), (&b, &a)]
+            .into_iter()
+            .filter(|(x, y)| x.may_have_more(y, &steps))
+            .map(|(x, _)| x.run)
+            .collect();
         Ok(CompareReport {
             a: a.run,
             b: b.run,
             steps,
+            may_have_more,
         })
     }
 
@@ -379,7 +543,24 @@ impl Engine {
                 }
             }
         }
+        let spec = self.run_spec(&view);
+        let from = spec.as_ref().map(|spec| {
+            let mut from: BTreeMap<(String, Name), BTreeSet<String>> = BTreeMap::new();
+            for e in crate::pipelines::graph(spec).edges {
+                let ends = (e.from.strip_prefix("steps."), e.to.strip_prefix("steps."));
+                let (Some(maker), Some(reader)) = ends else {
+                    continue;
+                };
+                for input in e.inputs {
+                    let key = (reader.to_owned(), input);
+                    from.entry(key).or_default().insert(maker.to_owned());
+                }
+            }
+            from
+        });
         Ok(Side {
+            spec,
+            from,
             run,
             view,
             results,

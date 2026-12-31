@@ -117,8 +117,12 @@ function sheet(v: RunView, location: string | undefined): ReactNode {
   );
 }
 
+/** Whether the two runs had one and the same plan: every step, setting, file
+ * and row of a samplesheet. */
+const samePlan = (a: RunView, b: RunView) => Boolean(a.plan_hash) && a.plan_hash === b.plan_hash;
+
 /** The files and settings that are not the same in both runs. */
-function inputPairs(a: RunView, b: RunView): Pair[] {
+function inputPairs(a: RunView, b: RunView, compared: RunComparison): Pair[] {
   const by = (v: RunView) => new Map((v.sources ?? []).map((s) => [s.name, s]));
   const [inA, inB] = [by(a), by(b)];
   const show = (v: RunView, s: Source | undefined) =>
@@ -137,7 +141,21 @@ function inputPairs(a: RunView, b: RunView): Pair[] {
     const [x, y] = [inA.get(name), inB.get(name)];
     // Two files with the same contents are the same input, wherever they were.
     if (x?.digest && x.digest === y?.digest) return [];
+    // One that a run never copied has no contents here, but the plan has.
+    if (samePlan(a, b) && !(x?.digest && y?.digest)) return [];
     return [{ name, label: name, a: show(a, x), b: show(b, y) }];
+  });
+  const value = (v: string | number | boolean | null | undefined) =>
+    v === undefined ? <span className="text-muted">Not set</span> : v === null ? <span className="text-muted">Differs from row to row</span> : <Mono>{String(v)}</Mono>;
+  const setting = (step: string, k: string, x: ReactNode, y: ReactNode): Pair => ({
+    name: `${step}.${k}`,
+    label: (
+      <>
+        Setting {k} of {step}
+      </>
+    ),
+    a: x,
+    b: y,
   });
   const steps = [...new Set([...Object.keys(a.settings ?? {}), ...Object.keys(b.settings ?? {})])];
   const settings = steps.flatMap((step) => {
@@ -145,23 +163,18 @@ function inputPairs(a: RunView, b: RunView): Pair[] {
     // A step with no result in one run has no settings there to compare.
     if (!x || !y) return [];
     return [...new Set([...Object.keys(x), ...Object.keys(y)])].flatMap((k) => {
-      if (Object.is(x[k], y[k])) return [];
-      const value = (v: (typeof x)[string] | undefined) =>
-        v === undefined ? <span className="text-muted">Not set</span> : v === null ? <span className="text-muted">Differs from row to row</span> : <Mono>{String(v)}</Mono>;
-      return [
-        {
-          name: `${step}.${k}`,
-          label: (
-            <>
-              Setting {k} of {step}
-            </>
-          ),
-          a: value(x[k]),
-          b: value(y[k]),
-        },
-      ];
+      return Object.is(x[k], y[k]) ? [] : [setting(step, k, value(x[k]), value(y[k]))];
     });
   });
+  // Those of a step that did not finish come from the pipelines.
+  for (const [task, s] of Object.entries(compared.steps)) {
+    if (s.status !== "unfinished") continue;
+    for (const c of s.changes) {
+      if (c.type !== "param") continue;
+      const pair = setting(groupOf(task), c.name, value(c.a ?? undefined), value(c.b ?? undefined));
+      if (!settings.some((p) => p.name === pair.name)) settings.push(pair);
+    }
+  }
   // Its contents are not known here, only where it was read from.
   const sheets = [...new Set([...Object.keys(a.samplesheets ?? {}), ...Object.keys(b.samplesheets ?? {})])].flatMap((name) => {
     const [x, y] = [a.samplesheets?.[name], b.samplesheets?.[name]];
@@ -172,6 +185,53 @@ function inputPairs(a: RunView, b: RunView): Pair[] {
   const [p, q] = [a.pipeline_version?.tree, b.pipeline_version?.tree];
   const pipeline = p && q && p !== q ? [{ name: "pipeline-files", label: "The pipeline's own files", a: <Mono>{p.slice(0, 12)}</Mono>, b: <Mono>{q.slice(0, 12)}</Mono> }] : [];
   return [...pipeline, ...sheets, ...files, ...settings];
+}
+
+/** What may differ, and is not among the pairs, because elrio does not know. */
+function notCompared(a: RunView, b: RunView, groups: Group[]): string[] {
+  if (samePlan(a, b)) return [];
+  const oneTree = a.pipeline_version?.tree !== undefined && a.pipeline_version.tree === b.pipeline_version?.tree;
+  const sheets = Object.entries(a.samplesheets ?? {}).flatMap(([name, x]) => {
+    const y = b.samplesheets?.[name];
+    // One with a fingerprint in its address is known by it.
+    const known = y === undefined || (builtSheet(x) && builtSheet(y)) || (oneTree && inPipeline(x) && inPipeline(x) === inPipeline(y));
+    return known ? [] : [name];
+  });
+  const pipelines = (a.planned ?? []).length > 0 && (b.planned ?? []).length > 0;
+  const open = pipelines ? [] : groups.filter((g) => g.status === "unfinished").map((g) => g.name);
+  return [
+    ...(sheets.length ? [`elrio doesn't compare the rows of samplesheets, so they may differ too: ${list(sheets)}.`] : []),
+    ...(open.length ? [`The settings of steps that did not finish in both runs are not known: ${list(open)}.`] : []),
+  ];
+}
+
+function WhatWentIn({ a, b, c, groups }: { a: RunView; b: RunView; c: RunComparison; groups: Group[] }) {
+  const pairs = inputPairs(a, b, c);
+  const unknown = notCompared(a, b, groups);
+  const inSteps = groups.some((g) => g.tasks.some(([, s]) => s.changes.length > 0));
+  const nothing = samePlan(a, b)
+    ? "The same files went into both, and every step had the same settings."
+    : inSteps
+      ? "The same files went into both. What changed is in the steps below."
+      : unknown.length > 0
+        ? "elrio found no input file and no setting that differs."
+        : "elrio found nothing here that differs, but the two runs did not have the same plan.";
+  return (
+    <Card title="What went in" flush>
+      {pairs.length === 0 ? (
+        <p data-field={samePlan(a, b) ? "same-inputs" : "no-difference-found"} className="p-4 text-ink-2">
+          {nothing}
+        </p>
+      ) : (
+        <Pairs label="What went in" first="Not the same" runs={[a, b]} pairs={pairs} />
+      )}
+      {unknown.map((u) => (
+        <p key={u} data-field="not-compared" className="border-t border-line px-4 py-2.5 text-ink-2">
+          {u}
+        </p>
+      ))}
+    </Card>
+  );
 }
 
 /** Why a step is not the same, for one of its changes. */
@@ -206,9 +266,13 @@ const STATUS: Record<StepStatus, { label: string; tone: Tone }> = {
 /** The one that says most about a step whose rows didn't all go alike. */
 const WORST: StepStatus[] = ["unfinished", "differs_though_nothing_changed", "differs", "only_in_a", "only_in_b", "reused", "same"];
 
+const groupOf = (task: string) => task.split("[")[0] ?? task;
 const isSame = (s: StepComparison) => s.status === "same" || s.status === "reused";
 /** Another fingerprint can still give the same files. */
 const sameFiles = (s: StepComparison) => Object.values(s.outputs).length > 0 && Object.values(s.outputs).every((o) => o.same);
+/** Finished in both runs, with a file that is not the same. */
+const otherFiles = (s: StepComparison) => (s.status === "differs" || s.status === "differs_though_nothing_changed") && Object.values(s.outputs).some((o) => !o.same);
+const inOne = (s: StepComparison) => s.status === "only_in_a" || s.status === "only_in_b";
 
 function endedIn(state: StepComparison["a_state"], name: string): string {
   switch (state) {
@@ -242,7 +306,7 @@ function reasons(s: StepComparison, names: [string, string], nameOf: (run: strin
     case "differs_though_nothing_changed":
       return ["Nothing about it changed, so its tool gives other files each time", ...new Set(Object.values(s.outputs).flatMap((o) => o.warnings.map(capital)))];
     case "unfinished":
-      return [capital(`${endedIn(s.a_state, names[0])}, ${endedIn(s.b_state, names[1])}`)];
+      return [capital(`${endedIn(s.a_state, names[0])}, ${endedIn(s.b_state, names[1])}`), ...s.changes.map((c) => changeWords(c, s))];
     case "only_in_a":
       return [`Only in ${names[0]}`];
     case "only_in_b":
@@ -387,28 +451,34 @@ function outsideWords(s: StepComparison): string[] {
 }
 
 /** The answer in one line: whether the two runs gave the same files. */
-function Outcome({ groups, going }: { groups: Group[]; going: string[] }) {
-  if (groups.length === 0) return null;
-  const n = (of: (g: Group) => boolean) => groups.filter(of);
-  const open = n((g) => g.status === "unfinished");
-  const other = n((g) => g.tasks.some(([, s]) => !isSame(s) && !sameFiles(s)) && g.status !== "unfinished");
-  const same = open.length === 0 && other.length === 0;
+function Outcome({ groups, going, more }: { groups: Group[]; going: string[]; more: string[] }) {
+  const named = (of: (s: StepComparison) => boolean) => groups.filter((g) => g.tasks.some(([, s]) => of(s))).map((g) => g.name);
+  const other = named(otherFiles);
+  const open = named((s) => s.status === "unfinished");
+  const alone = named(inOne);
+  const both = named((s) => s.status !== "unfinished" && !inOne(s));
+  const same = groups.length > 0 && other.length + open.length + alone.length + more.length === 0;
+  const notes = [
+    { is: open, text: `Not finished in both runs: ${list(open)}.` },
+    { is: alone, text: `In only one of the runs, or with rows that are: ${list(alone)}.` },
+    { is: more, text: `${list(more)} did not get to every step, and elrio doesn't know which are missing here.` },
+    { is: going, text: `${list(going)} ${going.length === 1 ? "has" : "have"} not ended yet. Load this page again to compare what has finished by then.` },
+  ].filter((n) => n.is.length > 0);
   const title = same
     ? "Both runs made the same files in every step"
-    : other.length === 0
-      ? `No files differ, but ${list(open.map((g) => g.name))} did not finish in both runs`
-      : `${other.length} of ${plural(groups.length, "step")} made different files: ${list(other.map((g) => g.name))}`;
+    : other.length > 0
+      ? `${other.length} of ${plural(groups.length, "step")} made different files: ${list(other)}`
+      : both.length === 0
+        ? "No step finished in both runs, so there is nothing to compare"
+        : "No files differ in what finished in both runs";
   return (
     <div data-field="outcome">
       <Banner tone={same ? "ok" : "warn"} title={title}>
-        {(going.length > 0 || (open.length > 0 && other.length > 0)) && (
+        {notes.length > 0 && (
           <div className="grid gap-1 px-4 py-2.5 text-ink-2">
-            {open.length > 0 && other.length > 0 && <p>Not finished in both runs: {list(open.map((g) => g.name))}.</p>}
-            {going.length > 0 && (
-              <p>
-                {list(going)} {going.length === 1 ? "has" : "have"} not ended yet. Load this page again to compare what has finished by then.
-              </p>
-            )}
+            {notes.map((n) => (
+              <p key={n.text}>{n.text}</p>
+            ))}
           </div>
         )}
       </Banner>
@@ -432,14 +502,14 @@ export function Compare() {
   const order = [...new Set([...shapeOf(a).order, ...shapeOf(b).order])];
   const tasks = new Map<string, [string, StepComparison][]>(order.map((g) => [g, []]));
   for (const [task, s] of Object.entries(c.steps)) {
-    const group = task.split("[")[0] ?? task;
+    const group = groupOf(task);
     tasks.set(group, [...(tasks.get(group) ?? []), [task, s]]);
   }
   const groups: Group[] = [...tasks]
     .filter(([, all]) => all.length > 0)
     .map(([name, all]) => ({ name, tasks: all, status: WORST.find((w) => all.some(([, s]) => s.status === w)) ?? "same" }));
-  const pairs = inputPairs(a, b);
-  const going = [a, b].filter((v) => v.state === "running").map(runName);
+  const going = [a, b].filter((v) => v.state === "running");
+  const more = [a, b].filter((v) => c.may_have_more?.includes(v.run_id) && !going.includes(v));
   return (
     <div className="grid gap-4">
       <PageHeader
@@ -447,17 +517,9 @@ export function Compare() {
         title={`${names[0]} and ${names[1]}`}
         actions={<Button to={`${runAddress(a)}/compare`}>Choose another run</Button>}
       />
-      <Outcome groups={groups} going={going} />
+      <Outcome groups={groups} going={[...new Set(going.map(runName))]} more={[...new Set(more.map(runName))]} />
       <TheRuns a={a} b={b} />
-      <Card title="What went in" flush>
-        {pairs.length === 0 ? (
-          <p data-field="same-inputs" className="p-4 text-ink-2">
-            The same files went into both, and the steps that finished in both had the same settings.
-          </p>
-        ) : (
-          <Pairs label="What went in" first="Not the same" runs={[a, b]} pairs={pairs} />
-        )}
-      </Card>
+      <WhatWentIn a={a} b={b} c={c} groups={groups} />
       <Steps c={c} a={a} b={b} names={names} groups={groups} />
     </div>
   );
