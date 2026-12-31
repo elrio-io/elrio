@@ -30,7 +30,9 @@ test("the_projects_page_lists_each_project_with_its_runs", async ({ page }) => {
   const atlas = page.locator('[data-project="ATLAS"]');
   await expect(atlas).toContainText("Tumour atlas");
   // The launch form's test may file more runs here meanwhile.
-  await expect(atlas.locator('[data-field="runs"]')).toHaveText(/^\d+ runs?$/);
+  await expect(atlas.locator('[data-field="runs"]')).toHaveText(/^\d+$/);
+  await expect(atlas.locator('[data-field="last-run"]')).toHaveText(/^\d+ \w+ \d{4}, /);
+  await expect(atlas.locator('[data-field="analyses"]')).toHaveText(/^\d+$/);
   // There is no Default project.
   await expect(page.locator('[data-project="RUN"]')).toHaveCount(0);
   await atlas.getByRole("link", { name: "Tumour atlas" }).click();
@@ -88,7 +90,10 @@ test("a_project_is_added_on_the_projects_page", async ({ page }) => {
   await page.getByRole("button", { name: "Add the project" }).click();
   const added = page.locator('[data-project="PROT"]');
   await expect(added).toContainText("Proteomics pilot");
-  await expect(added.locator('[data-field="runs"]')).toHaveText("0 runs");
+  await expect(added.locator('[data-field="runs"]')).toHaveText("0");
+  await expect(added.locator('[data-field="last-run"]')).toHaveText("Never");
+  // What is in no project comes last.
+  await expect(page.locator("[data-project]").last()).toHaveAttribute("data-project", "-");
   await expect(page.getByLabel("Name")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
@@ -159,21 +164,22 @@ test("an_admin_adds_members_on_a_projects_page_and_only_members_see_it", async (
   const key = `M${String(Date.now()).slice(-8)}`;
   const made = await page.request.post(`${f.url_logins}/api/v1/projects`, { data: { name: "Client X", key } });
   expect(made.status()).toBe(201);
-  await page.goto(`${f.url_logins}/projects/${key.toLowerCase()}`);
+  await page.goto(`${f.url_logins}/projects/${key.toLowerCase()}?tab=members`);
   const members = page.locator('[data-field="members"]');
   await expect(members).toContainText("Priya Shah");
-  await page.getByLabel("Add a member").selectOption({ label: "Lee Park (lee@example.com)" });
+  await page.getByRole("button", { name: "Add a member" }).click();
+  await page.getByLabel("Member", { exact: true }).selectOption({ label: "Lee Park (lee@example.com)" });
   await page.getByRole("button", { name: "Add", exact: true }).click();
-  await expect(members.locator("li").filter({ hasText: "Lee Park" })).toHaveCount(1);
+  await expect(members.locator("[data-member]").filter({ hasText: "Lee Park" })).toHaveCount(1);
   // Lee now sees the project; removed, Lee no longer does.
   const lee = await browser.newPage();
   await signIn(lee, "/projects", "lee@example.com");
   await expect(lee.locator(`[data-project="${key}"]`)).toBeVisible();
   await members.getByRole("button", { name: "Remove Lee Park" }).click();
   await expect(page.getByRole("dialog")).toContainText("no longer sees");
-  await expect(members.locator("li").filter({ hasText: "Lee Park" })).toHaveCount(1);
+  await expect(members.locator("[data-member]").filter({ hasText: "Lee Park" })).toHaveCount(1);
   await page.getByRole("dialog").getByRole("button", { name: "Remove from the project" }).click();
-  await expect(members.locator("li").filter({ hasText: "Lee Park" })).toHaveCount(0);
+  await expect(members.locator("[data-member]").filter({ hasText: "Lee Park" })).toHaveCount(0);
   await lee.reload();
   await expect(lee.getByRole("heading", { level: 1 })).toHaveText("Projects");
   await expect(lee.locator(`[data-project="${key}"]`)).toHaveCount(0);
@@ -193,20 +199,21 @@ test("an_admin_lists_a_projects_s3_folders_and_a_member_sees_them", async ({ pag
   expect(made.status()).toBe(201);
   const member = await page.request.post(`${f.url_logins}/api/v1/projects/${key}/members`, { data: { account: "sam@example.com" } });
   expect(member.status()).toBe(200);
-  await page.goto(`${f.url_logins}/projects/${key.toLowerCase()}`);
+  await page.goto(`${f.url_logins}/projects/${key.toLowerCase()}?tab=members`);
   const folders = page.locator('[data-field="project-folders"]');
   await expect(folders).toContainText("No folders yet");
   const folder = `s3://lab-data/${key.toLowerCase()}/`;
-  await page.getByLabel("Add an S3 folder").fill(folder);
+  await page.getByRole("button", { name: "Add a folder" }).click();
+  await page.getByLabel("Folder", { exact: true }).fill(folder);
   await page.getByRole("button", { name: "Add the folder" }).click();
-  await expect(folders.locator("li").filter({ hasText: folder })).toHaveCount(1);
+  await expect(folders.locator("[data-folder]").filter({ hasText: folder })).toHaveCount(1);
   // Sam, a member, sees it and cannot change it.
   const sam = await browser.newPage();
-  await sam.goto(`${f.url_logins}/projects/${key.toLowerCase()}`);
+  await sam.goto(`${f.url_logins}/projects/${key.toLowerCase()}?tab=members`);
   await sam.getByLabel("Email", { exact: true }).fill("sam@example.com");
   await sam.getByRole("button", { name: "Sign in" }).click();
   await expect(sam.locator('[data-field="project-folders"]')).toContainText(folder);
-  await expect(sam.getByLabel("Add an S3 folder")).toHaveCount(0);
+  await expect(sam.getByRole("button", { name: "Add a folder" })).toHaveCount(0);
   await sam.close();
   await folders.getByRole("button", { name: `Remove ${folder}` }).click();
   await expect(page.getByRole("dialog")).toContainText("anyone who may start runs");
@@ -218,9 +225,38 @@ test("an_admin_lists_a_projects_s3_folders_and_a_member_sees_them", async ({ pag
 
 test("only_an_admin_sees_how_to_change_members", async ({ page }) => {
   const f = fixture();
-  await page.goto(`${f.url_logins}/projects/atlas`);
+  await page.goto(`${f.url_logins}/projects/atlas?tab=members`);
   await page.getByLabel("Email", { exact: true }).fill("sam@example.com");
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.locator('[data-field="members"]')).toContainText("Sam Okafor");
-  await expect(page.getByLabel("Add a member")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add a member" })).toHaveCount(0);
+});
+
+test("the_list_of_projects_says_how_many_runs_are_going", async ({ page }) => {
+  test.setTimeout(90_000);
+  const { done, release } = await startRun("held");
+  await page.goto("/projects");
+  const going = page.locator('[data-project="-"] [data-field="running"]');
+  await expect(going).toHaveText(/^[1-9]\d*$/);
+  release();
+  await done;
+});
+
+test("runs_in_no_project_have_a_page_of_their_own", async ({ page }) => {
+  await page.goto("/projects");
+  const none = page.locator('[data-project="-"]');
+  await expect(none).toContainText("No project");
+  await expect(none.locator('[data-field="runs"]')).toHaveText(/^[1-9]\d*$/);
+  await none.getByRole("link", { name: "No project" }).click();
+  await expect(page).toHaveURL(/\/projects\/-$/);
+  await expect(page.locator(row(fixture().runs.ok))).toBeVisible();
+  await expect(page.locator(row(fixture().runs.fanout))).toHaveCount(0);
+  // Without logins nobody is a member, so there is no such tab.
+  await expect(page.getByRole("navigation", { name: "Parts of this project" }).getByRole("link")).toHaveText(["Runs", "Analyses"]);
+});
+
+test("a_server_that_only_reads_says_how_to_add_an_analysis", async ({ page }) => {
+  await page.goto(`${fixture().url_no_launch}/projects/atlas?tab=analyses`);
+  await expect(page.locator("main")).toContainText("with elrio analyses on the command line");
+  await expect(page.getByRole("button", { name: "Add an analysis" })).toHaveCount(0);
 });

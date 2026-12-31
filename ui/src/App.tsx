@@ -16,6 +16,7 @@ import { ConnectAgent } from "./pages/ConnectAgent";
 import { Requests } from "./pages/Requests";
 import { Pipeline } from "./pages/Pipeline";
 import { Pipelines } from "./pages/Pipelines";
+import { Project } from "./pages/Project";
 import { Projects } from "./pages/Projects";
 import { Run } from "./pages/Run";
 import { Runs } from "./pages/Runs";
@@ -32,7 +33,7 @@ export function App() {
         <Routes>
           <Route path="/" element={<Runs />} />
           <Route path="/projects" element={<Projects />} />
-          <Route path="/projects/:key" element={<Runs />} />
+          <Route path="/projects/:key" element={<Project />} />
           <Route path="/analyses" element={<Analyses />} />
           <Route path="/analyses/:number" element={<Analysis />} />
           <Route path="/runs/:run" element={<Run />} />

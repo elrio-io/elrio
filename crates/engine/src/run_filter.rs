@@ -3,7 +3,7 @@
 //! shows is chosen here, and never in the page.
 
 use core_types::ids::RunId;
-use core_types::project::{AnalysisNumber, ProjectKey};
+use core_types::project::{AnalysisNumber, ProjectKey, RunNumber};
 use core_types::reuse::Actor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -100,6 +100,43 @@ pub struct RunStarter {
     /// Who it is. An agent stands for whoever it acted for.
     pub actor: Actor,
 }
+
+/// Where runs are filed: how many are in each analysis, in each project
+/// outside its analyses, and in neither, and which were accepted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunPlaces {
+    /// Only places with a run in them, the one a run started in last first.
+    pub places: Vec<RunPlace>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunPlace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<AnalysisNumber>,
+    pub runs: i64,
+    /// How many of them are running now.
+    pub running: i64,
+    /// When the last of them started, in milliseconds since the Unix epoch.
+    pub last_ms: i64,
+    /// Those accepted now, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted: Vec<NamedRun>,
+}
+
+/// A run, by its number where it has one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NamedRun {
+    pub run_id: RunId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<RunNumber>,
+}
+
+/// What was said last of each run that was signed off.
+const SIGNED: &str = "\
+    (SELECT DISTINCT ON (run_id) run_id, payload->'verdict'->>'type' AS said \
+      FROM elrio_events WHERE kind = 'run_signed_off' ORDER BY run_id, seq DESC)";
 
 /// How each run ended, whether it was recorded as lost, and when its
 /// orchestrator was last seen: what [`state`] reads.
@@ -209,11 +246,7 @@ impl RunFilter {
             all.push(format!("s.ts_ms < {}", q.value(until)));
         }
         if let Some(said) = self.sign_off {
-            joins.push_str(
-                " LEFT JOIN (SELECT DISTINCT ON (run_id) run_id, payload->'verdict'->>'type' AS said \
-                 FROM elrio_events WHERE kind = 'run_signed_off' ORDER BY run_id, seq DESC) v \
-                 ON v.run_id = s.run_id",
-            );
+            joins.push_str(&format!(" LEFT JOIN {SIGNED} v ON v.run_id = s.run_id"));
             all.push(match said {
                 SignOff::Accepted => "v.said = 'accepted'".into(),
                 SignOff::Rejected => "v.said = 'rejected'".into(),
@@ -307,6 +340,21 @@ impl RunFilter {
         q.sql = format!(
             "SELECT {PIPELINE}, {VERSION}, count(*), max(s.ts_ms) FROM {STARTS} {from} AND {PIPELINE} IS NOT NULL \
              GROUP BY 1, 2 ORDER BY 1, max(s.seq) DESC"
+        );
+        q
+    }
+
+    /// Where the runs are filed: project, analysis, how many, how many are
+    /// running, when the last started, and which are accepted.
+    pub(crate) fn places(&self, lost_after: Option<f64>) -> Query {
+        let mut q = Query::default();
+        let from = self.conditions(&mut q, true);
+        let state = state(&q.value(lost_after));
+        q.sql = format!(
+            "SELECT p.project, p.analysis, count(*), count(*) FILTER (WHERE {state} = 'running'), max(s.ts_ms), \
+               COALESCE(array_agg(s.run_id ORDER BY s.seq DESC) FILTER (WHERE g.said = 'accepted'), '{{}}') \
+             FROM elrio_events s LEFT JOIN {SIGNED} g ON g.run_id = s.run_id {from} \
+             GROUP BY 1, 2 ORDER BY max(s.seq) DESC"
         );
         q
     }

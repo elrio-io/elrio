@@ -286,6 +286,25 @@ async fn runs_are_found_by_name_title_sign_off_and_project() {
         };
         assert_eq!(runs.listed(&filter).await, want, "{said:?}");
     }
+
+    // Where they are filed, with a fifth that is under way in the project
+    // and in no analysis.
+    let fifth = runs.run(9, None, json!({})).await;
+    log.file_run(fifth, Filing::Project(Some(project.clone())), None)
+        .await
+        .unwrap();
+    log.run_alive(fifth, "here").await.unwrap();
+    let all = RunFilter::default();
+    let places = serde_json::to_value(log.run_filings(&all).await.unwrap()).unwrap();
+    let accepted = json!([{"run_id": ids[0].to_string(), "number": "RNASEQ-1"}]);
+    assert_eq!(
+        places["places"],
+        json!([
+            {"project": "ATLAS", "runs": 1, "running": 1, "last_ms": 9},
+            {"runs": 1, "running": 0, "last_ms": 3},
+            {"project": "ATLAS", "analysis": analysis, "runs": 3, "running": 0, "last_ms": 2, "accepted": accepted},
+        ])
+    );
 }
 
 #[tokio::test]

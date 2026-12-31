@@ -6,8 +6,8 @@ import { fixture, noBrowserErrors } from "./fixture";
 test("the_builds_page_lists_builds_with_how_each_went", async ({ page }) => {
   const errors = noBrowserErrors(page);
   const f = fixture();
-  await page.goto("/");
-  await page.getByRole("link", { name: "Builds" }).click();
+  await page.goto("/pipelines");
+  await page.getByRole("link", { name: "Image builds" }).click();
   await expect(page).toHaveURL(/\/builds$/);
   const ok = page.locator(`[data-build="${f.builds.ok}"]`);
   await expect(ok.locator('[data-field="build-state"]')).toHaveText("Built");
@@ -27,11 +27,27 @@ test("the_builds_page_shows_a_builds_log", async ({ page }) => {
   await page.locator(`[data-build="${f.builds.failed}"]`).getByRole("link").first().click();
   await expect(page).toHaveURL(new RegExp(`/builds/${f.builds.failed}$`));
   await expect(page.getByRole("heading", { level: 1 })).toContainText("repeat");
+  // Its pipeline is a folder, with no page of its own to lead to.
+  await expect(page.locator("nav:visible li a[aria-current]")).toHaveText(["Pipelines"]);
+  await expect(page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link")).toHaveText(["Pipelines", "Builds"]);
   await expect(page.locator('[data-field="build-state"]')).toHaveText("Failed");
   await expect(page.locator('[data-field="build-message"]')).toContainText("run `pixi lock`");
   await expect(page.locator('[data-field="build-host"]')).toHaveText("worker-1");
   await expect(page.locator('[data-field="build-log"]')).toContainText("lock file not up-to-date");
   expect(errors).toEqual([]);
+});
+
+test("a_build_of_a_pipeline_in_the_catalog_leads_to_its_images", async ({ page }) => {
+  const f = fixture();
+  await page.route(`**/api/v1/builds/${f.builds.ok}`, async (route) => {
+    const res = await route.fetch();
+    const got = await res.json();
+    await route.fulfill({ response: res, json: { ...got, build: { ...got.build, pipeline: "wide" } } });
+  });
+  await page.goto(`/builds/${f.builds.ok}`);
+  await page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link", { name: "wide" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("wide");
+  await expect(page).toHaveURL(/tab=images$/);
 });
 
 test("a_build_that_does_not_exist_says_so", async ({ page }) => {

@@ -1788,6 +1788,8 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     // Nor do the filters: which pipelines ran, and who started them.
     let (_, choices) = get(&server, Some(&lee), "/api/v1/runs/choices").await;
     assert_eq!(choices, json!({ "pipelines": [], "started_by": [] }));
+    let (_, places) = get(&server, Some(&lee), "/api/v1/runs/places").await;
+    assert_eq!(places, json!({ "places": [] }));
     let asked = "/api/v1/runs?project=ATLAS&search=COUNT-1";
     assert_eq!(get(&server, Some(&lee), asked).await.1, json!([]));
     for path in [
@@ -1820,6 +1822,8 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     assert_eq!(counts["total"], 1, "{counts}");
     let (_, choices) = get(&server, Some(&lee), "/api/v1/runs/choices").await;
     assert_eq!(choices["pipelines"][0]["name"], "count", "{choices}");
+    let (_, places) = get(&server, Some(&lee), "/api/v1/runs/places").await;
+    assert_eq!(places["places"][0]["project"], "ATLAS", "{places}");
     let (status, _) = get(&server, Some(&lee), "/api/v1/runs/COUNT-1").await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = get(&server, Some(&lee), "/api/v1/analyses/1").await;

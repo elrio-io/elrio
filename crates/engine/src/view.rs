@@ -705,6 +705,7 @@ pub struct ApiTypes {
     pub runs: Vec<RunSummary>,
     pub run_counts: RunCounts,
     pub run_choices: crate::run_filter::RunChoices,
+    pub run_places: crate::run_filter::RunPlaces,
     pub run: RunView,
     pub projects: Vec<crate::projects::ProjectView>,
     /// An `entry` message of a run's stream.

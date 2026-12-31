@@ -1,10 +1,11 @@
-// Every project, with how many runs it holds, each leading to its own page
-// of runs, and, with `elrio serve --allow-launch`, a button to add one
+// Every project, with how many runs and analyses it holds, each leading to its
+// own page, and, with `elrio serve --allow-launch`, a button to add one
 // (ARCHITECTURE.md §18).
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
-import { addProject, allowed, getPermissions, listProjects, projectAddress } from "../api/client";
-import { useFetch } from "../api/useFetch";
+import { addProject, allowed, getPermissions, listAnalyses, listProjects, NO_PROJECT, projectAddress, runPlaces } from "../api/client";
+import type { RunPlace } from "../api/types";
+import { useFetch, useInterval } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { AddButton, useAdding } from "../components/ui/AddButton";
 import { Button } from "../components/ui/Button";
@@ -12,6 +13,7 @@ import { Card } from "../components/ui/Card";
 import { Field, inputClass } from "../components/ui/Field";
 import { PageHeader } from "../components/ui/PageHeader";
 import { ScrollTable } from "../components/ui/ScrollTable";
+import { cx } from "../lib/cx";
 import { day } from "../lib/format";
 
 function AddProject({ onAdded, onCancel }: { onAdded: () => void; onCancel: () => void }) {
@@ -61,9 +63,24 @@ function AddProject({ onAdded, onCancel }: { onAdded: () => void; onCancel: () =
   );
 }
 
+/** A number, or "…" until it is known. */
+function Count({ field, n }: { field: string; n: number | undefined }) {
+  return (
+    <span data-field={field} className="tabular-nums">
+      {n ?? "…"}
+    </span>
+  );
+}
+
 export function Projects() {
   const projects = useFetch("projects", (signal) => listProjects(signal));
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
+  const analyses = useFetch("analyses", (signal) => listAnalyses(signal));
+  const places = useFetch("run-places", (signal) => runPlaces(signal));
+  useInterval(places.poll, 10_000, true);
+  /** Where its runs are: in each of its analyses, and in none. */
+  const filedIn = (key: string) => (places.data?.places ?? []).filter((r) => (r.project ?? NO_PROJECT) === key);
+  const sum = (key: string, of: (r: RunPlace) => number) => (places.data ? filedIn(key).reduce((n, r) => n + of(r), 0) : undefined);
   const adding = useAdding();
   const all = projects.data ?? [];
   const mayAdd = allowed(permissions.data, "add-project");
@@ -86,15 +103,15 @@ export function Projects() {
       {projects.error && <Problem error={projects.error} />}
       {!projects.data && !projects.error && <Loading />}
       {projects.data && all.length === 0 && <p className="text-sm text-muted">No projects yet. A project holds the runs of one piece of work.</p>}
-      {all.length > 0 && (
-        <Card title="Every project" flush>
+      {projects.data && (
+        <Card label="Projects" flush>
           <ScrollTable
             label="Projects"
             height="none"
-            rows={all}
+            // Runs and analyses may be in no project: those come last.
+            rows={[...all.map((p) => ({ key: p.key, name: p.name })), { key: NO_PROJECT, name: "No project" }]}
             rowKey={(p) => p.key}
             rowProps={(p) => ({ "data-project": p.key })}
-            empty="No projects."
             columns={[
               {
                 key: "name",
@@ -102,24 +119,37 @@ export function Projects() {
                 narrow: "title",
                 width: 2.4,
                 cell: (p) => (
-                  <Link to={projectAddress(p.key)} className="font-semibold text-ink hover:underline">
-                    {p.name}
-                  </Link>
+                  <>
+                    <Link to={projectAddress(p.key)} className={cx("hover:underline", p.key === NO_PROJECT ? "text-ink-2" : "font-semibold text-ink")}>
+                      {p.name}
+                    </Link>{" "}
+                    {p.key !== NO_PROJECT && <span className="font-mono text-xs text-muted">{p.key}</span>}
+                  </>
                 ),
               },
-              { key: "key", label: "Key", width: 1, cell: (p) => <Mono>{p.key}</Mono> },
+              { key: "runs", label: "Runs", width: 0.6, align: "end", cell: (p) => <Count field="runs" n={sum(p.key, (r) => r.runs)} /> },
+              { key: "running", label: "Running", width: 0.7, align: "end", cell: (p) => <Count field="running" n={sum(p.key, (r) => r.running)} /> },
               {
-                key: "runs",
-                label: "Runs",
-                width: 0.8,
+                key: "analyses",
+                label: "Analyses",
+                width: 0.7,
                 align: "end",
-                cell: (p) => (
-                  <span data-field="runs" className="tabular-nums">
-                    {p.runs} {p.runs === 1 ? "run" : "runs"}
-                  </span>
-                ),
+                cell: (p) => <Count field="analyses" n={analyses.data?.filter((a) => (a.project ?? NO_PROJECT) === p.key).length} />,
               },
-              { key: "created", label: "Added", width: 1.2, cell: (p) => <span className="text-ink-2">{day(p.created_ms)}</span> },
+              {
+                key: "last",
+                label: "Last run",
+                width: 1.3,
+                align: "end",
+                cell: (p) => {
+                  const last = Math.max(0, ...filedIn(p.key).map((r) => r.last_ms));
+                  return (
+                    <span data-field="last-run" className={last ? "text-ink-2" : "text-muted"}>
+                      {last ? day(last) : places.data ? "Never" : "…"}
+                    </span>
+                  );
+                },
+              },
             ]}
           />
         </Card>

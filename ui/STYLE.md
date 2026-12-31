@@ -67,9 +67,9 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 
 | Block | What it is |
 |---|---|
-| `AppShell` | The sidebar (Runs, Pipelines) and the page beside it; a menu button on a phone |
+| `AppShell` | The sidebar and the page beside it; a menu button on a phone. The menu holds the places where work starts, then Settings. Anything that belongs to a project, a pipeline or a run is a tab on its page (`Tabs`), and gets no entry |
 | `PageHeader` | Breadcrumbs, the title with a short description beside it, a status badge, actions or steps on the right, a line of facts or a few lines about the thing, and the page's tabs; it stays in view as the page scrolls, unless it has those lines, and names the browser's tab |
-| `AddButton` | The button in a page's header that opens a form for adding something, with `useAdding`; the page opens on what is there already |
+| `AddButton` | The button that opens a form for adding something, `secondary` where the page has another main action, with `useAdding`; the page opens on what is there already |
 | `Button` | `primary` (one per page), `secondary`, or a link styled as a button |
 | `Menu` | The things less often done on a page, behind one "⋯" button |
 | `Badge` | A state in words with its dot, such as "Failed" |

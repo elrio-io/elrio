@@ -4,9 +4,7 @@ import { editDetails, fixture, noBrowserErrors, openStep, runAt, runMenu, signIn
 
 test("the_analyses_page_lists_each_analysis_and_its_runs", async ({ page }) => {
   const errors = noBrowserErrors(page);
-  await page.goto("/");
-  await page.getByRole("link", { name: "Analyses" }).click();
-  await expect(page).toHaveURL(/\/analyses$/);
+  await page.goto("/analyses");
   const first = page.locator('[data-analysis="1"]');
   await expect(first).toContainText("Batch 3 quantification");
   await expect(first).toContainText("Tumour atlas");
@@ -20,6 +18,33 @@ test("the_analyses_page_lists_each_analysis_and_its_runs", async ({ page }) => {
   await run.getByRole("link", { name: "FANOUT-DRAFT-1" }).click();
   await expect(page).toHaveURL(/\/runs\/fanout-draft-1$/);
   await expect(page.locator('[data-field="run-analysis"]')).toHaveText("Batch 3 quantification");
+  expect(errors).toEqual([]);
+});
+
+test("a_projects_analyses_are_on_its_page_and_one_is_added_there", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  await page.goto("/projects/atlas");
+  await page.getByRole("navigation", { name: "Parts of this project" }).getByRole("link", { name: "Analyses" }).click();
+  await expect(page).toHaveURL(/\/projects\/atlas\?tab=analyses$/);
+  const first = page.locator('[data-analysis="1"]');
+  await expect(first.locator('[data-field="accepted"]')).toHaveText("None yet");
+  await expect(first.locator('[data-field="last-run"]')).toHaveText(/^\d+ \w+ \d{4}, \d\d:\d\d$/);
+  // One added here goes in this project, without asking which.
+  await page.getByRole("button", { name: "Add an analysis" }).click();
+  await expect(page.getByLabel("Project", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Name").fill("Which trimmer");
+  await page.getByRole("button", { name: "Add the analysis" }).click();
+  await expect(page.locator('[data-field="analysis-project"]')).toHaveText("Tumour atlas");
+  await expect(page.locator("nav:visible li a[aria-current]")).toHaveText(["Projects"]);
+  // Its page leads back to where it was.
+  await page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link", { name: "Tumour atlas" }).click();
+  const added = page.locator("[data-analysis]").filter({ hasText: "Which trimmer" });
+  await expect(added.locator('[data-field="last-run"]')).toHaveText("Never");
+  // Those of other projects are not listed here.
+  await page.goto("/projects/-?tab=analyses");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("No project");
+  await expect(page.getByRole("button", { name: "Add an analysis" })).toBeVisible();
+  await expect(page.locator('[data-analysis="1"]')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -199,6 +224,11 @@ test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async
   await expect(page.locator("[data-deed]")).toHaveText([/Accepted it$/, /Rejected it: “wrong annotation”$/, /Rejected it$/, /Moved it to the analysis Sign-off \d+$/, /Started the run$/]);
   await page.goto(`/analyses/${number}`);
   await expect(page.locator(`[data-run="${run}"] [data-field="verdict"]`)).toHaveText("Accepted");
+  // It names the run to use where the analyses are listed. It is in no project.
+  await page.goto("/projects/-?tab=analyses");
+  const listed = page.locator(`[data-analysis="${number}"]`);
+  await expect(listed.locator('[data-field="accepted"]')).toHaveText(/^TOY-DRAFT-\d+$/);
+  await expect(listed.locator('[data-field="runs"]')).toHaveText("1");
   // Taken back, it has no verdict, and the history says so.
   await page.goto(`/runs/${run}?tab=history`);
   await page.getByRole("button", { name: "Sign off" }).click();

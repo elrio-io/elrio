@@ -269,6 +269,15 @@ pub const ENDPOINTS: &[Endpoint] = &[
         answer: Answer::Json("RunChoices"),
     },
     Endpoint {
+        id: "run_places",
+        method: Method::Get,
+        body: None,
+        path: "/api/v1/runs/places",
+        summary: "How many runs each project and analysis holds, how many of them are running, when the last started, and which are accepted, of the runs the caller sees",
+        params: &[FILTER[0], FILTER[1]],
+        answer: Answer::Json("RunPlaces"),
+    },
+    Endpoint {
         id: "run",
         method: Method::Get,
         body: None,

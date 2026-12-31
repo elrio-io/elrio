@@ -1,6 +1,7 @@
 // The one place the pages talk to elrio's API (ARCHITECTURE.md §15). Its
 // types are generated from the Rust types in schema/api.schema.json.
 import type {
+  RunPlaces,
   Action,
   LaunchWaiting,
   PipelineAdded,
@@ -173,6 +174,11 @@ export function countRuns(q: RunQuery = {}, signal?: AbortSignal) {
   return getJson<RunCounts>(`/runs/counts${runQuery(q)}`, signal);
 }
 
+/** How many runs each project and each analysis holds. */
+export function runPlaces(signal?: AbortSignal) {
+  return getJson<RunPlaces>("/runs/places", signal);
+}
+
 /** The pipelines, versions and people that the runs here can be narrowed to. */
 export function runChoices(q: Pick<RunQuery, "project" | "analysis" | "pipeline"> = {}, signal?: AbortSignal) {
   return getJson<RunChoices>(`/runs/choices${runQuery(q)}`, signal);
@@ -257,6 +263,9 @@ export async function setRunAnalysis(run: string, analysis: string): Promise<Run
   if (!res.ok) throw await failure(res);
   return (await res.json()) as RunChanged;
 }
+
+/** Stands for no project, in addresses and in the filter of the runs. */
+export const NO_PROJECT = "-";
 
 /** A project's page, its key in lowercase: `/projects/atlas`. */
 export function projectAddress(key: string): string {

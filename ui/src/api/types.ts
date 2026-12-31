@@ -855,6 +855,7 @@ export interface ApiTypes {
   run_filing: RunFiling;
   run_graph: PipelineGraph;
   run_history: RunHistory;
+  run_places: RunPlaces;
   run_stopping: RunStopping;
   run_title: RunTitle;
   runs: RunSummary[];
@@ -2772,6 +2773,40 @@ export interface RunHistory {
   numbers?: {
     [k: string]: RunNumber;
   };
+}
+/**
+ * Where runs are filed: how many are in each analysis, in each project
+ * outside its analyses, and in neither, and which were accepted.
+ */
+export interface RunPlaces {
+  /**
+   * Only places with a run in them, the one a run started in last first.
+   */
+  places: RunPlace[];
+}
+export interface RunPlace {
+  /**
+   * Those accepted now, newest first.
+   */
+  accepted?: NamedRun[];
+  analysis?: AnalysisNumber | null;
+  /**
+   * When the last of them started, in milliseconds since the Unix epoch.
+   */
+  last_ms: number;
+  project?: ProjectKey | null;
+  /**
+   * How many of them are running now.
+   */
+  running: number;
+  runs: number;
+}
+/**
+ * A run, by its number where it has one.
+ */
+export interface NamedRun {
+  number?: RunNumber | null;
+  run_id: RunId;
 }
 /**
  * A run that was asked to stop. It ends within moments, or within about

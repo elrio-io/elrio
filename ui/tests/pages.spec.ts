@@ -2,7 +2,7 @@
 // accessibility checks, light and dark, and no sideways scrolling on a phone.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { fixture, noBrowserErrors } from "./fixture";
+import { fixture, noBrowserErrors, signIn } from "./fixture";
 
 async function pages(): Promise<[string, string][]> {
   const f = fixture();
@@ -43,6 +43,8 @@ async function pages(): Promise<[string, string][]> {
     ["a pipeline of 96 samples", "/pipelines/wide/1.0"],
     ["analyses", "/analyses"],
     ["an analysis", "/analyses/1"],
+    ["a project's analyses", "/projects/atlas?tab=analyses"],
+    ["what is in no project", "/projects/-"],
     ["accounts", "/accounts"],
     ["agents", "/agents"],
     ["requests", "/requests"],
@@ -177,8 +179,8 @@ test("each_pages_tab_says_what_it_shows", async ({ page }) => {
     await expect(page, path).toHaveTitle(title);
   }
   // Moving on inside the pages changes it too.
-  await page.locator("nav:visible").getByRole("link", { name: "Builds" }).click();
-  await expect(page).toHaveTitle("Builds · elrio");
+  await page.locator("nav:visible").getByRole("link", { name: "Pipelines" }).click();
+  await expect(page).toHaveTitle("Pipelines · elrio");
 });
 
 test("the_menu_shows_which_part_a_page_belongs_to", async ({ page }) => {
@@ -190,12 +192,30 @@ test("the_menu_shows_which_part_a_page_belongs_to", async ({ page }) => {
     [`/runs/${f.runs.ok}/steps/repeat`, "Runs"],
     [file, "Runs"],
     ["/projects/atlas", "Projects"],
+    ["/analyses", "Projects"],
+    ["/analyses/1", "Projects"],
+    ["/builds", "Pipelines"],
     ["/pipelines/fanout/1.0/start", "Pipelines"],
   ] as const) {
     await page.goto(path);
     const here = page.locator("nav:visible li a[aria-current]");
     await expect(here, path).toHaveText([part]);
   }
+});
+
+test("the_menu_is_short_and_shows_settings_to_those_who_may_change_them", async ({ page }) => {
+  const menu = page.locator("nav:visible").getByRole("link");
+  await page.goto("/");
+  await expect(menu).toHaveText(["elrio", "Runs", "Pipelines", "Projects"].map((l) => new RegExp(`${l}$`)));
+  // A member has agents of their own, and changes no accounts.
+  await signIn(page, "/", "lee@example.com");
+  await expect(page.locator("nav:visible li")).toHaveText([/^Runs$/, /^Pipelines$/, /^Projects$/, /^Requests/, /^Agents$/]);
+  // Left first: a page that is logged out goes to the login by itself.
+  await page.goto("about:blank");
+  await page.context().clearCookies();
+  await signIn(page, "/", "priya@example.com");
+  await expect(page.locator("nav:visible li")).toHaveText([/^Runs$/, /^Pipelines$/, /^Projects$/, /^Requests/, /^Accounts$/, /^Agents$/]);
+  await expect(page.locator("nav:visible").getByRole("list", { name: "Settings" }).getByRole("listitem")).toHaveCount(2);
 });
 
 test("an_address_with_nothing_behind_it_says_so_and_leads_on", async ({ page }) => {
