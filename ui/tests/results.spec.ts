@@ -81,6 +81,42 @@ test("a_runs_files_are_ordered_filtered_by_step_and_come_in_pages", async ({ pag
   expect(errors).toEqual([]);
 });
 
+test("clear_all_also_drops_a_search_of_files_still_being_typed", async ({ page }) => {
+  await page.goto(`/runs/${runAt("wide_ok")}?tab=results&files-step=trim`);
+  const between = page.locator('[data-field="files-between"]');
+  await expect(between.locator('[data-field="files"]')).toHaveText(/^\d+ of 288 files$/);
+  const search = between.getByLabel("Search files");
+  await page.clock.install();
+  await search.fill("liver");
+  await between.getByRole("button", { name: "Clear all" }).click();
+  await page.clock.runFor(1_000);
+  await expect(search).toHaveValue("");
+  await expect(between.locator('[data-field="files"]')).toHaveText("288 files");
+});
+
+test("the_next_page_starts_at_its_top", async ({ page }) => {
+  const between = page.locator('[data-field="files-between"]');
+  const files = between.locator("[data-result]");
+  for (const [width, height] of [[1280, 700], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto(`/runs/${runAt("wide_ok")}?tab=results`);
+    await expect(files).toHaveCount(25);
+    await files.last().scrollIntoViewIfNeeded();
+    await between.getByRole("button", { name: "Next" }).click();
+    await expect(between.locator('[data-field="shown"]')).toHaveText("26 to 50 of 288");
+    // Its first file is in sight, and nothing lies over it.
+    const link = files.first().getByRole("link").first();
+    await expect
+      .poll(() =>
+        link.evaluate((a) => {
+          const { left, top, height } = a.getBoundingClientRect();
+          return a.contains(document.elementFromPoint(left + 5, top + height / 2));
+        }),
+      )
+      .toBe(true);
+  }
+});
+
 test("files_are_ordered_by_size_with_folders_last", async ({ page }) => {
   await page.goto("/runs/plots-1");
   const results = page.locator('[data-field="results"]');

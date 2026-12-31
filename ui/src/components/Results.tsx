@@ -1,6 +1,7 @@
 // What a run made: its end results, which are the files that no step of it
 // went on to read, and on their own tab the files between its steps too. The
 // page has all of a run's files, so it orders and filters them itself.
+import { useState } from "react";
 import { Link } from "react-router";
 import { downloadUrl, fileAddress, runAddress, runKey, stepPath, type RunView, type StepView } from "../api/client";
 import { orderOf, orderWord, PAGE_SIZES, pageOf, sizeOf, useAddress } from "../lib/address";
@@ -70,6 +71,8 @@ function Files({
   searchable: boolean;
 }) {
   const [at, change] = useAddress();
+  /** Goes up with "Clear all", which also drops what is typed and not asked for yet. */
+  const [cleared, setCleared] = useState(0);
   const key = (k: string) => `${name}-${k}`;
   const search = at.get(key("search")) ?? "";
   const steps = at.getAll(key("step")).filter(Boolean);
@@ -173,7 +176,7 @@ function Files({
         <span data-field="files" role="status" className="mr-auto text-muted">
           {filtered ? `${shown.length.toLocaleString("en-US")} of ${count}` : count}
         </span>
-        <SearchBox label="Search files" placeholder="Search name or step" value={search} onChange={(s) => set({ search: s })} />
+        <SearchBox key={cleared} label="Search files" placeholder="Search name or step" value={search} onChange={(s) => set({ search: s })} />
         {(groups.length > 1 || steps.length > 0) && (
           <FilterMenu
             label="Step"
@@ -183,7 +186,10 @@ function Files({
           />
         )}
         {filtered && (
-          <Button variant="quiet" onClick={() => set({ search: "", step: "" })}>
+          <Button variant="quiet" onClick={() => {
+              setCleared((c) => c + 1);
+              set({ search: "", step: "" });
+            }}>
             Clear all
           </Button>
         )}

@@ -17,7 +17,7 @@ import {
   useTable,
   type ColumnDef,
 } from "@tanstack/react-table";
-import { useMemo, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { PAGE_SIZES } from "../../lib/address";
 import { cx } from "../../lib/cx";
 import { Button } from "./Button";
@@ -140,6 +140,22 @@ export function DataTable<T extends object>({
   stale?: boolean;
   empty?: ReactNode;
 }) {
+  // The page buttons are under the rows, so the next page starts at its top.
+  // `scroll-mt-20` leaves room for what stays above the page.
+  const box = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const turned = useRef(false);
+  const page = pages?.page;
+  useEffect(() => {
+    if (!turned.current) return;
+    turned.current = false;
+    scroller.current?.scrollTo(0, 0);
+    if (box.current && box.current.getBoundingClientRect().top < 0) box.current.scrollIntoView({ block: "start" });
+  }, [page]);
+  const turn = (to: number) => {
+    turned.current = true;
+    pages?.onPage(to);
+  };
   const byKey = new Map(columns.map((c) => [c.key, c]));
   // Only what TanStack needs to know: the cells are drawn below.
   const shape = columns.map((c) => `${c.key}:${c.sort ?? ""}`).join();
@@ -186,7 +202,7 @@ export function DataTable<T extends object>({
   const now = byKey.get(order.by);
   const choices = orders.some((o) => at(o.order) === at(order)) ? orders : [...orders, { label: `${now?.label ?? order.by}, ${order.down ? "descending" : "ascending"}`, order }];
   return (
-    <div data-component="DataTable" className="@container text-sm">
+    <div ref={box} data-component="DataTable" className="@container scroll-mt-20 text-sm">
       <div className={cx("flex items-center gap-2 border-b border-line px-4 py-2 @wide:hidden", !pages && rows.length < 2 && "hidden")}>
         <span className="text-muted">Order</span>
         <Picker
@@ -199,7 +215,7 @@ export function DataTable<T extends object>({
           }}
         />
       </div>
-      <div role="region" aria-label={`${label}, scrolls`} tabIndex={0} className={cx("@wide:max-h-list @wide:overflow-auto", stale && "opacity-60", !pages && rows.length > 0 && "-mb-px")}>
+      <div ref={scroller} role="region" aria-label={`${label}, scrolls`} tabIndex={0} className={cx("@wide:max-h-list @wide:overflow-auto", stale && "opacity-60", !pages && rows.length > 0 && "-mb-px")}>
         {/* The roles are written out, because a browser drops a table's own
             where its rows are shown as blocks. */}
         <table
@@ -296,7 +312,7 @@ export function DataTable<T extends object>({
         </table>
         {rows.length === 0 && <p className="px-4 py-3 text-muted">{empty}</p>}
       </div>
-      {pages && <Footer pages={pages} rows={rows.length} />}
+      {pages && <Footer pages={{ ...pages, onPage: turn }} rows={rows.length} />}
     </div>
   );
 }
