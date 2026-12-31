@@ -1958,6 +1958,12 @@ that pressing Start twice can't start two runs. The form is kept with a mark
 until that answer. If it never comes, because the page was left or the connection
 broke, the form says that its run may have started.
 
+**Descriptions.** `Spec`, `SpecInput` and `TableSpec` may each have a
+`description` for the people who start the pipeline. It is not part of the
+plan, so it changes no fingerprint. `core_types::spec::shown` puts it on one
+line without control characters, since a pipeline from git could otherwise
+change what a terminal shows; `VersionListing` and `LaunchOption` carry that.
+
 **Tables built from a folder** (`engine::sheets`). A table opts in with
 `TableSpec.from_folder` (`FromFolder::Fastq`, `"fastq"`, the only kind),
 which is not part of the plan, so it changes no fingerprint. `columns(spec, table)` lists a

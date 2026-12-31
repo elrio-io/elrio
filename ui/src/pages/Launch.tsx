@@ -165,7 +165,16 @@ function OptionField({
   const [browsing, setBrowsing] = useState<{ start: string } | { problem: string }>();
   const cannot = browsing && "problem" in browsing ? [browsing.problem] : [];
   const where = local ? " A path on the computer that elrio runs on, or an address in S3." : "";
-  const hint = (option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required.") + where;
+  const hint = (
+    <>
+      {option.description && (
+        <span data-field="description" className="block text-sm wrap-anywhere text-ink">
+          {option.description}
+        </span>
+      )}
+      {(option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required.") + where}
+    </>
+  );
   const label = option.samplesheet == null ? name : (building ? "FASTQ files" : "CSV file") + (local ? "" : " in S3");
   if (kept) {
     return (
@@ -689,6 +698,11 @@ function LaunchForm({
           </ol>
         }
       />
+      {v.description && (
+        <p data-field="pipeline-description" className="wrap-anywhere">
+          {v.description}
+        </p>
+      )}
       {like && (
         <p data-field="like" className="text-ink-2">
           Filled in with what{" "}

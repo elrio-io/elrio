@@ -250,7 +250,11 @@ pub fn describe(options: &[LaunchOption]) -> String {
                 None => "must be given".to_owned(),
                 Some(d) => format!("default {d}"),
             };
-            format!("  {:<width$}  {what}, {need}", usage(o))
+            let line = format!("  {:<width$}  {what}, {need}", usage(o));
+            match &o.description {
+                Some(d) => format!("{line}\n  {:<width$}  {d}", ""),
+                None => line,
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -440,7 +444,12 @@ pub fn parse(
                     .long(o.long().to_owned())
                     .value_name("LOCATION")
                     .action(ArgAction::Set)
-                    .help(format!("{what}: a local path or s3:// URL; {need}"))
+                    .help(format!(
+                        "{what}: a local path or s3:// URL; {need}{}",
+                        o.description
+                            .as_ref()
+                            .map_or(String::new(), |d| format!(". {d}"))
+                    ))
                     .help_heading(format!("Options for {target_name}"))
             })
             .collect();

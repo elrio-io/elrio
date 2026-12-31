@@ -26,6 +26,10 @@ pub struct Spec {
     /// §18). Never hashed: it is not part of the plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<Name>,
+    /// What the pipeline does, in a sentence or two, for the people who
+    /// start it. Not part of the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Source data, bound to host files at resolution time.
     #[serde(default)]
     pub inputs: BTreeMap<Name, SpecInput>,
@@ -35,10 +39,26 @@ pub struct Spec {
     pub steps: BTreeMap<Name, SpecStep>,
 }
 
+/// A description as it is shown: on one line, and without control
+/// characters, which could change what a terminal shows. None if that
+/// leaves nothing.
+pub fn shown(description: Option<&str>) -> Option<String> {
+    let kept: String = description?
+        .chars()
+        .filter(|c| c.is_whitespace() || !c.is_control())
+        .collect();
+    let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then_some(line)
+}
+
 /// A CSV samplesheet, read and pinned at plan time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TableSpec {
+    /// What the samplesheet lists, for the people who fill it in. Not part
+    /// of the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Host path, relative to the spec file's directory, or `s3://` URL.
     /// Never hashed. Without one, it must be given at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +114,9 @@ pub enum Derived {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SpecInput {
+    /// What the file is, for the people who choose it. Not part of the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// Host path, relative to the spec file's directory, or `s3://` URL.
     /// Never hashed. Without one, it must be given at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]

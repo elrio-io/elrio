@@ -1971,6 +1971,9 @@ async fn pipelines_command(cli: &Cli, action: Option<&PipelinesAction>) -> Resul
                         v.version,
                         source_text(&v.source)
                     )?;
+                    if let Some(d) = &v.description {
+                        outln!("  {d}")?;
+                    }
                     match &v.error {
                         Some(e) => outln!("  cannot be launched: {e}")?,
                         None => outln!("{}", crate::launch::describe(&v.options))?,
