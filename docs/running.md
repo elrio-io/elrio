@@ -369,6 +369,13 @@ under `inputs`, no longer starts with a new samplesheet alone. Before, the steps
 read that input used the old one. elrio says which input it is. Give the new file for
 both, or [change the pipeline](writing-pipelines.md#combine-the-samples).
 
+The first `elrio cloud upgrade` to a version after 0.3.0 waits for the runs that are
+going, and then for 15 more minutes. It makes the bucket on AWS [keep deleted
+files](../deploy/aws/README.md#backups), and AWS says that a file written in the first 15
+minutes may seem to be missing, which would fail a run. Update elrio on your own computer
+before you start this upgrade, because older versions don't wait. Runs that someone starts
+meanwhile begin when the upgrade is done.
+
 In versions after 0.3.0, an input that can't be copied stops only the steps that need
 it, and a run's history can say so in a way that older versions can't read. Update
 every computer and server that shares your database. Until then, an older one can't

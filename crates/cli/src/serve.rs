@@ -2715,7 +2715,8 @@ async fn start_waiting(app: Shared) {
             .insert(run)
     };
     loop {
-        // While this machine is being replaced, they are the new one's.
+        // While an upgrade holds them, they wait: a machine that is being
+        // replaced leaves them to the new one.
         if !crate::machine::launches_held() {
             match app.engine.log().waiting_launches().open().await {
                 Ok(open) => {

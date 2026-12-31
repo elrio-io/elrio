@@ -1782,10 +1782,15 @@ until the older runs end.
 
 **The data can't be replaced.** `Store`, `Db`, `Users` and the database's
 secret have `DeletionPolicy` and `UpdateReplacePolicy` set to `Retain`, and the
-database keeps 7 daily backups. `upgrade` applies a new template as a change
-set, and refuses one that would replace or remove any of them. Never change
-their logical IDs, because CloudFormation would see new resources. Keep the
-template under 51,200 bytes, the most that CloudFormation accepts in a request.
+database keeps 7 daily backups and has deletion protection. The bucket is
+versioned, and a lifecycle rule ends noncurrent versions after
+`OLD_COPIES_DAYS` (90, `elrio-stack.ts`). The machines' role denies
+`s3:DeleteObjectVersion`, which `grantReadWrite` would allow, so a fault in elrio
+or a worker that someone broke into can't delete a file for good. `upgrade`
+applies a new template as a change set, and refuses one that would replace or
+remove any of them. Never change their logical IDs, because CloudFormation would
+see new resources. Keep the template under 51,200 bytes, the most that
+CloudFormation accepts in a request.
 
 **Migrations only add.** They run on the server machine, with the new program,
 before it replaces the old one (§10), while older runs may still be writing. A
@@ -1797,6 +1802,21 @@ through instance metadata at boot and on an upgrade's restart, and writes
 nothing if one is missing or malformed, so logins can't go off by accident. No
 CloudFormation parameter may appear in `UserData`: changing it would stop and
 start the machine, ending its runs, and the script wouldn't run again.
+
+**Versioning is switched on before the change set, once.** For up to 15 minutes
+after a bucket first gets versioning, S3 can answer 404 for an object just
+written, and AWS says to write nothing meanwhile. A step reading another
+machine's output would fail, and so would a new machine loading the release. So
+when the change set adds versioning (`starts_keeping_files`), `upgrade` holds
+launches and waits for runs as below, even if the server machine stays, calls
+`PutBucketVersioning` itself, waits 15 minutes (`BUCKET_READY`), holds and checks
+for runs again, and only then copies the release and executes the change set
+(`before_the_change`). The second check is for a laptop that slept: the hold,
+dated ahead to last 30 minutes, may have lapsed and let a run start. If
+`upgrade` is interrupted, the next one waits again, because the stack still
+lacks the setting. `up` does the same for an install that was down. For a new
+one it waits until 15 minutes after the stack's creation time, also when it was
+stopped and is run again. An `elrio` older than this doesn't wait.
 
 Some changes do replace the server machine, such as a new machine image. Then:
 
@@ -3238,6 +3258,12 @@ that install and nothing else, so elrio never holds full admin rights, and an
 IT team can read it before creating it. It has no right to delete the bucket,
 the database, the accounts or the backups. Removing an install completely is
 therefore done by hand.
+
+**A deleted or replaced file can be got back for 90 days, and the database can't
+be deleted in one step.** Results are opened rarely, so a mistake can go
+unnoticed for weeks. Old copies cost as much as other files. Keeping them
+forever would mean that deleting never saves money, and that a client's data is
+never really gone.
 
 **elrio should run on any cloud.** A team should use the one it has, and each
 part built for AWS alone makes the change bigger later. AWS is the only one
