@@ -33,7 +33,7 @@ elrio is free and open source under the [Apache 2.0 license](LICENSE).
 
 The name comes from *el río*, Spanish for "the river", and is said the same way.
 
-[Try it locally](#try-it) · [Develop with an AI agent](docs/ai-agent.md) · [Run on AWS](deploy/aws/README.md)
+[Try it locally](#try-it) · [Develop with an AI agent](https://elrio.io/ai-agent.html) · [Run on AWS](https://elrio.io/aws.html)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/run-dark.png">
@@ -59,17 +59,17 @@ This finds the genes that differ between two groups of made-up samples. Building
 its containers takes a few minutes the first time, and the run about ten seconds.
 To see the results, run `elrio serve` and open http://127.0.0.1:8080.
 
-**[Run your first pipeline](docs/first-pipeline.md)** explains each of these steps, and
+**[Run your first pipeline](https://elrio.io/first-pipeline.html)** explains each of these steps, and
 what you should see. The guide after it shows how to change the pipeline.
 
 ## What it can't do yet
 
-elrio is early in development. [Status](docs/status.md) says what works, how we
+elrio is early in development. [Status](https://elrio.io/status.html) says what works, how we
 checked it, and every limit we know of. The main ones:
 
 - It doesn't read Nextflow, Snakemake or WDL pipelines.
 - It comes with only two small example pipelines, and the RNA-seq pipeline we used to
-  [compare our gene counts with nf-core's](deploy/aws/runs/rnaseq-nfcore/README.md).
+  [compare our gene counts with nf-core's](https://elrio.io/rnaseq-nfcore.html).
 - A run stops if the computer that started it does. Finished steps are kept,
   and you resume the run yourself.
 - The only cloud is AWS.
@@ -81,12 +81,12 @@ building next, in order.
 
 ## Read more
 
-- [Run your first pipeline](docs/first-pipeline.md)
-- [Start a run in the browser](docs/run-in-browser.md)
-- [Turn your scripts into a pipeline](docs/write-a-pipeline.md)
-- [Set it up on AWS](deploy/aws/README.md)
-- [Why it works this way](docs/why.md)
-- [All the docs](docs/SUMMARY.md)
+- [Run your first pipeline](https://elrio.io/first-pipeline.html)
+- [Start a run in the browser](https://elrio.io/run-in-browser.html)
+- [Turn your scripts into a pipeline](https://elrio.io/write-a-pipeline.html)
+- [Set it up on AWS](https://elrio.io/aws.html)
+- [Why it works this way](https://elrio.io/why.html)
+- [All the docs](https://elrio.io/)
 
 If something breaks, please [open an
 issue](https://github.com/elrio-io/elrio/issues). To work on elrio itself, start

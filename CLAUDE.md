@@ -245,6 +245,7 @@ The ones that turn up most here:
 `#anchors` resolve, linked tests exist, every page in `docs/` is in
 `docs/SUMMARY.md`, `docs/commands.md` matches `elrio --help`, `docs/pipeline-json.md` names
 every field of the schema, and the tutorial's JSON is the pipeline in `examples/reads`.
+The README links to a page on the website (`https://elrio.io/why.html`), never to its file.
 
 Terminal examples are tests. A ```console block in `README.md` or `docs/` is run
 by `crates/cli/tests/doc_examples.rs`: each page gets a fresh copy of
