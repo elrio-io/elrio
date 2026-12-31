@@ -184,7 +184,7 @@ export function File() {
       {unwanted && unwanted.verdict.type !== "accepted" && unwanted.verdict.type !== "cleared" && (
         <Banner
           tone={unwanted.verdict.type === "rejected" ? "bad" : "warn"}
-          title={`The run that made this file, ${unwanted.name}, was ${unwanted.verdict.type}${unwanted.verdict.type === "rejected" ? `: ${unwanted.verdict.reason}` : " by another run"}`}
+          title={`The run that made this file, ${unwanted.name}, was ${unwanted.verdict.type}${unwanted.verdict.type === "superseded" ? " by another run" : unwanted.verdict.reason ? `: ${unwanted.verdict.reason}` : ""}`}
         />
       )}
       <FileContents

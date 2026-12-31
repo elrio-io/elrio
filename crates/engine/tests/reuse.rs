@@ -819,7 +819,7 @@ async fn compare_says_why_steps_differ() {
     let second = env.reuse(&spec, reuse_from(first.run_id)).await;
     let c = env
         .engine
-        .compare(first.run_id, second.run_id)
+        .compare(first.run_id, second.run_id, u64::MAX)
         .await
         .unwrap();
     use engine::compare::{Change, StepStatus};

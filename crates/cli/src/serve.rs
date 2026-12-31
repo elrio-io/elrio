@@ -21,7 +21,7 @@ use axum::response::{IntoResponse, Json, Redirect, Response};
 use axum::routing::{MethodRouter, get, post};
 use core_types::Digest;
 use core_types::SourceId;
-use core_types::event::LoggedEvent;
+use core_types::event::{Event, LoggedEvent};
 use core_types::exec::CancellationToken;
 use core_types::ids::RequestId;
 use core_types::ids::{AttemptId, RunId};
@@ -485,7 +485,12 @@ fn handler(id: &str) -> Option<MethodRouter<Shared>> {
     Some(match id {
         "runs" => get(runs),
         "run_counts" => get(run_counts),
+        "run_choices" => get(run_choices),
+        "run_places" => get(run_places),
         "run" => get(run),
+        "run_history" => get(run_history),
+        "run_graph" => get(run_graph),
+        "run_comparison" => get(run_comparison),
         "events" => get(events),
         "log" => get(log_once),
         "sample_log" => get(log_sample),
@@ -508,6 +513,7 @@ fn handler(id: &str) -> Option<MethodRouter<Shared>> {
         "record_upgrade" => post(record_upgrade),
         "record_install_change" => post(record_install_change),
         "waiting_launch" => get(waiting_launch),
+        "version_images" => get(version_images),
         "build_images" => post(build_images),
         "builds" => get(builds),
         "build" => get(build),
@@ -817,12 +823,37 @@ async fn fallback(State(app): State<Shared>, req: Request<Body>) -> Response {
 struct RunsQuery {
     before: Option<String>,
     limit: Option<i64>,
-    /// Only the runs now in this project, by its key.
+    /// Only the runs now in this project, by its key, or in none, by `-`.
     project: Option<String>,
     /// Only the runs now in this analysis, by its number.
     analysis: Option<String>,
     /// Only the runs that stand here now, such as `failed`.
     state: Option<String>,
+    /// Only runs of this pipeline, by its name, and of this version of it.
+    pipeline: Option<String>,
+    version: Option<String>,
+    /// Only runs whose results were `accepted`, `rejected` or `superseded`,
+    /// or that nobody signed off, by `none`.
+    sign_off: Option<String>,
+    /// Only runs that this one started, such as `account:2`.
+    started_by: Option<String>,
+    /// Only runs that started from this time until before that one, in
+    /// milliseconds since the Unix epoch.
+    started_from: Option<i64>,
+    started_until: Option<i64>,
+    /// Only runs with this in their name, title or run id.
+    search: Option<String>,
+    /// `newest`, `oldest`, `longest` or `shortest` first.
+    order: Option<String>,
+}
+
+/// One of a few words, such as a run's state.
+fn one_of<T: serde::de::DeserializeOwned>(s: Option<&str>, what: &str) -> Result<Option<T>, Fail> {
+    s.map(|s| {
+        serde_json::from_value(serde_json::json!(s))
+            .map_err(|_| Fail::Bad(format!("{s} is not {what}")))
+    })
+    .transpose()
 }
 
 /// Which runs a query names, of those the caller sees.
@@ -831,32 +862,65 @@ async fn run_filter(
     caller: &Caller,
     q: &RunsQuery,
 ) -> Result<engine::view::RunFilter, Fail> {
+    let no_project = q.project.as_deref() == Some("-");
     let project = q
         .project
         .as_deref()
+        .filter(|_| !no_project)
         .map(|p| {
             p.parse()
                 .map_err(|_| Fail::Bad(format!("{p} is not a project key")))
         })
         .transpose()?;
-    let analysis = q.analysis.as_deref().map(parse_analysis).transpose()?;
-    let state = q
-        .state
-        .as_deref()
-        .map(|s| {
-            serde_json::from_value(serde_json::json!(s)).map_err(|_| {
-                Fail::Bad(format!(
-                    "{s} is not a run's state: running, succeeded, failed, cancelled or lost"
-                ))
-            })
-        })
-        .transpose()?;
+    if q.version.is_some() && q.pipeline.is_none() {
+        return Err(Fail::Bad(
+            "a version is a version of a pipeline: give the pipeline too".into(),
+        ));
+    }
     Ok(engine::view::RunFilter {
         project,
-        analysis,
+        no_project,
+        analysis: q.analysis.as_deref().map(parse_analysis).transpose()?,
         seen: seeing(app, caller).await?.keys(),
-        state,
+        state: one_of(
+            q.state.as_deref(),
+            "a run's state: running, succeeded, failed, cancelled or lost",
+        )?,
+        pipeline: q.pipeline.clone(),
+        version: q.version.clone(),
+        sign_off: one_of(
+            q.sign_off.as_deref(),
+            "a sign-off: accepted, rejected, superseded or none",
+        )?,
+        started_by: q.started_by.clone(),
+        started_from: q.started_from,
+        started_until: q.started_until,
+        search: q.search.clone(),
+        order: one_of(
+            q.order.as_deref(),
+            "an order: newest, oldest, longest or shortest",
+        )?
+        .unwrap_or_default(),
     })
+}
+
+/// The pipelines, versions and people that a list of runs can be narrowed to.
+async fn run_choices(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Query(q): Query<RunsQuery>,
+) -> Result<Response, Fail> {
+    let filter = run_filter(&app, &caller, &q).await?;
+    Ok(Json(app.engine.log().run_choices(&filter).await?).into_response())
+}
+
+async fn run_places(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Query(q): Query<RunsQuery>,
+) -> Result<Response, Fail> {
+    let filter = run_filter(&app, &caller, &q).await?;
+    Ok(Json(app.engine.log().run_filings(&filter).await?).into_response())
 }
 
 /// How many runs there are, and at each state: a page of the list cannot say.
@@ -914,10 +978,8 @@ async fn analysis_seen(
         return Err(Fail::NotFound(format!("no analysis {n}")));
     }
     let filter = engine::view::RunFilter {
-        project: None,
         analysis: Some(n),
-        seen: None,
-        state: None,
+        ..Default::default()
     };
     let runs = app.lists.list(&app.engine, None, MAX_PAGE, &filter).await?;
     Ok(AnalysisView {
@@ -1138,6 +1200,64 @@ async fn run(
             crate::machine::no_workers(app.engine.log().run_version(run).await?.as_deref());
     }
     Ok(Json(v).into_response())
+}
+
+async fn run_history(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Path(run): Path<String>,
+) -> Result<Response, Fail> {
+    use engine::deeds::{RunHistory, What};
+    let run = visible_run(&app, &caller, &run).await?;
+    let events = app
+        .engine
+        .log()
+        .run_events_of(run, engine::deeds::KINDS)
+        .await?;
+    let seen = seeing(&app, &caller).await?;
+    let deeds = engine::deeds::deeds(events, |p| seen.project(Some(p)));
+    let others: Vec<RunId> = deeds
+        .iter()
+        .filter_map(|d| match &d.what {
+            What::SignedOff {
+                verdict: core_types::event::Verdict::Superseded { by_run },
+            } => Some(*by_run),
+            _ => None,
+        })
+        .collect();
+    let numbers = numbers_seen(&app, &caller, &others).await?;
+    Ok(Json(RunHistory { deeds, numbers }).into_response())
+}
+
+async fn run_graph(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Path(run): Path<String>,
+) -> Result<Response, Fail> {
+    let run = visible_run(&app, &caller, &run).await?;
+    let Some(v) = load_run(&app.engine, run).await? else {
+        return Err(Fail::NotFound(format!("run {run} not found")));
+    };
+    Ok(Json(app.engine.run_graph(&v)).into_response())
+}
+
+/// How many bytes of the files that differ a comparison may search for a page.
+/// They come from S3, and someone waits for the answer.
+const COMPARISON_SEARCH: u64 = 32 * 1024 * 1024;
+
+async fn run_comparison(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Path((run, other)): Path<(String, String)>,
+) -> Result<Response, Fail> {
+    let a = visible_run(&app, &caller, &run).await?;
+    let b = visible_run(&app, &caller, &other).await?;
+    let report = app.engine.compare(a, b, COMPARISON_SEARCH).await?;
+    let from = report.steps.values().flat_map(|s| [s.a_from, s.b_from]);
+    let named: std::collections::BTreeSet<RunId> = from.flatten().chain([a, b]).collect();
+    let named: Vec<RunId> = named.into_iter().collect();
+    let numbers = numbers_seen(&app, &caller, &named).await?;
+    Ok(Json(engine::compare::RunComparison { report, numbers }).into_response())
 }
 
 /// The numbers of `runs`, without those of runs the caller does not see.
@@ -1498,7 +1618,9 @@ async fn access_ends(app: Shared, headers: HeaderMap, run: RunId) {
 
 /// A run's stream: every history entry after the one named in
 /// `Last-Event-ID` (all of them without it), then each new entry and each
-/// new reading of a running step as it is recorded, until the run ends.
+/// new reading of a running step as it is recorded, until the run ends. What
+/// names a project that the caller does not see is left out
+/// ([`is_elsewhere`]).
 async fn events(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
@@ -1515,10 +1637,11 @@ async fn events(
     if first.is_empty() {
         return Err(Fail::NotFound(format!("run {run} not found")));
     }
+    let seen = seeing(&app, &caller).await?;
     let ended = access_ends(app.clone(), headers, run);
     let (tx, rx) = futures::channel::mpsc::unbounded::<SseEvent>();
     tokio::spawn(async move {
-        if let Err(e) = stream_run(&app.engine, run, first, after, &tx).await {
+        if let Err(e) = stream_run(&app.engine, run, first, after, &seen, &tx).await {
             tracing::warn!(%run, error = %e, "a run's stream stopped");
         }
     });
@@ -1528,12 +1651,28 @@ async fn events(
         .into_response())
 }
 
+/// Whether an entry of a run names a project that its reader does not see, or
+/// an analysis of one. A run can have been in one before it came to where they
+/// see it. An analysis counts by where it is now: moving it moves its runs, and
+/// adds no entry to them.
+async fn is_elsewhere(engine: &Engine, seen: &Seeing, e: &Event) -> Result<bool, EngineError> {
+    Ok(match e {
+        Event::RunFiled { project, .. } => !seen.project(project.as_ref()),
+        Event::RunSignedOff { analysis, .. } if !matches!(seen, Seeing::All) => {
+            let now = engine.log().analyses().get(*analysis).await?;
+            now.is_none_or(|a| !seen.project(a.project.as_ref()))
+        }
+        _ => false,
+    })
+}
+
 /// Fills a run's stream until the run ends or the client goes away.
 async fn stream_run(
     engine: &Engine,
     run: RunId,
     mut batch: Vec<LoggedEvent>,
     after: i64,
+    seen: &Seeing,
     tx: &futures::channel::mpsc::UnboundedSender<SseEvent>,
 ) -> Result<(), EngineError> {
     let mut fold = RunFold::new(run);
@@ -1543,7 +1682,7 @@ async fn stream_run(
     loop {
         for e in &batch {
             fold.apply(e)?;
-            if e.seq <= after {
+            if e.seq <= after || is_elsewhere(engine, seen, &e.event).await? {
                 continue;
             }
             let msg = SseEvent::default()
@@ -2595,7 +2734,8 @@ async fn start_waiting(app: Shared) {
             .insert(run)
     };
     loop {
-        // While this machine is being replaced, they are the new one's.
+        // While an upgrade holds them, they wait: a machine that is being
+        // replaced leaves them to the new one.
         if !crate::machine::launches_held() {
             match app.engine.log().waiting_launches().open().await {
                 Ok(open) => {
@@ -3552,10 +3692,50 @@ async fn sign_in_done(
     res
 }
 
-/// Agents' requests, newest first. One no longer held here has lapsed.
+/// Which of a version's images are built, and which are not yet
+/// (ARCHITECTURE.md §6.7).
+async fn version_images(
+    State(app): State<Shared>,
+    Path((name, version)): Path<(String, String)>,
+) -> Result<Response, Fail> {
+    let (built, missing) = images_of(&app, &name, &version).await?;
+    Ok(Json(engine::launch::VersionImages {
+        built: built.iter().map(image_wait).collect(),
+        missing: missing.iter().map(image_wait).collect(),
+    })
+    .into_response())
+}
+
+fn image_wait(w: &engine::builds::Wanted) -> engine::launch::ImageWait {
+    engine::launch::ImageWait {
+        steps: w.steps.iter().map(|s| s.to_string()).collect(),
+        tag: w.recipe.tag.clone(),
+    }
+}
+
+/// The images a version builds: those built already, and those not.
+async fn images_of(
+    app: &App,
+    name: &str,
+    version: &str,
+) -> Result<(Vec<engine::builds::Wanted>, Vec<engine::builds::Wanted>), Fail> {
+    let named = format!("{name}@{version}");
+    if crate::launch::catalogue_name(&named).is_none() {
+        return Err(Fail::Bad(format!(
+            "{named:?} is not a pipeline in the catalogue"
+        )));
+    }
+    let wanted = crate::commands::version_images(&app.cli, &app.engine, name, version)
+        .await
+        .map_err(|e| Fail::NotFound(format!("{e:#}")))?;
+    let (built, missing) = app.engine.built_already(&wanted).await?;
+    let there = |w: &engine::builds::Wanted| built.contains_key(&w.recipe.tag);
+    Ok((wanted.into_iter().filter(there).collect(), missing))
+}
+
 /// Starts builds of a version's images that are not built yet
-/// (ARCHITECTURE.md §6.7). Building
-/// uses machines, as running does, so it needs the role that starts runs.
+/// (ARCHITECTURE.md §6.7). Building uses machines, as running does, so it
+/// needs the role that starts runs.
 async fn build_images(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
@@ -3589,20 +3769,9 @@ async fn start_version_builds(
     }
     let target = catalogue_target(app, &named).await?;
     welcome(app, &target.spec).map_err(|e| Fail::Bad(format!("{named}: {e}")))?;
-    let wanted = crate::commands::version_images(&app.cli, &app.engine, name, version)
-        .await
-        .map_err(|e| Fail::NotFound(format!("{e:#}")))?;
-    let (built, missing) = app.engine.built_already(&wanted).await?;
-    let wait = |w: &engine::builds::Wanted| engine::launch::ImageWait {
-        steps: w.steps.iter().map(|s| s.to_string()).collect(),
-        tag: w.recipe.tag.clone(),
-    };
-    let building = missing.iter().map(wait).collect();
-    let done = wanted
-        .iter()
-        .filter(|w| built.contains_key(&w.recipe.tag))
-        .map(wait)
-        .collect();
+    let (built, missing) = images_of(app, name, version).await?;
+    let building = missing.iter().map(image_wait).collect();
+    let done = built.iter().map(image_wait).collect();
     if !missing.is_empty() {
         crate::commands::start_builds(&app.engine, missing, by);
     }
@@ -3776,6 +3945,7 @@ async fn build(State(app): State<Shared>, Path(id): Path<String>) -> Result<Resp
     Ok(Json(detail).into_response())
 }
 
+/// Agents' requests, newest first. One no longer held here has lapsed.
 async fn requests(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,

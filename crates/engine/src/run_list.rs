@@ -140,8 +140,8 @@ impl RunLists {
         }
     }
 
-    /// Runs newest first, a page at a time: at most `limit`, started before
-    /// `before` when it is given.
+    /// The runs that `filter` names, in its order, a page at a time: at most
+    /// `limit`, only those after `before` when it is given.
     pub async fn list(
         &self,
         engine: &Engine,
@@ -150,16 +150,7 @@ impl RunLists {
         filter: &RunFilter,
     ) -> Result<Vec<RunSummary>, EngineError> {
         let log = engine.log();
-        let ids = log
-            .run_ids_seen(
-                before,
-                limit,
-                filter.project.as_ref(),
-                filter.analysis,
-                filter.seen.as_deref(),
-                filter.state,
-            )
-            .await?;
+        let ids = log.run_ids_where(before, limit, filter).await?;
         // One reader at a time: what it reads serves the next.
         let mut kept = self.kept.lock().await;
         self.read(engine, &mut kept, &ids).await?;

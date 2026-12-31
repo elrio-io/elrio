@@ -48,6 +48,12 @@ export type Actor =
  *
  * This interface was referenced by `undefined`'s JSON-Schema definition
  * via the `patternProperty` "^[0-9A-HJKMNP-TV-Z]{26}$".
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[0-9A-HJKMNP-TV-Z]{26}$".
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[0-9A-HJKMNP-TV-Z]{26}$".
  */
 export type RunNumber = string;
 /**
@@ -101,7 +107,7 @@ export type Verdict =
       type: "accepted";
     }
   | {
-      reason: string;
+      reason?: string | null;
       type: "rejected";
     }
   | {
@@ -579,7 +585,7 @@ export type OutputKind = "file" | "dir";
  * Adds an account that may log in (ARCHITECTURE.md §19).
  * Which of `elrio cloud up` or `down` to keep in the install's history.
  */
-export type Change = "up" | "down";
+export type Change2 = "up" | "down";
 /**
  * Where a launch that did not start at once stands.
  */
@@ -723,6 +729,79 @@ export type StepState =
   | ("pending" | "ready" | "running" | "succeeded" | "committed" | "failed" | "skipped" | "cancelled")
   | "queued"
   | "reused";
+/**
+ * One way two task identities differ, in plain words.
+ */
+export type Change =
+  | {
+      a: string;
+      b: string;
+      type: "program";
+    }
+  | {
+      type: "command";
+    }
+  | {
+      name: Name;
+      type: "input";
+    }
+  | {
+      a?: string | null;
+      b?: string | null;
+      name: Name;
+      type: "param";
+    }
+  | {
+      type: "outputs";
+    }
+  | {
+      type: "sandbox";
+    };
+export type StepStatus =
+  ("only_in_a" | "only_in_b") | "same" | "reused" | "differs" | "differs_though_nothing_changed" | "unfinished";
+export type Deed = {
+  /**
+   * Who agreed, when an agent asked.
+   */
+  approved_by?: Actor | null;
+  /**
+   * Who did it. Absent in older histories.
+   */
+  by?: Actor | null;
+  /**
+   * Its place in the run's history.
+   */
+  seq: number;
+  /**
+   * Milliseconds since the Unix epoch.
+   */
+  ts_ms: number;
+} & Deed1;
+export type Deed1 =
+  | {
+      type: "started";
+    }
+  | {
+      analysis?: AnalysisNumber | null;
+      /**
+       * It went to a project that the caller does not see, so neither the
+       * project nor the analysis is given.
+       */
+      hidden?: boolean;
+      project?: ProjectKey | null;
+      type: "filed";
+    }
+  | {
+      title?: string | null;
+      type: "titled";
+    }
+  | {
+      type: "signed_off";
+      verdict: Verdict;
+    }
+  | {
+      type: "stop_asked";
+    };
 
 /**
  * Every shape the API answers with. Only its schema is used, to publish
@@ -804,8 +883,13 @@ export interface ApiTypes {
   run: RunView;
   run_analysis: RunAnalysis;
   run_changed: RunChanged;
+  run_choices: RunChoices;
+  run_comparison: RunComparison;
   run_counts: RunCounts;
   run_filing: RunFiling;
+  run_graph: PipelineGraph;
+  run_history: RunHistory;
+  run_places: RunPlaces;
   run_stopping: RunStopping;
   run_title: RunTitle;
   runs: RunSummary[];
@@ -813,6 +897,7 @@ export interface ApiTypes {
   signed_out: SignedOut;
   stop_run: StopRun;
   upgrade: Upgrade;
+  version_images: VersionImages;
   waiting: StreamWaiting;
 }
 /**
@@ -1375,7 +1460,7 @@ export interface ImageWait {
  */
 export interface InstallChange {
   by: Actor;
-  change: Change;
+  change: Change2;
   /**
    * When, in milliseconds since the Unix epoch.
    */
@@ -1703,7 +1788,7 @@ export interface NewAnalysis {
  * server goes, `elrio cloud up` once it answers again.
  */
 export interface NewInstallChange {
-  change: Change;
+  change: Change2;
   /**
    * The version the server runs.
    */
@@ -1807,6 +1892,11 @@ export interface PermissionRule {
  * (`GET /api/v1/pipelines/{name}/{version}`).
  */
 export interface PipelineVersionView {
+  added_by: Actor;
+  /**
+   * When it joined the catalogue, in milliseconds since the Unix epoch.
+   */
+  added_ms: number;
   default: boolean;
   /**
    * What the pipeline does, if it says.
@@ -1836,6 +1926,11 @@ export interface PipelineGraph {
  */
 export interface GraphNode {
   /**
+   * What a step runs, with its placeholders: one command, or one for each
+   * of its variants that has its own.
+   */
+  commands?: StepCommand[];
+  /**
    * The samplesheet a step runs once per row of; the first, for a step
    * run once per combination of several.
    */
@@ -1862,6 +1957,20 @@ export interface GraphNode {
    * What picks between a step's variants, such as `row.mode`.
    */
   variants_by?: string | null;
+}
+/**
+ * A step's command, as the pipeline writes it.
+ */
+export interface StepCommand {
+  /**
+   * A shell script, or a command's words with spaces between them, in
+   * quotes where a shell would read more into one.
+   */
+  command: string;
+  /**
+   * The variant it is for, if not every task runs it.
+   */
+  variant?: string | null;
 }
 export interface Resources1 {
   cpus?: number;
@@ -1935,6 +2044,11 @@ export interface PipelineListing {
  * One version of a pipeline: its options, or why it cannot be launched.
  */
 export interface VersionListing {
+  added_by: Actor;
+  /**
+   * When it joined the catalogue, in milliseconds since the Unix epoch.
+   */
+  added_ms: number;
   default: boolean;
   /**
    * What the pipeline does, if it says.
@@ -2602,6 +2716,158 @@ export interface RunChanged {
   title?: string | null;
 }
 /**
+ * What a list of runs can be narrowed to.
+ */
+export interface RunChoices {
+  /**
+   * The pipelines that were run, by name.
+   */
+  pipelines: RunPipeline[];
+  started_by: RunStarter[];
+}
+export interface RunPipeline {
+  name: string;
+  /**
+   * The versions that were run, the one run last first; `draft` for files
+   * that were not a version in the catalogue.
+   */
+  versions: RunVersion[];
+}
+/**
+ * A version that was run.
+ */
+export interface RunVersion {
+  /**
+   * When the last of them started, in milliseconds since the Unix epoch.
+   */
+  last_ms: number;
+  /**
+   * How many runs it has had.
+   */
+  runs: number;
+  version: string;
+}
+export interface RunStarter {
+  /**
+   * Who proposed, started or approved something.
+   */
+  actor:
+    | {
+        type: "operator";
+      }
+    | {
+        for_account?: AccountNumber | null;
+        name: string;
+        type: "agent";
+      }
+    | {
+        app: string;
+        type: "prompt";
+      }
+    | {
+        type: "web_page";
+      }
+    | {
+        account: AccountNumber;
+        type: "account";
+      };
+  /**
+   * What to ask the list of runs for, such as `account:2`.
+   */
+  key: string;
+}
+/**
+ * The answer of `GET /api/v1/runs/{run}/compare/{other}`.
+ */
+export interface RunComparison {
+  a: RunId;
+  b: RunId;
+  /**
+   * The runs that ended, or stand, before every step had its turn, and
+   * whose history does not say which steps are missing from this report.
+   */
+  may_have_more?: RunId[];
+  /**
+   * The numbers of the two runs, and of those that they reused results
+   * from, of the runs that the caller sees.
+   */
+  numbers: {
+    [k: string]: RunNumber;
+  };
+  steps: {
+    [k: string]: StepComparison;
+  };
+}
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}(\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\])?$".
+ */
+export interface StepComparison {
+  /**
+   * The run each side's result was reused from, if it was.
+   */
+  a_from?: RunId | null;
+  /**
+   * How it ended in each run; absent in one that does not have it.
+   */
+  a_state?: StepState | null;
+  b_from?: RunId | null;
+  b_state?: StepState | null;
+  /**
+   * What differs between the two tasks; for one that did not finish in
+   * both, between its definitions in the two pipelines, where both runs
+   * have one.
+   */
+  changes: Change[];
+  /**
+   * The steps that made what differs in each changed input, by input. One
+   * that no step made, or that is a file in a step's folder, is not here.
+   */
+  made_by?: {
+    /**
+     * This interface was referenced by `undefined`'s JSON-Schema definition
+     * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+     */
+    [k: string]: string[];
+  };
+  outputs: {
+    [k: string]: OutputComparison;
+  };
+  /**
+   * Differences outside the fingerprint, when there are any.
+   */
+  outside?: Outside | null;
+  status: StepStatus;
+}
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+ */
+export interface OutputComparison {
+  a?: Digest | null;
+  b?: Digest | null;
+  same: boolean;
+  /**
+   * Signs that the output can never reproduce, such as its run's date.
+   */
+  warnings: string[];
+}
+/**
+ * Settings that are not part of the fingerprint, as each run had them.
+ */
+export interface Outside {
+  /**
+   * @minItems 2
+   * @maxItems 2
+   */
+  cpus?: [unknown, unknown] | null;
+  /**
+   * @minItems 2
+   * @maxItems 2
+   */
+  memory_mb?: [unknown, unknown] | null;
+}
+/**
  * How many runs stand at each state.
  */
 export interface RunCounts {
@@ -2619,6 +2885,53 @@ export interface RunCounts {
 export interface RunFiling {
   by?: Actor | null;
   project?: ProjectKey | null;
+}
+/**
+ * What people and agents did to a run, newest first
+ * (`GET /api/v1/runs/{run}/history`).
+ */
+export interface RunHistory {
+  deeds: Deed[];
+  /**
+   * The numbers of the other runs it names, of those the caller sees.
+   */
+  numbers?: {
+    [k: string]: RunNumber;
+  };
+}
+/**
+ * Where runs are filed: how many are in each analysis, in each project
+ * outside its analyses, and in neither, and which were accepted.
+ */
+export interface RunPlaces {
+  /**
+   * Only places with a run in them, the one a run started in last first.
+   */
+  places: RunPlace[];
+}
+export interface RunPlace {
+  /**
+   * Those accepted now, newest first.
+   */
+  accepted?: NamedRun[];
+  analysis?: AnalysisNumber | null;
+  /**
+   * When the last of them started, in milliseconds since the Unix epoch.
+   */
+  last_ms: number;
+  project?: ProjectKey | null;
+  /**
+   * How many of them are running now.
+   */
+  running: number;
+  runs: number;
+}
+/**
+ * A run, by its number where it has one.
+ */
+export interface NamedRun {
+  number?: RunNumber | null;
+  run_id: RunId;
 }
 /**
  * A run that was asked to stop. It ends within moments, or within about
@@ -2669,6 +2982,17 @@ export interface Upgrade {
    * When, in milliseconds since the Unix epoch.
    */
   ts_ms: number;
+}
+/**
+ * Which of the images that a pipeline version builds are there
+ * (`GET /api/v1/pipelines/{name}/{version}/builds`).
+ */
+export interface VersionImages {
+  built: ImageWait[];
+  /**
+   * Not built, or being built.
+   */
+  missing: ImageWait[];
 }
 /**
  * A `waiting` message of a run's stream.

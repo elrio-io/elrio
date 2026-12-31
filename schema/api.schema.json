@@ -190,11 +190,26 @@
     "run_changed": {
       "$ref": "#/$defs/RunChanged"
     },
+    "run_choices": {
+      "$ref": "#/$defs/RunChoices"
+    },
+    "run_comparison": {
+      "$ref": "#/$defs/RunComparison"
+    },
     "run_counts": {
       "$ref": "#/$defs/RunCounts"
     },
     "run_filing": {
       "$ref": "#/$defs/RunFiling"
+    },
+    "run_graph": {
+      "$ref": "#/$defs/PipelineGraph"
+    },
+    "run_history": {
+      "$ref": "#/$defs/RunHistory"
+    },
+    "run_places": {
+      "$ref": "#/$defs/RunPlaces"
     },
     "run_stopping": {
       "$ref": "#/$defs/RunStopping"
@@ -220,6 +235,9 @@
     "upgrade": {
       "$ref": "#/$defs/Upgrade"
     },
+    "version_images": {
+      "$ref": "#/$defs/VersionImages"
+    },
     "waiting": {
       "description": "A `waiting` message of a run's stream.",
       "$ref": "#/$defs/StreamWaiting"
@@ -228,6 +246,8 @@
   "required": [
     "runs",
     "run_counts",
+    "run_choices",
+    "run_places",
     "run",
     "projects",
     "entry",
@@ -253,6 +273,10 @@
     "builds",
     "launch_view",
     "images_building",
+    "run_history",
+    "run_graph",
+    "run_comparison",
+    "version_images",
     "build",
     "request_answer",
     "request_answered",
@@ -1067,6 +1091,114 @@
       ]
     },
     "Change": {
+      "description": "One way two task identities differ, in plain words.",
+      "oneOf": [
+        {
+          "description": "The container image, or between a container and process mode.",
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            },
+            "b": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "program"
+            }
+          },
+          "required": [
+            "type",
+            "a",
+            "b"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "command"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "An input's files, or its name, list or staging.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/Name"
+            },
+            "type": {
+              "type": "string",
+              "const": "input"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "b": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "$ref": "#/$defs/Name"
+            },
+            "type": {
+              "type": "string",
+              "const": "param"
+            }
+          },
+          "required": [
+            "type",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "outputs"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "The sandbox or the identity rules themselves.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "sandbox"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "Change2": {
       "description": "Adds an account that may log in (ARCHITECTURE.md §19).\nWhich of `elrio cloud up` or `down` to keep in the install's history.",
       "oneOf": [
         {
@@ -1155,6 +1287,145 @@
             "script"
           ]
         }
+      ]
+    },
+    "Deed": {
+      "type": "object",
+      "properties": {
+        "approved_by": {
+          "description": "Who agreed, when an agent asked.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "by": {
+          "description": "Who did it. Absent in older histories.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "description": "Its place in the run's history.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "ts_ms": {
+          "description": "Milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "started"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Filed in an analysis, in a project, or in neither.",
+          "type": "object",
+          "properties": {
+            "analysis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnalysisNumber"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "hidden": {
+              "description": "It went to a project that the caller does not see, so neither the\nproject nor the analysis is given.",
+              "type": "boolean"
+            },
+            "project": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProjectKey"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "filed"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Given a title, or none.",
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "titled"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "signed_off"
+            },
+            "verdict": {
+              "$ref": "#/$defs/Verdict"
+            }
+          },
+          "required": [
+            "type",
+            "verdict"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "stop_asked"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ],
+      "required": [
+        "seq",
+        "ts_ms"
       ]
     },
     "Digest": {
@@ -2682,6 +2953,13 @@
       "description": "An input, a table or a step.",
       "type": "object",
       "properties": {
+        "commands": {
+          "description": "What a step runs, with its placeholders: one command, or one for each\nof its variants that has its own.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StepCommand"
+          }
+        },
         "for_each": {
           "description": "The samplesheet a step runs once per row of; the first, for a step\nrun once per combination of several.",
           "anyOf": [
@@ -2937,7 +3215,7 @@
           "$ref": "#/$defs/Actor"
         },
         "change": {
-          "$ref": "#/$defs/Change"
+          "$ref": "#/$defs/Change2"
         },
         "ts_ms": {
           "description": "When, in milliseconds since the Unix epoch.",
@@ -3699,6 +3977,28 @@
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
     },
+    "NamedRun": {
+      "description": "A run, by its number where it has one.",
+      "type": "object",
+      "properties": {
+        "number": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunNumber"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
     "NewAccount": {
       "type": "object",
       "properties": {
@@ -3756,7 +4056,7 @@
       "type": "object",
       "properties": {
         "change": {
-          "$ref": "#/$defs/Change"
+          "$ref": "#/$defs/Change2"
         },
         "version": {
           "description": "The version the server runs.",
@@ -3857,6 +4157,45 @@
         "domain"
       ]
     },
+    "OutputComparison": {
+      "type": "object",
+      "properties": {
+        "a": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "b": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "same": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "description": "Signs that the output can never reproduce, such as its run's date.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "same",
+        "warnings"
+      ]
+    },
     "OutputKind": {
       "type": "string",
       "enum": [
@@ -3899,6 +4238,52 @@
         "size",
         "kind"
       ]
+    },
+    "Outside": {
+      "description": "Settings that are not part of the fingerprint, as each run had them.",
+      "type": "object",
+      "properties": {
+        "cpus": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            }
+          ]
+        },
+        "memory_mb": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          ]
+        }
+      }
     },
     "PairedRow": {
       "description": "A row's files, paired from a folder, with the key they suggest.",
@@ -4204,6 +4589,14 @@
       "description": "A catalogue version with its graph of steps\n(`GET /api/v1/pipelines/{name}/{version}`).",
       "type": "object",
       "properties": {
+        "added_by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "added_ms": {
+          "description": "When it joined the catalogue, in milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
         "default": {
           "type": "boolean"
         },
@@ -4252,6 +4645,8 @@
         "retired",
         "tree",
         "source",
+        "added_ms",
+        "added_by",
         "options",
         "graph"
       ]
@@ -5235,6 +5630,74 @@
         "run_id"
       ]
     },
+    "RunChoices": {
+      "description": "What a list of runs can be narrowed to.",
+      "type": "object",
+      "properties": {
+        "pipelines": {
+          "description": "The pipelines that were run, by name.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunPipeline"
+          }
+        },
+        "started_by": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunStarter"
+          }
+        }
+      },
+      "required": [
+        "pipelines",
+        "started_by"
+      ]
+    },
+    "RunComparison": {
+      "description": "The answer of `GET /api/v1/runs/{run}/compare/{other}`.",
+      "type": "object",
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/RunId"
+        },
+        "b": {
+          "$ref": "#/$defs/RunId"
+        },
+        "may_have_more": {
+          "description": "The runs that ended, or stand, before every step had its turn, and\nwhose history does not say which steps are missing from this report.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunId"
+          },
+          "uniqueItems": true
+        },
+        "numbers": {
+          "description": "The numbers of the two runs, and of those that they reused results\nfrom, of the runs that the caller sees.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[0-9A-HJKMNP-TV-Z]{26}$": {
+              "$ref": "#/$defs/RunNumber"
+            }
+          }
+        },
+        "steps": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$": {
+              "$ref": "#/$defs/StepComparison"
+            }
+          }
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "steps",
+        "numbers"
+      ]
+    },
     "RunCounts": {
       "description": "How many runs stand at each state.",
       "type": "object",
@@ -5394,6 +5857,31 @@
       },
       "additionalProperties": false
     },
+    "RunHistory": {
+      "description": "What people and agents did to a run, newest first\n(`GET /api/v1/runs/{run}/history`).",
+      "type": "object",
+      "properties": {
+        "deeds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Deed"
+          }
+        },
+        "numbers": {
+          "description": "The numbers of the other runs it names, of those the caller sees.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[0-9A-HJKMNP-TV-Z]{26}$": {
+              "$ref": "#/$defs/RunNumber"
+            }
+          }
+        }
+      },
+      "required": [
+        "deeds"
+      ]
+    },
     "RunId": {
       "description": "Identifies one execution of a plan (a ULID).",
       "type": "string",
@@ -5423,6 +5911,109 @@
       "description": "A run's number from its pipeline, such as RNASEQ-14 or RNASEQ-DRAFT-7.",
       "type": "string",
       "pattern": "^[A-Z][A-Z0-9]{1,9}-((DRAFT|TEST)-)?[1-9][0-9]*$"
+    },
+    "RunPipeline": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "versions": {
+          "description": "The versions that were run, the one run last first; `draft` for files\nthat were not a version in the catalogue.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunVersion"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "versions"
+      ]
+    },
+    "RunPlace": {
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "description": "Those accepted now, newest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamedRun"
+          }
+        },
+        "analysis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnalysisNumber"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_ms": {
+          "description": "When the last of them started, in milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "running": {
+          "description": "How many of them are running now.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "runs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "runs",
+        "running",
+        "last_ms"
+      ]
+    },
+    "RunPlaces": {
+      "description": "Where runs are filed: how many are in each analysis, in each project\noutside its analyses, and in neither, and which were accepted.",
+      "type": "object",
+      "properties": {
+        "places": {
+          "description": "Only places with a run in them, the one a run started in last first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunPlace"
+          }
+        }
+      },
+      "required": [
+        "places"
+      ]
+    },
+    "RunStarter": {
+      "type": "object",
+      "properties": {
+        "actor": {
+          "description": "Who it is. An agent stands for whoever it acted for.",
+          "$ref": "#/$defs/Actor"
+        },
+        "key": {
+          "description": "What to ask the list of runs for, such as `account:2`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "actor"
+      ]
     },
     "RunState": {
       "description": "Where a run stands.",
@@ -5641,6 +6232,30 @@
         }
       },
       "additionalProperties": false
+    },
+    "RunVersion": {
+      "description": "A version that was run.",
+      "type": "object",
+      "properties": {
+        "last_ms": {
+          "description": "When the last of them started, in milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "runs": {
+          "description": "How many runs it has had.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "runs",
+        "last_ms"
+      ]
     },
     "RunView": {
       "description": "A whole run.",
@@ -6322,6 +6937,122 @@
         "location"
       ]
     },
+    "StepCommand": {
+      "description": "A step's command, as the pipeline writes it.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "A shell script, or a command's words with spaces between them, in\nquotes where a shell would read more into one.",
+          "type": "string"
+        },
+        "variant": {
+          "description": "The variant it is for, if not every task runs it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ]
+    },
+    "StepComparison": {
+      "type": "object",
+      "properties": {
+        "a_from": {
+          "description": "The run each side's result was reused from, if it was.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "a_state": {
+          "description": "How it ended in each run; absent in one that does not have it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "b_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "b_state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changes": {
+          "description": "What differs between the two tasks; for one that did not finish in\nboth, between its definitions in the two pipelines, where both runs\nhave one.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Change"
+          }
+        },
+        "made_by": {
+          "description": "The steps that made what differs in each changed input, by input. One\nthat no step made, or that is a file in a step's folder, is not here.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "outputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/OutputComparison"
+            }
+          }
+        },
+        "outside": {
+          "description": "Differences outside the fingerprint, when there are any.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Outside"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/StepStatus"
+        }
+      },
+      "required": [
+        "status",
+        "changes",
+        "outputs"
+      ]
+    },
     "StepCount": {
       "description": "A step and how many times it would run.",
       "type": "object",
@@ -6443,6 +7174,42 @@
           "description": "Copied in from another run (ARCHITECTURE.md §16.5).",
           "type": "string",
           "const": "reused"
+        }
+      ]
+    },
+    "StepStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "only_in_a",
+            "only_in_b"
+          ]
+        },
+        {
+          "description": "Same fingerprint, same bytes.",
+          "type": "string",
+          "const": "same"
+        },
+        {
+          "description": "One run reused it from the other, or both from the same run.",
+          "type": "string",
+          "const": "reused"
+        },
+        {
+          "description": "Its fingerprint differs: see `changes`.",
+          "type": "string",
+          "const": "differs"
+        },
+        {
+          "description": "Same fingerprint, different bytes: it did not reproduce.",
+          "type": "string",
+          "const": "differs_though_nothing_changed"
+        },
+        {
+          "description": "It gave no result in one of them, or in neither: `a_state` and\n`b_state` say how it ended.",
+          "type": "string",
+          "const": "unfinished"
         }
       ]
     },
@@ -6846,11 +7613,14 @@
           ]
         },
         {
-          "description": "Not to be used, for this reason.",
+          "description": "Not to be used, for this reason if one was given.",
           "type": "object",
           "properties": {
             "reason": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "type": {
               "type": "string",
@@ -6859,8 +7629,7 @@
           },
           "additionalProperties": false,
           "required": [
-            "type",
-            "reason"
+            "type"
           ]
         },
         {
@@ -6941,10 +7710,41 @@
         "rerun"
       ]
     },
+    "VersionImages": {
+      "description": "Which of the images that a pipeline version builds are there\n(`GET /api/v1/pipelines/{name}/{version}/builds`).",
+      "type": "object",
+      "properties": {
+        "built": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageWait"
+          }
+        },
+        "missing": {
+          "description": "Not built, or being built.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageWait"
+          }
+        }
+      },
+      "required": [
+        "built",
+        "missing"
+      ]
+    },
     "VersionListing": {
       "description": "One version of a pipeline: its options, or why it cannot be launched.",
       "type": "object",
       "properties": {
+        "added_by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "added_ms": {
+          "description": "When it joined the catalogue, in milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
         "default": {
           "type": "boolean"
         },
@@ -6986,6 +7786,8 @@
         "retired",
         "tree",
         "source",
+        "added_ms",
+        "added_by",
         "options"
       ]
     }

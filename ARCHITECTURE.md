@@ -822,7 +822,8 @@ one `Wanted` per folder, with the steps that use it) and calls
   those pieces until the end event names the saved log, after which the
   orchestrator deletes them. `GET /api/v1/builds[/{build}]` serve the
   history (builds belong to no project, so anyone who may read sees all);
-  the `/builds` pages poll every 2 s while a build runs; `elrio mcp` has
+  the `/builds` pages, reached from a pipeline's Images tab, poll every 2 s
+  while a build runs; `elrio mcp` has
   `list_builds` and `read_build` (the last 200 lines by default).
 - **Launches that wait.** `elrio serve` resolves a launch with
   `commands::Builds::Start`: images not built yet (`built_already`) get
@@ -855,8 +856,10 @@ one `Wanted` per folder, with the steps that use it) and calls
   background and lists them in `PipelineAdded.building`. `POST
   /api/v1/pipelines/{name}/{version}/builds` (`--allow-launch`, the
   `start-run` role, since builds use machines) starts those not built yet
-  and answers `ImagesBuilding {building, built}`; the version's page has a
-  Build images button for a version with pixi steps. All use
+  and answers `ImagesBuilding {building, built}`. `GET` on the same address
+  builds nothing and answers `VersionImages {built, missing}`, which the Images
+  tab of the pipeline's page shows, with a Build images button if any is
+  missing. All use
   `commands::version_images` and `commands::start_builds`.
 
 ### 6.8 Memory and stopping, without workers
@@ -1779,10 +1782,15 @@ until the older runs end.
 
 **The data can't be replaced.** `Store`, `Db`, `Users` and the database's
 secret have `DeletionPolicy` and `UpdateReplacePolicy` set to `Retain`, and the
-database keeps 7 daily backups. `upgrade` applies a new template as a change
-set, and refuses one that would replace or remove any of them. Never change
-their logical IDs, because CloudFormation would see new resources. Keep the
-template under 51,200 bytes, the most that CloudFormation accepts in a request.
+database keeps 7 daily backups and has deletion protection. The bucket is
+versioned, and a lifecycle rule ends noncurrent versions after
+`OLD_COPIES_DAYS` (90, `elrio-stack.ts`). The machines' role denies
+`s3:DeleteObjectVersion`, which `grantReadWrite` would allow, so a fault in elrio
+or a worker that someone broke into can't delete a file for good. `upgrade`
+applies a new template as a change set, and refuses one that would replace or
+remove any of them. Never change their logical IDs, because CloudFormation would
+see new resources. Keep the template under 51,200 bytes, the most that
+CloudFormation accepts in a request.
 
 **Migrations only add.** They run on the server machine, with the new program,
 before it replaces the old one (§10), while older runs may still be writing. A
@@ -1794,6 +1802,21 @@ through instance metadata at boot and on an upgrade's restart, and writes
 nothing if one is missing or malformed, so logins can't go off by accident. No
 CloudFormation parameter may appear in `UserData`: changing it would stop and
 start the machine, ending its runs, and the script wouldn't run again.
+
+**Versioning is switched on before the change set, once.** For up to 15 minutes
+after a bucket first gets versioning, S3 can answer 404 for an object just
+written, and AWS says to write nothing meanwhile. A step reading another
+machine's output would fail, and so would a new machine loading the release. So
+when the change set adds versioning (`starts_keeping_files`), `upgrade` holds
+launches and waits for runs as below, even if the server machine stays, calls
+`PutBucketVersioning` itself, waits 15 minutes (`BUCKET_READY`), holds and checks
+for runs again, and only then copies the release and executes the change set
+(`before_the_change`). The second check is for a laptop that slept: the hold,
+dated ahead to last 30 minutes, may have lapsed and let a run start. If
+`upgrade` is interrupted, the next one waits again, because the stack still
+lacks the setting. `up` does the same for an install that was down. For a new
+one it waits until 15 minutes after the stack's creation time, also when it was
+stopped and is run again. An `elrio` older than this doesn't wait.
 
 Some changes do replace the server machine, such as a new machine image. Then:
 
@@ -1855,9 +1878,13 @@ for anything missing and 400 for a malformed id.
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/runs?before=&limit=&state=` | `RunSummary[]`, newest first, paged, each with its counts of tasks; `state` lists only the runs that stand there now, such as `failed` |
-| `GET /api/v1/runs/counts` | `RunCounts`: how many runs there are and at each state, since a page of the list cannot say |
+| `GET /api/v1/runs?before=&limit=&order=&state=` | `RunSummary[]`, newest first unless `order` says otherwise, paged, each with its counts of tasks; `state` lists only the runs that stand there now, such as `failed`, and the filters below narrow it further |
+| `GET /api/v1/runs/counts` | `RunCounts`: how many runs there are and at each state, since a page of the list cannot say; the same filters, but for `state` |
+| `GET /api/v1/runs/choices` | `RunChoices`: the pipelines, versions and people that the runs the caller sees can be narrowed to, with how many runs each version has had and when the last started |
 | `GET /api/v1/runs/{run}` | `RunView`; `order` has its steps in the order the history first names them, and `numbers` the numbers of the other runs it names, of those the caller sees |
+| `GET /api/v1/runs/{run}/graph` | `PipelineGraph` of the files that the run ran with, from its own snapshot; no nodes for a spec file run directly, or when the snapshot is gone |
+| `GET /api/v1/runs/{run}/history` | `RunHistory`: what people and agents did to the run, newest first (below) |
+| `GET /api/v1/runs/{run}/compare/{other}` | `RunComparison`: two runs step by step, as `elrio --json compare` (§16.6) |
 | `GET /api/v1/runs/{run}/events` | Server-Sent Events: `entry` (id = `seq`, resumable with `Last-Event-ID`), `reading`, `waiting` (`StreamWaiting`: the steps that wait for a worker machine, each time that changes), and a comment every 15 s |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/log` | a log, streamed; `?attempt=&stream=&follow=` |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/readings` | an attempt's readings |
@@ -1866,6 +1893,7 @@ for anything missing and 400 for a malformed id.
 | `GET /api/v1/files/{digest}/view` | a picture or an HTML report, sealed off (§15.3); 415 for anything else |
 | `GET /api/v1/files/{digest}/provenance` | as `elrio provenance --json`, with the number and verdict of each run that made the file; `?recursive=true` |
 | `GET /api/v1/openapi.json` | the OpenAPI document |
+| `GET /api/v1/runs/places` | `RunPlaces`: for each project and analysis, and for none, how many runs it has and how many are running, when the last one started, and its accepted runs; only of the runs that the caller may see |
 | `GET /api/v1/projects` | `[ProjectView]`, as `elrio projects --json` (§18) |
 | `GET /api/v1/pipelines` | as `elrio pipelines --json` |
 | `GET /api/v1/pipelines/{name}/{version}` | `PipelineVersionView`: the version's listing and its `PipelineGraph`; `default` as the version picks the default |
@@ -1875,6 +1903,7 @@ for anything missing and 400 for a malformed id.
 | `POST /api/v1/runs` | with `--allow-launch`: starts a preview, `201 LaunchStarted {run_id, starting, …}` within about 10 s; `started_by` absent (the operator) or `web_page`; for an agent, `202 LaunchWaiting` or `403` (§15.1) |
 | `POST /api/v1/runs/{run}/stop` | with `--allow-launch`: stops a run, `RunStopping {run_id, number}`; for an agent, `202 LaunchWaiting` (§15.2) |
 | `GET /api/v1/permissions` | `Permissions`: every `Action` with its rule (§15.1) |
+| `GET /api/v1/pipelines/{name}/{version}/builds` | `VersionImages {built, missing}`: which of the images that the version builds are there |
 | `POST /api/v1/pipelines/{name}/{version}/builds` | with `--allow-launch`: starts builds of the version's images not built yet; `ImagesBuilding {building, built}` (§6.7) |
 | `GET /api/v1/launches/{run_id}` | `LaunchView`: a launch that did not start at once: waiting for its images (§6.7), starting, started, failed or stopped |
 | `GET /api/v1/builds` | `BuildView[]`: image builds, newest first, from the build history (§6.7) |
@@ -1943,7 +1972,8 @@ and a table is refused if one of them looks like a FASTQ file, because it
 would leave out a sample. `elrio mcp` lists only S3 folders: the person at
 the computer can see its files, and hasn't said that an agent may.
 
-**The launch form** (`/pipelines/<name>/<version>/start`) accepts `s3://`
+**The launch form** (`/pipelines/<name>/<version>/start`, with `?project=` or
+`?analysis=` filled in from the page it was opened from) accepts `s3://`
 locations and, where `local_files` is true, whole paths on the machine that
 `elrio serve` runs on, both browsed through `GET /api/v1/folders`; leaving a
 field empty keeps the spec's own file. It sends the preview, shows problems by
@@ -2000,7 +2030,7 @@ name. A `LaunchRequest` may give `tables: {option: csv}` instead of a location:
 names its fingerprint. `elrio mcp` has `table_from_folder`, and
 `preview_launch` takes `tables`. `LaunchOption.from_folder` tells the
 launch wizard which tables offer it, and `LaunchOption.columns` (the same
-`columns(spec, table)`) lets the form and the Pipelines page name the columns
+`columns(spec, table)`) lets the form and the pipeline's page name the columns
 that a samplesheet needs.
 
 **Tasks, not samples**.
@@ -2035,7 +2065,8 @@ from a catalogue version's spec, never from a plan, so it needs no
 samplesheet and reads no file. Its nodes are the spec's inputs
 (`inputs.<name>`), tables (`tables.<name>`) and steps
 (`steps.<name>`), in that order and each by name; a step node carries its
-kind, `for_each`, variants' `by`, image, resources and outputs. An edge
+kind, `for_each`, variants' `by`, image, resources, outputs and `commands` (its
+own, and one for each variant that has another, with their placeholders). An edge
 runs from what a step reads to the step, one per kind of link between the
 same two nodes, naming the step's inputs it feeds: `one` (a source input,
 a whole table, or a step that runs once into any step), `rows` (a table's
@@ -2045,7 +2076,24 @@ column), `each_row` (`Select::Same` between two steps that fan out),
 step's. `elrio mcp`'s `get_pipeline` reads the same endpoint. The page
 lays the graph out in the browser with our own layered layout
 (`ui/src/lib/layout.ts`: longest path from the inputs, then a few sweeps
-ordering each layer by its neighbours), drawn as SVG.
+ordering each layer by its neighbours), drawn as SVG. The graph is one picture
+to a screen reader. The keyboard, screen readers and phones use the list of
+steps in `StepsCard`, which chooses the same step.
+
+**A pipeline's page** (`/pipelines/<name>/<version>`) has a tab for each of
+Overview, Runs, Versions and Images, named by `?tab=` so that each has an
+address. A `VersionListing` carries `added_ms` and `added_by`, the latter from the
+version's `VersionAdded` event. How many runs a version has had comes from
+`GET /api/v1/runs/choices` and not from the listing: that answer already leaves
+out the runs of projects that the caller can't see, so the counts reveal nothing.
+A build is shown without a version, because versions with the same `pixi.lock`
+share one image.
+
+**A run's page** (`/runs/<run>`) has the tabs Overview, Steps, Results, Inputs
+and History, in the same way, and `&step=` names the step chosen on Steps. That
+tab draws the graph of the files that the run ran with, which can differ from the
+catalogue's by now, and colors each step by its tasks (`StepsBox`, which a
+pipeline's page uses too).
 
 Live updates poll the history and readings once a second, as `elrio watch`
 does, reading only what is new. Logs and blobs are streamed, never held
@@ -2054,6 +2102,22 @@ only in S3 keeps no copy on the server. Such a stream holds its last 64 KiB
 back until the whole has matched its digest, so a changed object ends in an
 error, short of its `Content-Length`; one of up to 64 KiB is a 500. A signed URL is made per request and
 never written into a page.
+
+**Which runs a list holds** (`engine::run_filter::RunFilter`). A page holds
+only some of the runs, so the database does the filtering; a page that filtered
+its own rows would miss older runs and count wrongly. The filters are
+`project` (`-` for none), `analysis`, `pipeline` with `version` (`draft` for
+files that were not a version), `sign_off`, `started_by`, `started_from` and
+`started_until` (milliseconds, the second not included), and `search`, which
+looks for the text as it is in a run's name, title and run id. A starter is
+named by a key such as `account:2` or `agent:claude-code`; an agent is one,
+whoever it acted for. `order` is `newest`, `oldest`, `longest` or `shortest`.
+By time taken, a run under way counts what it has taken so far, and a lost run,
+whose time is not known, comes last either way. The next page starts after
+`before`, whose place is worked out in the same statement, so that runs under
+way keep their order. The interface keeps the same choices in the page's
+address, as days and words (`ui/src/lib/runFilters.ts`), because "today" and
+where a day starts depend on the reader.
 
 **The kept list of runs** (`engine::run_list::RunLists`). `elrio serve` holds
 a fold of each run it has listed, at most 500, and each request reads only the
@@ -2080,6 +2144,13 @@ and when the snapshot is gone. The engine keeps the specs it has read. A page
 or the list of runs waits at most 1 second for one that is still in the store,
 without holding the list's lock, and shows what the history says meanwhile;
 the read goes on, and a later answer has the steps.
+
+**What people did to a run** (`engine::deeds`). `RunView` has only how things
+stand now, so a rejection that was later taken back is not in it.
+`GET /runs/{run}/history` reads the events that a person or an agent caused
+(started, filed, titled, signed off, asked to stop) and says who did each. A
+move to a project that the reader may not see says that it was one, and not
+which. No new event is recorded for it.
 
 **Waiting for a machine.** `TaskStarted` is appended when a step is given to
 the queue, so the history cannot tell a step that waits from one that runs. A
@@ -2284,7 +2355,7 @@ otherwise ignores them.
 
 **End results.** `OutputView.read_by_a_step` says whether another step of the
 run read an output, or a file inside it. The run's page lists the others first
-once the run has succeeded. The history has only the fingerprints of what a
+once the run has succeeded, and the rest on its Results tab. The history has only the fingerprints of what a
 step read, so two files with the same bytes, such as two empty lists of
 warnings, can't be told apart. An output counts as read only if nothing else
 could be meant, or if that is clear for the same output of another sample. A
@@ -2358,10 +2429,30 @@ Same task hash: compare output digests (or `normalised_digest`); a
 difference is "differs though nothing changed". Different task hash: diff
 the identities field by field (image, argv, inputs by name, params,
 outputs). It also shows requested CPUs and memory (from `AttemptMeasured`),
-outside the fingerprint, and warns when a differing file contains its run's
-date or a gzip header stamped then. Read-only. Exit 0 only when both runs
-have the same steps and each is same or reused; 1 when any step differs or
-is in only one run; 2 when a run is not found. `elrio verify`
+outside the fingerprint, and warns when a file that differs though nothing
+changed contains its run's date or a gzip header stamped then. A changed
+input names the steps that made what differs in it (`made_by`), found by the
+files' digests; a file inside a step's folder is not found that way. Two steps
+can make the same file, so only steps that the pipeline has that input come from
+are named; for a spec file run directly, which keeps no copy of its pipeline, a
+file that several steps made names none. A step
+that gave no result in one run or in both is `unfinished`, with how it ended
+in each (`a_state`, `b_state`), and its `changes` come from the two pipelines'
+definitions of it, where both runs keep one. A step that a decision left out of
+a run counts as not in it, and so do the steps skipped after it; one skipped
+after a failure, however far back, is `unfinished`. A run that was cancelled or
+lost names only the steps it came to. The rest come from its pipeline or the
+other run, and `may_have_more` names a run whose history leaves it unknown
+whether there are others. Read-only. Exit 0 only when both runs have the same steps and
+each is same or reused; 1 when any step differs, did not finish or is in only
+one run, or when some may be missing; 2 when a run is not found. `GET /api/v1/runs/{run}/compare/{other}`
+answers the same report as `RunComparison`, with run numbers, for the page
+`/runs/{run}/compare/{other}`; `/runs/{run}/compare` is where the other run
+is chosen. The page adds from the two `RunView`s which files and settings
+differ. Only an equal plan hash lets it say that everything that went in was the
+same: a run's history has where its samplesheet was, and not the rows, so
+otherwise the page says that they are not compared. The caller must see both runs, and the server searches at most 32 MB
+of files for the warnings, because a person is waiting. `elrio verify`
 and `TaskVerified` writes are removed.
 
 ### 16.7 `elrio runs`
@@ -2588,7 +2679,10 @@ changes what a run computes or reuses.
   the run page replaces an address with a run ID, or in capitals, by the
   lowercase number. Every enabled button, menu, `summary` and choice shows
   `cursor: pointer` (a base rule in `ui/src/index.css`). `/projects` lists
-  projects and `/projects/{key}` a project's runs. MCP adds `list_projects`;
+  projects, and `/projects/{key}` has the tabs Runs, Analyses (`?tab=analyses`)
+  and, with accounts, Members and folders (`?tab=members`). `/projects/-` is
+  what is in no project; `-` can't be a project's key. The counts and the
+  last run on these pages come from `GET /api/v1/runs/places`. MCP adds `list_projects`;
   `list_runs` takes `project`; `preview_launch` takes `project` and `title`;
   answers link to run pages by number.
 - **Changes through the API**, with `--allow-launch`,
@@ -2658,8 +2752,8 @@ changes what a run computes or reuses.
   /api/v1/analyses/{n}/project` (`AnalysisFiling`) and `POST
   /api/v1/runs/{run}/analysis` (`RunAnalysis`); `LaunchRequest` and
   `LaunchStart` take `analysis`. `RunView`, `RunSummary` and `RunChanged`
-  carry `analysis`. Pages: `/analyses` (list, and a form to add one) and
-  `/analyses/{n}`; the run page's "Edit details" sets the analysis, and hides
+  carry `analysis`. Pages: a project's Analyses tab (list, and a form to add one there),
+  `/analyses` (those of every project, kept for links to it) and `/analyses/{n}`; "Edit details", in the menu of the run's page, sets the analysis, and hides
   the project while the run is in one. MCP adds
   `list_analyses`, `get_analysis`, `add_analysis`, `rename_analysis`,
   `file_analysis` and `file_run_in_analysis`; `list_runs` and
@@ -2678,8 +2772,8 @@ changes what a run computes or reuses.
   version.
 - **Sign-off** (§19 has who may). `Event::
   RunSignedOff { analysis, verdict, by }` is appended to the run's history;
-  `Verdict` is `Accepted`, `Rejected { reason }` (1 to 500 characters,
-  required), `Superseded { by_run: RunId }` or `Cleared`. The run's
+  `Verdict` is `Accepted`, `Rejected { reason }` (up to 500 characters,
+  and absent when none is given), `Superseded { by_run: RunId }` or `Cleared`. The run's
   verdict is its latest `RunSignedOff` (`Cleared` is none); `RunView` and
   `RunSummary` carry `verdict: Option<VerdictView { verdict, by, ts_ms }>`,
   so the analysis's page shows each run's. `EventLog::sign_off(run,
@@ -2689,13 +2783,13 @@ changes what a run computes or reuses.
   again appends nothing. `file_run` refuses moving a run with a verdict
   out of its analysis. `Action::SignOff` (`sign-off`): agents `Never`;
   roles launch and admin. `elrio runs
-  sign-off <run> (--accept | --reject REASON | --superseded-by RUN |
+  sign-off <run> (--accept | --reject [REASON] | --superseded-by RUN |
   --clear)` records `Operator`; `POST /api/v1/runs/{run}/sign-off`
   (`SignOff { verdict, by }`, answering `RunChanged`) records the caller, as
   other changes do, so without logins it is `Operator` or `WebPage`, and
-  with logins the person. The run page shows the verdict and, for those
-  with `sign-off`, Accept, Reject (with a reason), Superseded by and
-  Clear.
+  with logins the person. The run's page shows the verdict, who gave it and when, and
+  offers those with `sign-off` Accepted (only for a run that succeeded),
+  Rejected (with a reason or without), Superseded and No verdict.
 - **Who sees which project** (step 5).
   `ProjectEvent` gains `MemberAdded { key, account, by }` and
   `MemberRemoved { key, account, by }`, with the projection
@@ -2707,7 +2801,9 @@ changes what a run computes or reuses.
   `parse_run(app, caller, run)` answers 404 "no run" for a run in a
   project the caller does not see, so every handler that names a run
   (the run, its events, logs, readings, title, filing, analysis and
-  sign-off) checks it. `GET /runs` filters in SQL (`run_ids_in` takes
+  sign-off) checks it. A run's stream leaves out a `run_filed` that names
+  a project they don't see, and a `run_signed_off` in an analysis that is in
+  one now. `GET /runs` filters in SQL (`run_ids_in` takes
   the projects seen), so pages stay full. `GET /projects` lists only
   projects seen; `GET /analyses` and `/analyses/{n}` only analyses in
   them (404 otherwise). `GET /requests` and answering one use `request_seen`:
@@ -3164,6 +3260,12 @@ that install and nothing else, so elrio never holds full admin rights, and an
 IT team can read it before creating it. It has no right to delete the bucket,
 the database, the accounts or the backups. Removing an install completely is
 therefore done by hand.
+
+**A deleted or replaced file can be got back for 90 days, and the database can't
+be deleted in one step.** Results are opened rarely, so a mistake can go
+unnoticed for weeks. Old copies cost as much as other files. Keeping them
+forever would mean that deleting never saves money, and that a client's data is
+never really gone.
 
 **elrio should run on any cloud.** A team should use the one it has, and each
 part built for AWS alone makes the change bigger later. AWS is the only one

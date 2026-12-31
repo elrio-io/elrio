@@ -761,6 +761,18 @@ fn the_api_gives_a_pipelines_graph() {
     let listed = sb.json(&["pipelines", "--json"]);
     assert_eq!(view["options"], listed[0]["versions"][0]["options"]);
     assert_eq!(view["tree"], listed[0]["versions"][0]["tree"]);
+    // When it was added, and by whom: here the person at the command line.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let ago = now.as_millis() as i64 - view["added_ms"].as_i64().unwrap();
+    assert!((0..3_600_000).contains(&ago), "{view:#}");
+    assert_eq!(view["added_by"], json!({"type": "operator"}));
+    // What a step runs; an input runs nothing.
+    let node = |i: usize| &view["graph"]["nodes"][i];
+    let command = node(2)["commands"][0]["command"].as_str().unwrap();
+    assert!(command.contains("{outputs."), "{view:#}");
+    assert!(node(0).get("commands").is_none(), "{view:#}");
     let nodes: Vec<&str> = view["graph"]["nodes"]
         .as_array()
         .unwrap()
@@ -887,4 +899,25 @@ fn serve_refuses_a_local_folder_source() {
         "{}",
         stderr(&out)
     );
+}
+
+#[test]
+fn a_runs_graph_is_of_the_files_it_ran_with() {
+    let sb = Sandbox::new();
+    assert!(sb.add("./pipelines/count", "1.0").status.success());
+    sb.run("count");
+    // A run of the folder itself has one too, which later changes leave alone.
+    sb.run("./pipelines/count");
+    std::fs::remove_dir_all(sb.path("pipelines/count")).unwrap();
+    let server = sb.serve(&[]);
+    let (_, version) = server.get("/api/v1/pipelines/count/1.0");
+    let (_, runs) = server.get("/api/v1/runs");
+    let runs = runs.as_array().unwrap();
+    assert_eq!(runs.len(), 2);
+    for r in runs {
+        let run = r["run_id"].as_str().unwrap();
+        let (status, graph) = server.get(&format!("/api/v1/runs/{run}/graph"));
+        assert_eq!(status, 200, "{graph}");
+        assert_eq!(graph, version["graph"], "{}", r["number"]);
+    }
 }

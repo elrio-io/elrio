@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
-import { fixture, noBrowserErrors, runAt, startRun } from "./fixture";
+import { fixture, noBrowserErrors, openStep, runAt, startRun } from "./fixture";
 
 test("a_tasks_page_shows_what_happened_in_that_task", async ({ page }) => {
   const errors = noBrowserErrors(page);
@@ -51,8 +51,7 @@ test("a_step_that_printed_nothing_says_so", async ({ page }) => {
 test("a_readable_address_for_a_samples_step", async ({ page }) => {
   // From the run, through the step's list of samples.
   await page.goto(`/runs/${fixture().runs.fanout}`);
-  await page.locator('[data-step="count"] > button[aria-expanded]').click();
-  await page.locator('[data-step="count"]').getByRole("link", { name: "alpha" }).click();
+  await (await openStep(page, "count")).getByRole("link", { name: "alpha" }).click();
   await expect(page).toHaveURL(new RegExp(`/runs/${runAt("fanout")}/steps/count/alpha$`));
   await expect(page.getByRole("heading", { name: "count[alpha]" })).toBeVisible();
 });

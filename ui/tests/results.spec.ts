@@ -20,9 +20,16 @@ test("a_runs_page_lists_its_end_results_by_their_file_names", async ({ page }) =
   await expect(files).toHaveCount(4);
   await expect(results.getByRole("link", { name: "model.rds" })).toHaveCount(0);
   await expect(files.first()).toContainText("draw");
-  await results.getByText("Every file 5").click();
-  await expect(files).toHaveCount(5);
-  await expect(results.getByRole("link", { name: "model.rds", exact: true })).toBeVisible();
+  // The files between the steps are on their own tab, and can be searched.
+  await page.getByRole("link", { name: "Results" }).click();
+  await expect(files).toHaveCount(4);
+  const between = page.locator('[data-field="files-between"]');
+  await expect(between.locator("[data-result]")).toHaveCount(1);
+  await expect(between.getByRole("link", { name: "model.rds", exact: true })).toBeVisible();
+  await between.getByLabel("Search files").fill("DRAW");
+  await expect(between).toContainText("No file matches.");
+  await between.getByLabel("Search files").fill("fit");
+  await expect(between.locator("[data-result]")).toHaveCount(1);
   const [download] = await Promise.all([page.waitForEvent("download"), results.getByRole("link", { name: "Download volcano.png" }).click()]);
   expect(download.suggestedFilename()).toBe("volcano.png");
   expect(errors).toEqual([]);
@@ -32,10 +39,15 @@ test("a_run_that_failed_lists_no_end_results", async ({ page }) => {
   await page.goto(`/runs/${fixture().runs.failed}`);
   await expect(page.locator("[data-step]").first()).toBeVisible();
   await expect(page.locator('[data-field="results"]')).toHaveCount(0);
+  await page.getByRole("link", { name: "Results" }).click();
+  await expect(page.getByText("This run has no end results, because it did not succeed.")).toBeVisible();
+  // What its finished steps made is there all the same.
+  await expect(page.locator('[data-field="files-between"] [data-result]')).toHaveCount(2);
+  await expect(page.locator('[data-field="results"]')).toHaveCount(0);
 });
 
 test("a_runs_page_says_what_went_into_it", async ({ page }) => {
-  await page.goto("/runs/plots-1");
+  await page.goto("/runs/plots-1?tab=inputs");
   const wentIn = page.locator('[data-field="went-in"]');
   await expect(wentIn.locator('[data-source="genes"]')).toContainText("data/genes.csv");
   await expect(wentIn.locator('[data-source="genes"]')).toContainText("23.9 KiB");
@@ -55,7 +67,7 @@ test("a_step_that_ran_in_a_container_names_its_image", async ({ page }) => {
     if (view.steps["fit"]) view.steps["fit"].program = { type: "container", image_digest: digest, image: "biocontainers/salmon:1.10.3", platform: "linux/amd64" };
     await route.fulfill({ response, json: view });
   });
-  await page.goto("/runs/plots-1");
+  await page.goto("/runs/plots-1?tab=inputs");
   const software = page.locator('[data-went-in="fit"] [data-field="software"]');
   await expect(software).toHaveText("biocontainers/salmon:1.10.3 · image abababababab · linux/amd64");
   await expect(software.getByTitle(digest)).toBeVisible();

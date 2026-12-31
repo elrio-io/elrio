@@ -89,6 +89,7 @@ pub struct CatalogueEntry {
     pub is_default: bool,
     pub retired: bool,
     pub added_ms: i64,
+    pub added_by: Actor,
 }
 
 /// Whether adding a version changed the catalogue.
@@ -137,6 +138,7 @@ fn entry(row: &tokio_postgres::Row) -> Result<CatalogueEntry> {
         is_default: row.get("is_default"),
         retired: row.get("retired"),
         added_ms: row.get("added_ms"),
+        added_by: serde_json::from_value(row.get("added_by")).map_err(|e| bad(e.to_string()))?,
     })
 }
 
@@ -150,8 +152,10 @@ impl Catalogue {
         let rows = self
             .client
             .query(
-                "SELECT name, version, tree, source, spec, is_default, retired, added_ms
-                 FROM elrio_catalogue ORDER BY name, seq",
+                "SELECT c.name, c.version, c.tree, c.source, c.spec, c.is_default, c.retired,
+                        c.added_ms, e.payload->'by' AS added_by
+                 FROM elrio_catalogue c JOIN elrio_catalogue_events e ON e.seq = c.seq
+                 ORDER BY c.name, c.seq",
                 &[],
             )
             .await?;

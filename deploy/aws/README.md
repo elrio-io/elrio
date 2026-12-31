@@ -65,7 +65,7 @@ elrio cloud up --region us-east-1 \
   --admin-email ada@example.com --admin-name "Ada Lovelace"
 ```
 
-This takes about 15 minutes, most of it spent waiting for the database. The admin gets an
+This takes about 20 minutes, most of it spent waiting for the database. The admin gets an
 email from AWS with a first password.
 
 | Setting | What it is | Unless you say otherwise |
@@ -183,18 +183,57 @@ elrio has no command for this, because a mistake couldn't be undone. Someone wit
 rights does it in the AWS console:
 
 1. Run `elrio cloud down`.
-2. In RDS, take a last snapshot of the database if you might want its history, then
-   delete it.
+2. In RDS, take a last snapshot of the database if you might want its history. Then
+   choose **Modify**, switch off deletion protection, and delete the database. AWS
+   refuses to delete it before that.
 3. In CloudFormation, delete the stack `Elrio`.
-4. Delete what is left, if you are sure: the S3 bucket (empty it first), the user pool in
+4. Delete what is left, if you are sure: the S3 bucket (empty it first with **Empty**
+   in the S3 console, which removes the old copies too), the user pool in
    Cognito, the database password in Secrets Manager, and the `elrio-install-role` stack.
 
 `scripts/strays.sh` lists anything that is still there.
 
 ## Backups
 
-The database keeps a backup for each of the last 7 days. Files in S3 aren't backed up.
-elrio never changes or deletes them, but someone with rights to the bucket could.
+The database keeps a backup for each of the last 7 days. AWS also refuses to delete the
+database until someone switches off its deletion protection, so one wrong click can't
+remove the history of every run.
+
+Files in S3 aren't copied anywhere else. elrio doesn't change or delete your results, but
+someone with rights to the bucket could. The bucket therefore keeps an old copy of every
+file that is deleted or replaced, for 90 days. We chose 90 because a mistake with results
+that nobody opens often can go unnoticed for weeks. AWS charges for an old copy like for
+any other file: 1 TB deleted by mistake, or on purpose, costs about $23 a month until its
+90 days are over. elrio's own machines can't delete old copies.
+
+### Get a deleted file back
+
+It takes someone with admin rights in the AWS account, because the `elrio-install` role
+can't do it. When a file is deleted, S3 puts a mark on top of it, and removing the mark
+brings the file back. This does so for every deleted file of one run, and for its logs:
+
+```sh
+BUCKET=<the install's bucket>
+RUN=<run ID>
+for prefix in "cas/runs/$RUN/" "cas/logs/$RUN/"; do
+  aws s3api list-object-versions --bucket "$BUCKET" --prefix "$prefix" \
+    --query 'DeleteMarkers[?IsLatest].[Key,VersionId]' --output text |
+  while read -r key version; do
+    [ "$key" = None ] && continue   # what aws prints when it finds none
+    aws s3api delete-object --bucket "$BUCKET" --key "$key" --version-id "$version"
+  done
+done
+```
+
+The bucket's name is under **Outputs** in the CloudFormation console, as `BucketName`.
+For everything that elrio keeps, use the one prefix `cas/`.
+
+If a file was replaced, open it in the S3 console, choose **Versions**, and delete the
+newest one. elrio checks each file's fingerprint when it reads it, so it won't take a
+replaced file for the right one.
+
+To delete something for good before the 90 days are over, such as a client's data, switch
+on **Show versions** in the S3 console and delete every version of it.
 
 ## When you need to look inside
 

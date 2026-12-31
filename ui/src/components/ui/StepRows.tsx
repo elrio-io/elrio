@@ -1,7 +1,7 @@
 // One row per step, as a CI pipeline lists its jobs: its state, a
-// progress bar, counts and time. A row opens to show what is inside it,
-// such as the step's tasks; a step that did not run cannot be opened.
+// progress bar, counts and time. A row leads to more about the step.
 import type { ReactNode } from "react";
+import { Link } from "react-router";
 import type { Tone } from "../../lib/format";
 import { cx } from "../../lib/cx";
 
@@ -17,12 +17,8 @@ export interface StepRow {
   /** Such as "93 done · 3 failed". */
   count: ReactNode;
   time?: ReactNode;
-  open?: boolean;
-  /** False for a step that did not run. */
-  canOpen?: boolean;
-  onToggle?: () => void;
-  /** Shown under the row while it is open. */
-  children?: ReactNode;
+  /** The page with more about it. */
+  to: string;
 }
 
 const ICON: Record<Tone, { mark: string; look: string; word: string }> = {
@@ -49,13 +45,7 @@ export function StepRows({ rows, label }: { rows: StepRow[]; label: string }) {
         const icon = ICON[r.tone];
         return (
           <li key={r.name} data-step={r.name} data-tone={r.tone} className="border-b border-line last:border-b-0">
-            <button
-              type="button"
-              aria-expanded={r.open ?? false}
-              disabled={r.canOpen === false}
-              onClick={r.onToggle}
-              className="flex w-full flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-left enabled:hover:bg-subtle disabled:cursor-default sm:flex-nowrap"
-            >
+            <Link to={r.to} className="flex w-full flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 hover:bg-subtle sm:flex-nowrap">
               <span
                 role="img"
                 aria-label={icon.word}
@@ -82,10 +72,9 @@ export function StepRows({ rows, label }: { rows: StepRow[]; label: string }) {
               <span className={cx("font-semibold whitespace-nowrap sm:min-w-44", COUNT[r.tone])}>{r.count}</span>
               <span className="text-ink-2 tabular-nums sm:w-20 sm:text-right">{r.time}</span>
               <span aria-hidden="true" className="w-3 text-muted">
-                {r.canOpen === false ? "" : r.open ? "▾" : "▸"}
+                ›
               </span>
-            </button>
-            {r.open && r.children && <div className="border-t border-line bg-subtle px-4 py-3 sm:pl-13">{r.children}</div>}
+            </Link>
           </li>
         );
       })}

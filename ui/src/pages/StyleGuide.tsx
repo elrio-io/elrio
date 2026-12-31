@@ -4,6 +4,7 @@
 // did (screenshots, in CI).
 import { useState, type ReactNode } from "react";
 import { AddButton, useAdding } from "../components/ui/AddButton";
+import { Applied } from "../components/ui/Applied";
 import { AskFirst } from "../components/ui/AskFirst";
 import { Badge } from "../components/ui/Badge";
 import { Banner } from "../components/ui/Banner";
@@ -11,9 +12,13 @@ import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Chips } from "../components/ui/Chips";
 import { cellInputClass, Field, inputClass } from "../components/ui/Field";
+import { Facts } from "../components/ui/Facts";
+import { Menu } from "../components/ui/Menu";
 import { PageHeader } from "../components/ui/PageHeader";
+import { Picker } from "../components/ui/Picker";
 import { ProgressBar } from "../components/ui/ProgressBar";
 import { ScrollTable } from "../components/ui/ScrollTable";
+import { Tabs } from "../components/ui/Tabs";
 import { Split } from "../components/ui/Split";
 import { StepRows } from "../components/ui/StepRows";
 
@@ -37,7 +42,7 @@ const samples = Array.from({ length: 24 }, (_, i) => `SRX16034${String(i).padSta
 export function StyleGuide() {
   const adding = useAdding();
   const [filter, setFilter] = useState<"all" | "failed" | "done">("all");
-  const [open, setOpen] = useState<string | null>("salmon");
+  const [picked, setPicked] = useState("failed");
   const rows = samples
     .map((s, i) => ({ sample: s, state: i === 5 ? "failed" : "done" }))
     .filter((r) => filter === "all" || r.state === filter);
@@ -85,6 +90,7 @@ export function StyleGuide() {
         <div className="flex flex-wrap items-center gap-3">
           <AddButton adding={adding}>Add a project</AddButton>
           {adding.open ? <Button onClick={adding.stop}>Cancel</Button> : <span className="text-muted">Opens the form for adding one.</span>}
+          <Menu items={[{ label: "Edit details", onChoose: () => {} }]} />
         </div>
       </Section>
 
@@ -169,14 +175,57 @@ export function StyleGuide() {
         />
       </Section>
 
+      <Section title="Filters above a long table">
+        <div className="flex flex-wrap items-center gap-2">
+          <Picker label="Status" none="Any status" value={picked} onChange={setPicked} options={[{ value: "failed", label: "Failed (3)" }]} />
+          <Picker label="Version" value="1.4" onChange={() => {}} options={[{ value: "1.4", label: "1.4 (default)" }]} />
+          <Picker label="Pipeline" none="Any pipeline" value="" onChange={() => {}} options={[{ value: "rnaseq", label: "rnaseq" }]} />
+        </div>
+        <Tabs
+          label="Parts of a page"
+          tabs={[
+            { label: "Overview", to: "/style", here: true },
+            { label: "Runs", to: "/style", here: false },
+          ]}
+        />
+        <Card title="Details">
+          <Facts
+            facts={[
+              { label: "Version", value: "1.4, the default" },
+              { label: "Source", value: "The folder /srv/pipelines/rnaseq" },
+            ]}
+          />
+        </Card>
+        <Applied
+          filters={[
+            { key: "status", label: "Status: Failed", remove: () => {} },
+            { key: "pipeline", label: "Pipeline: rnaseq", remove: () => {} },
+          ]}
+          onClear={() => {}}
+        />
+        <Card title="A table that can be ordered" flush>
+          <ScrollTable
+            label="Runs in order"
+            height="none"
+            rows={["RNASEQ-14", "RNASEQ-13"]}
+            rowKey={(r) => r}
+            columns={[
+              { key: "run", label: "Run", narrow: "title", width: 2, cell: (r) => <span className="font-mono">{r}</span> },
+              { key: "started", label: "Started", sort: { now: "descending", onSort: () => {} }, cell: (r) => (r === "RNASEQ-14" ? "30 Dec 2026" : "29 Dec 2026") },
+              { key: "took", label: "Took", align: "end", sort: { onSort: () => {} }, cell: () => "2h 14m" },
+            ]}
+          />
+        </Card>
+      </Section>
+
       <Section title="Step rows and progress">
         <Card title="Steps" flush>
           <StepRows
             label="Steps"
             rows={[
-              { name: "trimgalore", note: "once per row", tone: "ok", total: 24, done: 24, count: "24 of 24 done", time: "2m 10s", canOpen: true, open: open === "trimgalore", onToggle: () => setOpen(open === "trimgalore" ? null : "trimgalore"), children: <p className="text-muted">A step's tasks go here.</p> },
-              { name: "salmon", note: "once per row", tone: "bad", total: 24, done: 18, running: 5, failed: 1, count: "18 done · 5 running · 1 failed", time: "14m 02s", canOpen: true, open: open === "salmon", onToggle: () => setOpen(open === "salmon" ? null : "salmon"), children: <p className="text-muted">Opening a row shows what is inside it.</p> },
-              { name: "merge_counts", note: "once", tone: "wait", total: 1, done: 0, count: "not run: salmon failed", time: "–", canOpen: false },
+              { name: "trimgalore", note: "once per row", tone: "ok", total: 24, done: 24, count: "24 of 24 done", time: "2m 10s", to: "/style" },
+              { name: "salmon", note: "once per row", tone: "bad", total: 24, done: 18, running: 5, failed: 1, count: "18 done · 5 running · 1 failed", time: "14m 02s", to: "/style" },
+              { name: "merge_counts", note: "once", tone: "wait", total: 1, done: 0, count: "not run: salmon failed", time: "–", to: "/style" },
             ]}
           />
         </Card>

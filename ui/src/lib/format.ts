@@ -17,7 +17,7 @@ export function who(a: Actor | null | undefined, accounts: Account[] = []): stri
     case "prompt":
       return `a prompt in ${a.app}`;
     case "web_page":
-      return "someone on the web page";
+      return "someone in the web UI";
   }
 }
 
@@ -99,6 +99,12 @@ export function day(ms: number | null | undefined): string {
   return new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+/** A day from an address, such as 2026-12-31, as "31 Dec 2026". */
+export function dayOnly(iso: string): string {
+  if (!iso) return "";
+  return new Date(`${iso}T12:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+
 const STATE_WORDS: Record<StepState, string> = {
   pending: "waiting",
   ready: "ready",
@@ -119,6 +125,15 @@ export function stateWord(s: StepState): string {
 /** A state's tone, as the style guide's status tokens name it. */
 export type Tone = "ok" | "run" | "bad" | "warn" | "wait";
 
+/** The classes of words that say how something went. */
+export const TONE_TEXT: Record<Tone, string> = {
+  ok: "text-ok-ink",
+  bad: "font-semibold text-bad-ink",
+  run: "text-run-ink",
+  warn: "text-warn-ink",
+  wait: "text-muted",
+};
+
 /** The tone of a step's or a run's state. */
 export function toneOf(s: string): Tone {
   switch (s) {
@@ -138,6 +153,9 @@ export function toneOf(s: string): Tone {
       return "wait";
   }
 }
+
+/** A verdict in one word, for a badge; nothing for one taken back. */
+export const VERDICT: Record<Verdict["type"], string> = { accepted: "Accepted", rejected: "Rejected", superseded: "Superseded", cleared: "" };
 
 export function toneOfVerdict(v: Verdict): Tone {
   return v.type === "accepted" ? "ok" : v.type === "rejected" ? "bad" : "warn";
@@ -226,14 +244,15 @@ export function runFailure(r: RunFailure): string {
   }
 }
 
-/** A verdict in words: "Accepted", "Rejected: wrong annotation", or
+/** A verdict in words: "Accepted", "Rejected: wrong annotation" (or
+ * only "Rejected", without a reason), or
  * "Superseded by RNASEQ-17", naming the other run as `names` does. */
 export function verdictWords(v: Verdict, names: (run: string) => string = (r) => r.slice(0, 12)): string {
   switch (v.type) {
     case "accepted":
       return "Accepted";
     case "rejected":
-      return `Rejected: ${v.reason}`;
+      return v.reason ? `Rejected: ${v.reason}` : "Rejected";
     case "superseded":
       return `Superseded by ${names(v.by_run)}`;
     case "cleared":

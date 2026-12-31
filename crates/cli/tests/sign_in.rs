@@ -333,13 +333,17 @@ async fn log_in(server: &Server, email: &str) -> String {
 }
 
 async fn get(server: &Server, login: Option<&str>, path: &str) -> (StatusCode, Value) {
+    let (status, text) = get_text(server, login, path).await;
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+async fn get_text(server: &Server, login: Option<&str>, path: &str) -> (StatusCode, String) {
     let mut req = http().get(format!("{}{path}", server.base));
     if let Some(l) = login {
         req = req.header(COOKIE, format!("elrio_login={l}"));
     }
     let res = req.send().await.unwrap();
-    let status = res.status();
-    (status, res.json().await.unwrap_or(Value::Null))
+    (res.status(), res.text().await.unwrap_or_default())
 }
 
 async fn post(
@@ -1785,9 +1789,18 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     // Nor does the count of runs give away that there is one.
     let (_, counts) = get(&server, Some(&lee), "/api/v1/runs/counts").await;
     assert_eq!(counts["total"], 0, "{counts}");
+    // Nor do the filters: which pipelines ran, and who started them.
+    let (_, choices) = get(&server, Some(&lee), "/api/v1/runs/choices").await;
+    assert_eq!(choices, json!({ "pipelines": [], "started_by": [] }));
+    let (_, places) = get(&server, Some(&lee), "/api/v1/runs/places").await;
+    assert_eq!(places, json!({ "places": [] }));
+    let asked = "/api/v1/runs?project=ATLAS&search=COUNT-1";
+    assert_eq!(get(&server, Some(&lee), asked).await.1, json!([]));
     for path in [
         "/api/v1/runs/COUNT-1",
         "/api/v1/runs/COUNT-1/events",
+        "/api/v1/runs/COUNT-1/history",
+        "/api/v1/runs/COUNT-1/graph",
         "/api/v1/analyses/1",
         "/api/v1/projects/ATLAS/members",
     ] {
@@ -1811,6 +1824,10 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     assert!(listed(&server, &lee).await.contains(&"COUNT-1".to_owned()));
     let (_, counts) = get(&server, Some(&lee), "/api/v1/runs/counts").await;
     assert_eq!(counts["total"], 1, "{counts}");
+    let (_, choices) = get(&server, Some(&lee), "/api/v1/runs/choices").await;
+    assert_eq!(choices["pipelines"][0]["name"], "count", "{choices}");
+    let (_, places) = get(&server, Some(&lee), "/api/v1/runs/places").await;
+    assert_eq!(places["places"][0]["project"], "ATLAS", "{places}");
     let (status, _) = get(&server, Some(&lee), "/api/v1/runs/COUNT-1").await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = get(&server, Some(&lee), "/api/v1/analyses/1").await;
@@ -1825,6 +1842,59 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = get(&server, Some(&lee), "/api/v1/runs/COUNT-1").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_runs_history_says_who_did_what_and_names_no_project_its_reader_does_not_see() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    run_in(&sb, Some("ATLAS"));
+    sb.ok(&["analyses", "add", "Batch 3"]);
+    let server = sb.serve_with_logins(&sign_in);
+    let priya = log_in(&server, "priya@example.com").await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let done = async |login: &str, what: &str, body: Value| {
+        let path = format!("/api/v1/runs/COUNT-1/{what}");
+        let (status, answer) = post(&server, Some(login), &path, &body).await;
+        assert_eq!(status, StatusCode::OK, "{what}: {answer}");
+    };
+    done(&priya, "analysis", json!({ "analysis": 1 })).await;
+    done(&sam, "title", json!({ "title": "Plate 3" })).await;
+    let reject = json!({ "type": "rejected", "reason": "wrong annotation" });
+    done(&sam, "sign-off", json!({ "verdict": reject })).await;
+    done(
+        &priya,
+        "sign-off",
+        json!({ "verdict": { "type": "accepted" } }),
+    )
+    .await;
+    let history = async |login: &str| {
+        let (status, h) = get(&server, Some(login), "/api/v1/runs/COUNT-1/history").await;
+        assert_eq!(status, StatusCode::OK, "{h}");
+        let mut deeds = h["deeds"].as_array().unwrap().clone();
+        for d in &mut deeds {
+            let d = d.as_object_mut().unwrap();
+            assert!(d.remove("ts_ms").unwrap().as_i64() > Some(0));
+            d.remove("seq");
+        }
+        deeds
+    };
+    let by = |n: u32| json!({ "type": "account", "account": n });
+    let person = json!({ "type": "operator" });
+    let mut all = vec![
+        // The rejection stays, though the later verdict is the one that counts.
+        json!({ "type": "signed_off", "verdict": { "type": "accepted" }, "by": by(1) }),
+        json!({ "type": "signed_off", "verdict": reject, "by": by(2) }),
+        json!({ "type": "titled", "title": "Plate 3", "by": by(2) }),
+        json!({ "type": "filed", "analysis": 1, "by": by(1) }),
+        json!({ "type": "filed", "project": "ATLAS", "by": person }),
+        json!({ "type": "started", "by": person }),
+    ];
+    assert_eq!(history(&priya).await, all);
+    // Lee sees the run now, but not ATLAS, where it was before.
+    all[4] = json!({ "type": "filed", "hidden": true, "by": person });
+    let lee = log_in(&server, "lee@example.com").await;
+    assert_eq!(history(&lee).await, all);
 }
 
 #[tokio::test]
@@ -1855,6 +1925,65 @@ async fn a_run_does_not_say_the_number_of_a_run_its_reader_does_not_see() {
     assert!(shown.to_string().contains("COUNT-1"), "{shown}");
     let hidden = numbers("lee@example.com").await;
     assert!(!hidden.to_string().contains("COUNT-1"), "{hidden}");
+    // Nor does comparing them, or a run with itself, say it.
+    let priya = log_in(&server, "priya@example.com").await;
+    let lee = log_in(&server, "lee@example.com").await;
+    let both = "/api/v1/runs/COUNT-2/compare/COUNT-1";
+    let (status, c) = get(&server, Some(&priya), both).await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    assert_eq!(c["steps"]["report"]["status"], "reused", "{c}");
+    for path in [both, "/api/v1/runs/COUNT-1/compare/COUNT-2"] {
+        let (status, c) = get(&server, Some(&lee), path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{c}");
+    }
+    let (status, c) = get(&server, Some(&lee), "/api/v1/runs/COUNT-2/compare/COUNT-2").await;
+    assert_eq!(status, StatusCode::OK, "{c}");
+    assert!(c["steps"]["report"]["a_from"].is_string(), "{c}");
+    assert!(!c["numbers"].to_string().contains("COUNT-1"), "{c}");
+}
+
+#[tokio::test]
+async fn a_runs_entries_name_no_project_its_reader_does_not_see() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    run_in(&sb, None);
+    // It was in analysis 1, in ATLAS, for a while, and signed off there.
+    sb.ok(&["analyses", "add", "Batch 3", "--project", "ATLAS"]);
+    sb.ok(&["runs", "file", "COUNT-1", "--analysis", "1"]);
+    sb.ok(&["runs", "sign-off", "COUNT-1", "--accept"]);
+    sb.ok(&["runs", "sign-off", "COUNT-1", "--clear"]);
+    sb.ok(&["runs", "file", "COUNT-1", "--no-analysis"]);
+    sb.ok(&["runs", "file", "COUNT-1", "--no-project"]);
+    // Then it was signed off in an analysis that everyone sees.
+    sb.ok(&["analyses", "add", "Open to all"]);
+    sb.ok(&["runs", "file", "COUNT-1", "--analysis", "2"]);
+    sb.ok(&["runs", "sign-off", "COUNT-1", "--accept"]);
+    let server = sb.serve_with_logins(&sign_in);
+    let entries = async |email: &str| {
+        let login = log_in(&server, email).await;
+        let path = "/api/v1/runs/COUNT-1/events";
+        let (status, text) = get_text(&server, Some(&login), path).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        text
+    };
+    let count = |text: &str, kind: &str| text.matches(&format!(r#""type":"{kind}""#)).count();
+    // Priya, an admin, sees ATLAS. Lee is no member of it.
+    let all = entries("priya@example.com").await;
+    assert!(all.contains(r#""project":"ATLAS""#), "{all}");
+    assert_eq!(count(&all, "run_signed_off"), 3, "{all}");
+    let lees = entries("lee@example.com").await;
+    assert!(!lees.contains("ATLAS"), "{lees}");
+    assert!(!lees.contains(r#""analysis":1"#), "{lees}");
+    // The rest is all there.
+    assert!(lees.contains(r#""analysis":2"#), "{lees}");
+    assert_eq!(count(&lees, "run_signed_off"), 1, "{lees}");
+    assert_eq!(count(&lees, "run_finished"), 1, "{lees}");
+    // Moving an analysis adds nothing to its runs' entries. Once Lee sees
+    // it, its sign-offs are for them too, or an open page would not update.
+    sb.ok(&["analyses", "file", "1", "--no-project"]);
+    let lees = entries("lee@example.com").await;
+    assert!(!lees.contains("ATLAS"), "{lees}");
+    assert_eq!(count(&lees, "run_signed_off"), 3, "{lees}");
 }
 
 #[tokio::test]

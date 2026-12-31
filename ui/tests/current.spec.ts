@@ -1,7 +1,7 @@
 // Pages that say what is happening now: when they stop being up to date,
 // which steps wait for a machine, and how long a step has really run.
 import { expect, test, type Page } from "@playwright/test";
-import { fixture, startRun } from "./fixture";
+import { fixture, openStep, startRun } from "./fixture";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -118,8 +118,8 @@ test("a_step_waiting_for_a_machine_says_so", async ({ page }) => {
   const quant = page.locator('[data-step="quant"]');
   await expect(quant).toContainText("2 running · 94 waiting for a machine");
   // Its time is what the steps ran, not what they waited.
-  await expect(quant.locator("> button")).toContainText(/3m \d+s/);
-  const waiting = quant.locator("[data-task]").filter({ hasText: "waiting for a machine" }).first();
+  await expect(quant).toContainText(/3m \d+s/);
+  const waiting = (await openStep(page, "quant")).locator("[data-task]").filter({ hasText: "waiting for a machine" }).first();
   await expect(waiting).toBeVisible();
   const key = await waiting.getAttribute("data-task");
   await page.goto(`/runs/${run}/steps/quant/${key}`);
@@ -150,7 +150,7 @@ test("the_list_counts_steps_waiting_for_a_machine", async ({ page }) => {
     ),
   );
   await page.goto("/");
-  await expect(page.locator("[data-run]").first()).toContainText("1 of 9 tasks · 3 running · 5 waiting for a machine");
+  await expect(page.locator("[data-run]").first()).toContainText("1 of 9 tasks, 3 running, 5 waiting for a machine");
 });
 
 test("a_page_opened_while_the_server_is_silent_says_so", async ({ page }) => {

@@ -15,12 +15,16 @@ choices behind it.
   such as its name, plans, prices or customers, never goes here, in issues or in
   pull requests, because everyone can read them. Write `elrio.example.com`
   for the address of anyone's own install.
-- No links to a Claude project or a Claude session, in files, commit messages,
-  issues, comments or pull requests: nobody else can open them, and they point
-  at private work. Leave out the `Claude-Session` line and any "Requested by"
-  line that a tool adds, and keep `Co-Authored-By: Claude`.
+- No links to an agent's own project or session, such as one in Claude or
+  Codex, in files, commit messages, issues, comments or pull requests: nobody
+  else can open them, and they point at private work. Leave out the `Claude-Session` line and any "Requested by"
+  line that a tool adds, and keep the line that names the agent, such as
+  `Co-Authored-By: Claude`.
 - The name is lowercase, `elrio`, everywhere, including at the start of a
   sentence. The repository is `elrio-io/elrio`.
+- `AGENTS.md` is a symbolic link to this file, so that Claude and Codex follow
+  the same rules. Edit only `CLAUDE.md`, and keep it well under 32 KiB, because
+  Codex reads no further than that.
 
 ## How every change is made
 
@@ -64,7 +68,8 @@ So a change is not done until a test proves it and those pages are true again.
    pass the tests.
 
 **Branches** start with `work/`, such as `work/launch-form`, or with `claude/`.
-The repository refuses other names.
+The repository refuses other names, so Codex uses `work/`, not its usual
+`codex/`.
 
 **Only a developer merges.** An agent never merges a pull request or turns on
 auto-merge.
@@ -142,7 +147,7 @@ link to an issue and never copy the list.
   `status: …` (partly built, planned, proposed or idea); `needs decision`. An
   open question for the developers is an issue of its own, labelled `question`,
   that names the items it decides.
-- **Starting an item:** add `in progress`. Its pull request's description says
+- **Starting an item:** claim its issue first (below). Its pull request's description says
   `Closes #N`, so that merging closes the issue. If the work is split, write
   `Part of #N` until the last one.
 - **As work goes on,** edit the issue's description to say what is true now,
@@ -152,6 +157,28 @@ link to an issue and never copy the list.
   item between `next` and `later`, or changing the order in issue 70, is a
   change of plans, so ask a developer first, then change both the label and the
   list.
+
+### Claim an issue before you start it
+
+More than one agent system works on elrio, and they can all post from the same
+developer's account, so an assignee doesn't show which one has an issue. Labels
+do: `agent: claude` for Claude, `agent: codex` for Codex, and a new `agent: …`
+label for any other. This holds for every issue, on the roadmap or not. Without
+it, two agents can build the same thing twice.
+
+1. Skip an issue that has `in progress` or another agent's label, unless a
+   developer gives it to you in chat.
+2. Skip it for now if it would change the same code as an open pull request or
+   another issue in progress. `gh api repos/elrio-io/elrio/pulls/<number>/files`
+   lists what a pull request changes.
+3. Add `in progress` and your own agent label, then read the issue's labels
+   again. If another agent's label is there too, you both started at once:
+   remove your agent label, leave `in progress`, and tell the developer you work
+   for, who decides.
+4. If you stop without a pull request, remove both labels.
+
+Never push to a branch that another agent system made, or change its pull
+request, unless a developer asks you to in chat. To review one, comment on it.
 
 ## The docs
 
@@ -176,8 +203,8 @@ wrong otherwise, with one real case, and what the choice costs. For example:
 later, your pipeline still has its copy." Use only real reasons, and ask a
 developer when none is recorded.
 
-**Write plainly.** Use short sentences, ordinary words, British spelling,
-absolute dates, and numbers with units. Show real commands and real output.
+**Write plainly.** Use short sentences, ordinary words, American spelling in
+new text ("color", "behavior"), absolute dates, and numbers with units. Show real commands and real output.
 Say what is missing as openly as what works, and never describe planned work in
 the present tense. The one exception is the two bullets that open the README: they
 say what elrio is being built to do, so that a reader sees the goal first, and

@@ -2,7 +2,7 @@
 // accessibility checks, light and dark, and no sideways scrolling on a phone.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { fixture, noBrowserErrors } from "./fixture";
+import { fixture, noBrowserErrors, runAt, signIn } from "./fixture";
 
 async function pages(): Promise<[string, string][]> {
   const f = fixture();
@@ -23,12 +23,17 @@ async function pages(): Promise<[string, string][]> {
     ["a failed run", `/runs/${f.runs.failed}`],
     ["a lost run", `/runs/${f.runs.lost}`],
     ["a fanned-out run", `/runs/${f.runs.fanout}`],
+    ...["steps", "results", "inputs", "history"].map((tab) => [`a run's ${tab}`, `/runs/${f.runs.fanout}?tab=${tab}`] as [string, string]),
+    ["a failed run's graph", `/runs/${f.runs.wide_failed}?tab=steps`],
     ["a step", `/runs/${f.runs.ok}/steps/repeat`],
     ["a sample's step", `/runs/${f.runs.fanout}/steps/count/alpha`],
     ["a file", `/files/${file}`],
     ...kinds,
     ["pipelines", "/pipelines"],
     ["a pipeline", "/pipelines/fanout/1.0"],
+    ["a pipeline's runs", "/pipelines/fanout/1.0?tab=runs"],
+    ["a pipeline's versions", "/pipelines/fanout/1.0?tab=versions"],
+    ["a pipeline's images", "/pipelines/fanout/1.0?tab=images"],
     ["a pipeline with a decision", "/pipelines/gated/1.0"],
     ["a launch form", "/pipelines/fanout/1.0/start"],
     ["the style guide", "/style"],
@@ -38,6 +43,10 @@ async function pages(): Promise<[string, string][]> {
     ["a pipeline of 96 samples", "/pipelines/wide/1.0"],
     ["analyses", "/analyses"],
     ["an analysis", "/analyses/1"],
+    ["a project's analyses", "/projects/atlas?tab=analyses"],
+    ["what is in no project", "/projects/-"],
+    ["a comparison", `/runs/${runAt("ok")}/compare/${runAt("failed")}`],
+    ["what to compare a run with", `/runs/${runAt("ok")}/compare`],
     ["accounts", "/accounts"],
     ["agents", "/agents"],
     ["requests", "/requests"],
@@ -124,13 +133,13 @@ test("on_a_phone_every_cell_of_a_table_is_in_sight_under_its_label", async ({ pa
     }
     expect(tables).toBeGreaterThan(4);
   }
-  // A run's status and progress are read without scrolling sideways.
+  // A run's status, and how far it got, are read without scrolling sideways.
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  await page.goto("/?status=failed");
   const run = page.locator("[data-run]").first();
   await expect(run.getByText("Status", { exact: true })).toBeVisible();
   await expect(run.locator('[data-field="state"]')).toBeInViewport({ ratio: 1 });
-  await expect(run.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
+  await expect(run.locator('[data-field="progress"]')).toBeInViewport({ ratio: 1 });
 });
 
 test("no_page_makes_the_window_scroll_on_a_laptop", async ({ page }) => {
@@ -172,8 +181,8 @@ test("each_pages_tab_says_what_it_shows", async ({ page }) => {
     await expect(page, path).toHaveTitle(title);
   }
   // Moving on inside the pages changes it too.
-  await page.locator("nav:visible").getByRole("link", { name: "Builds" }).click();
-  await expect(page).toHaveTitle("Builds · elrio");
+  await page.locator("nav:visible").getByRole("link", { name: "Pipelines" }).click();
+  await expect(page).toHaveTitle("Pipelines · elrio");
 });
 
 test("the_menu_shows_which_part_a_page_belongs_to", async ({ page }) => {
@@ -185,12 +194,30 @@ test("the_menu_shows_which_part_a_page_belongs_to", async ({ page }) => {
     [`/runs/${f.runs.ok}/steps/repeat`, "Runs"],
     [file, "Runs"],
     ["/projects/atlas", "Projects"],
+    ["/analyses", "Projects"],
+    ["/analyses/1", "Projects"],
+    ["/builds", "Pipelines"],
     ["/pipelines/fanout/1.0/start", "Pipelines"],
   ] as const) {
     await page.goto(path);
     const here = page.locator("nav:visible li a[aria-current]");
     await expect(here, path).toHaveText([part]);
   }
+});
+
+test("the_menu_is_short_and_shows_settings_to_those_who_may_change_them", async ({ page }) => {
+  const menu = page.locator("nav:visible").getByRole("link");
+  await page.goto("/");
+  await expect(menu).toHaveText(["elrio", "Runs", "Pipelines", "Projects"].map((l) => new RegExp(`${l}$`)));
+  // A member has agents of their own, and changes no accounts.
+  await signIn(page, "/", "lee@example.com");
+  await expect(page.locator("nav:visible li")).toHaveText([/^Runs$/, /^Pipelines$/, /^Projects$/, /^Requests/, /^Agents$/]);
+  // Left first: a page that is logged out goes to the login by itself.
+  await page.goto("about:blank");
+  await page.context().clearCookies();
+  await signIn(page, "/", "priya@example.com");
+  await expect(page.locator("nav:visible li")).toHaveText([/^Runs$/, /^Pipelines$/, /^Projects$/, /^Requests/, /^Accounts$/, /^Agents$/]);
+  await expect(page.locator("nav:visible").getByRole("list", { name: "Settings" }).getByRole("listitem")).toHaveCount(2);
 });
 
 test("an_address_with_nothing_behind_it_says_so_and_leads_on", async ({ page }) => {

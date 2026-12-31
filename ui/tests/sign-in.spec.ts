@@ -1,7 +1,7 @@
 // Logins and roles on the pages (ARCHITECTURE.md §19), on the
 // fixture's server with logins, through the stand-in sign-in service.
 import { expect, test, type Page } from "@playwright/test";
-import { fixture, noBrowserErrors } from "./fixture";
+import { fixture, noBrowserErrors, runMenu } from "./fixture";
 
 /** Opens `path` on the server with logins and signs in as `email` at the
  * stand-in service. */
@@ -40,6 +40,7 @@ test("a_member_sees_no_buttons_that_change_anything", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Change the project" })).toHaveCount(0);
   await page.goto(`${fixture().url_logins}/runs/fanout-draft-1`);
   await expect(page.locator('[data-field="run-analysis"]')).toHaveText("Batch 3 quantification");
+  await runMenu(page);
   await expect(page.getByRole("button", { name: "Edit details" })).toHaveCount(0);
 });
 

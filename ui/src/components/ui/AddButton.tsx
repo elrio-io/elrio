@@ -1,4 +1,4 @@
-// The button in a page's header that opens a form for adding something, so
+// The button that opens a form for adding something, so
 // that the page opens on what is there already.
 import { useState, type ReactNode } from "react";
 import { Button } from "./Button";
@@ -17,11 +17,11 @@ export function useAdding(): Adding {
   return { ...state, start: () => setState({ open: true, closed: false }), stop: () => setState({ open: false, closed: true }) };
 }
 
-export function AddButton({ adding, children }: { adding: Adding; children: ReactNode }) {
+export function AddButton({ adding, secondary, children }: { adding: Adding; /** Not what a person came to the page to do. */ secondary?: boolean; children: ReactNode }) {
   // Drawn afresh when the form closes: `autoFocus` counts only then.
   return (
     <span data-component="AddButton">
-      <Button key={String(adding.closed)} variant="primary" autoFocus={adding.closed} disabled={adding.open} onClick={adding.start}>
+      <Button key={String(adding.closed)} variant={secondary ? "secondary" : "primary"} autoFocus={adding.closed} disabled={adding.open} onClick={adding.start}>
         {children}
       </Button>
     </span>

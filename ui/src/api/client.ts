@@ -1,6 +1,7 @@
 // The one place the pages talk to elrio's API (ARCHITECTURE.md §15). Its
 // types are generated from the Rust types in schema/api.schema.json.
 import type {
+  RunPlaces,
   Action,
   LaunchWaiting,
   PipelineAdded,
@@ -13,9 +14,13 @@ import type {
   FolderListing,
   LaunchPreview,
   ImagesBuilding,
+  RunComparison,
+  RunHistory,
+  VersionImages,
   LaunchView,
   LaunchProblems,
   LoggedEvent,
+  PipelineGraph,
   PipelineListing,
   Permissions,
   Account,
@@ -32,6 +37,7 @@ import type {
   Provenance,
   Readings,
   RunChanged,
+  RunChoices,
   RunCounts,
   RunStopping,
   RunSummary,
@@ -52,6 +58,9 @@ export type {
   BuiltTable,
   ImageWait,
   ImagesBuilding,
+  RunComparison,
+  RunHistory,
+  VersionImages,
   LaunchView,
   LaunchWaiting,
   PipelineAdded,
@@ -134,27 +143,66 @@ export function stepName(step: string, key?: string): string {
   return key === undefined ? step : `${step}[${key}]`;
 }
 
-export function listRuns(
-  opts: { before?: string; limit?: number; project?: string; analysis?: number; state?: RunSummary["state"] } = {},
-  signal?: AbortSignal,
-) {
-  const q = new URLSearchParams();
-  if (opts.before) q.set("before", opts.before);
-  if (opts.limit) q.set("limit", String(opts.limit));
-  if (opts.project) q.set("project", opts.project);
-  if (opts.analysis) q.set("analysis", String(opts.analysis));
-  if (opts.state) q.set("state", opts.state);
-  const qs = q.toString();
-  return getJson<RunSummary[]>(`/runs${qs ? `?${qs}` : ""}`, signal);
+/** Which runs, and in what order. Nothing given is every run, newest first. */
+export interface RunQuery {
+  search?: string;
+  state?: RunSummary["state"];
+  pipeline?: string;
+  version?: string;
+  /** A project's key, or `-` for runs in none. */
+  project?: string;
+  analysis?: number;
+  sign_off?: string;
+  started_by?: string;
+  /** Milliseconds since the Unix epoch: from this one, and before that one. */
+  started_from?: number;
+  started_until?: number;
+  order?: "newest" | "oldest" | "longest" | "shortest";
 }
 
-/** How many runs there are, in a project when it is given, and at each state. */
-export function countRuns(project?: string, signal?: AbortSignal) {
-  return getJson<RunCounts>(`/runs/counts${project ? `?project=${encodeURIComponent(project)}` : ""}`, signal);
+function runQuery(q: RunQuery & { before?: string; limit?: number }): string {
+  const out = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== "") out.set(k, String(v));
+  const s = out.toString();
+  return s && `?${s}`;
+}
+
+export function listRuns(q: RunQuery & { before?: string; limit?: number } = {}, signal?: AbortSignal) {
+  return getJson<RunSummary[]>(`/runs${runQuery(q)}`, signal);
+}
+
+/** How many of these runs there are, and at each state, whatever `q.state` says. */
+export function countRuns(q: RunQuery = {}, signal?: AbortSignal) {
+  return getJson<RunCounts>(`/runs/counts${runQuery(q)}`, signal);
+}
+
+/** How many runs each project and each analysis holds. */
+export function runPlaces(signal?: AbortSignal) {
+  return getJson<RunPlaces>("/runs/places", signal);
+}
+
+/** The pipelines, versions and people that the runs here can be narrowed to. */
+export function runChoices(q: Pick<RunQuery, "project" | "analysis" | "pipeline"> = {}, signal?: AbortSignal) {
+  return getJson<RunChoices>(`/runs/choices${runQuery(q)}`, signal);
 }
 
 export function getRun(run: string, signal?: AbortSignal) {
   return getJson<RunView>(`/runs/${encodeURIComponent(run)}`, signal);
+}
+
+/** What people and agents did to a run, newest first. */
+export function getRunHistory(run: string, signal?: AbortSignal) {
+  return getJson<RunHistory>(`/runs/${encodeURIComponent(run)}/history`, signal);
+}
+
+/** Two runs, step by step: `a` is the first of them. */
+export function compareRuns(a: string, b: string, signal?: AbortSignal) {
+  return getJson<RunComparison>(`/runs/${encodeURIComponent(a)}/compare/${encodeURIComponent(b)}`, signal);
+}
+
+/** The graph of the steps of a run's pipeline; without nodes when elrio has no copy of it. */
+export function getRunGraph(run: string, signal?: AbortSignal) {
+  return getJson<PipelineGraph>(`/runs/${encodeURIComponent(run)}/graph`, signal);
 }
 
 /** Every project, by key, with how many runs it holds. */
@@ -223,6 +271,9 @@ export async function setRunAnalysis(run: string, analysis: string): Promise<Run
   return (await res.json()) as RunChanged;
 }
 
+/** Stands for no project, in addresses and in the filter of the runs. */
+export const NO_PROJECT = "-";
+
 /** A project's page, its key in lowercase: `/projects/atlas`. */
 export function projectAddress(key: string): string {
   return `/projects/${key.toLowerCase()}`;
@@ -271,7 +322,7 @@ export async function previewLaunch(
   return { preview: (await res.json()) as LaunchPreview };
 }
 
-/** Starts a previewed launch, recorded as started from the web page, filed
+/** Starts a previewed launch, recorded as started from the web UI, filed
  * in an analysis (and so its project) or a project, with a title when given. */
 export async function startLaunch(
   preview: string,
@@ -480,6 +531,11 @@ export async function addVersion(name: string, version: string, source: string):
   return (await res.json()) as PipelineAdded | LaunchWaiting;
 }
 
+/** Which of the images that a pipeline version builds are there. */
+export function versionImages(name: string, version: string, signal?: AbortSignal) {
+  return getJson<VersionImages>(`/pipelines/${encodeURIComponent(name)}/${encodeURIComponent(version)}/builds`, signal);
+}
+
 /** Starts builds of a pipeline version's images that are not built yet. */
 export async function buildImages(name: string, version: string): Promise<ImagesBuilding> {
   const res = await postJson(`/pipelines/${encodeURIComponent(name)}/${encodeURIComponent(version)}/builds`, {});
@@ -523,7 +579,7 @@ export async function signOut(): Promise<void> {
 
 const FROM_THE_PAGE = { type: "web_page" } as const;
 
-/** Adds a project, recorded as done from the web page. */
+/** Adds a project, recorded as done in the web UI. */
 export async function addProject(name: string, key?: string): Promise<ProjectView> {
   const res = await postJson("/projects", { name, ...(key ? { key } : {}), by: FROM_THE_PAGE });
   if (!res.ok) throw await failure(res);

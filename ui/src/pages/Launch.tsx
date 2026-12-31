@@ -40,7 +40,7 @@ import { Field, inputClass } from "../components/ui/Field";
 import { PageHeader } from "../components/ui/PageHeader";
 import { bytes } from "../lib/format";
 import { cx } from "../lib/cx";
-import { inOrder } from "../lib/pipeline";
+import { holds, inOrder } from "../lib/pipeline";
 import { builtSheet, inPipeline } from "../lib/run";
 
 const S3_EXAMPLE = "s3://lab-data/2026-11-10/samples.csv";
@@ -102,16 +102,6 @@ function optionOf(options: LaunchOption[], p: LaunchProblem): string | undefined
     (o) => (p.input != null && o.input === p.input) || (p.samplesheet != null && o.samplesheet === p.samplesheet),
   );
   return o?.option.replace(/^--/, "");
-}
-
-/** What a samplesheet's column holds. */
-function holds(c: SheetColumn, local: boolean): string {
-  if (c.kind === "key") return "a name for the row. Several rows may share one, such as two lanes of one sample";
-  if (c.kind === "file" && local) return "a file: its path, whole or from the samplesheet's folder, or its s3:// address";
-  if (c.kind === "file") return "a file: its s3:// address, or its path from the samplesheet's folder";
-  const choices = (c.choices ?? []).map((v) => v || "nothing");
-  if (choices.length === 0) return "a value that the pipeline uses";
-  return choices.length === 1 ? choices[0]! : `${choices.slice(0, -1).join(", ")} or ${choices[choices.length - 1]}`;
 }
 
 function Columns({ columns, local }: { columns: SheetColumn[]; local: boolean }) {
@@ -371,7 +361,7 @@ export function Launch() {
   // that opened empty, because its run could not be read, is not one that was
   // filled in from that run.
   const from = run ? `${run}${like.data ? "" : " unread"}` : "";
-  const draftKey = ["elrio:start", permissions.data.account?.number ?? "", name, version, from, search.get("analysis") ?? ""].join(":");
+  const draftKey = ["elrio:start", permissions.data.account?.number ?? "", name, version, from, search.get("analysis") ?? "", ...(search.get("project") ? [search.get("project")] : [])].join(":");
   return (
     <LaunchForm
       key={`${draftKey}:${round}`}
@@ -409,7 +399,7 @@ function LaunchForm({
     values: { ...like?.values, ...(permissions?.local_files && like?.local) },
     sheets: {},
     kept: like?.kept ?? {},
-    project: like ? (like.run.project ?? "") : lastProject(),
+    project: like ? (like.run.project ?? "") : (search.get("project") ?? lastProject()),
     analysis: search.get("analysis") ?? (like?.run.analysis != null ? String(like.run.analysis) : ""),
     title: like?.run.title ?? "",
   }));
@@ -890,7 +880,7 @@ function LaunchForm({
                 </Field>
               </div>
               <p className="text-ink-2">
-                The history will record that it was started from the web page. elrio checks every file once more before it starts, and the
+                The history will record that it was started from the web UI. elrio checks every file once more before it starts, and the
                 run's page opens.
               </p>
               {(preview.warnings ?? []).length > 0 && (

@@ -126,7 +126,7 @@ impl std::fmt::Display for Actor {
                 for_account: Some(a),
             } => write!(f, "agent {name}, acting for account {a}"),
             Self::Prompt { app } => write!(f, "a prompt in {app}"),
-            Self::WebPage => f.write_str("someone on the web page"),
+            Self::WebPage => f.write_str("someone in the web UI"),
             Self::Account { account } => write!(f, "account {account}"),
         }
     }

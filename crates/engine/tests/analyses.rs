@@ -246,7 +246,7 @@ async fn only_a_run_that_succeeded_can_be_accepted() {
         .unwrap();
     assert!(log.sign_off(going, Verdict::Accepted, None).await.is_err());
     let rejected = Verdict::Rejected {
-        reason: "a FASTQ file was cut short".into(),
+        reason: Some("a FASTQ file was cut short".into()),
     };
     assert!(log.sign_off(failed, rejected, None).await.unwrap());
     let ok = succeeded_in_batch(&log).await;
@@ -254,29 +254,35 @@ async fn only_a_run_that_succeeded_can_be_accepted() {
 }
 
 #[tokio::test]
-async fn a_rejection_needs_a_reason() {
+async fn a_rejection_may_leave_out_its_reason() {
     let log = setup().await;
     batch(&log).await;
     let r = succeeded_in_batch(&log).await;
-    for reason in ["", "   "] {
-        let err = log
-            .sign_off(
-                r,
-                Verdict::Rejected {
-                    reason: reason.into(),
-                },
-                None,
-            )
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("reason"), "{err}");
+    let rejected = |reason: Option<&str>| Verdict::Rejected {
+        reason: reason.map(Into::into),
+    };
+    // Only spaces are no reason, and the history then has none.
+    for none in [Some("  "), None] {
+        log.sign_off(r, rejected(none), None).await.unwrap();
+        let kept = log.verdict(r).await.unwrap().unwrap().0;
+        assert_eq!(kept, rejected(None));
+        let written = serde_json::to_string(&kept).unwrap();
+        assert_eq!(written, r#"{"type":"rejected"}"#);
+        assert_eq!(
+            serde_json::from_str::<Verdict>(&written).unwrap(),
+            rejected(None)
+        );
     }
-    let long = "x".repeat(501);
-    assert!(
-        log.sign_off(r, Verdict::Rejected { reason: long }, None)
-            .await
-            .is_err()
+    // A reason can be added later, and is read as it always was.
+    let swapped = rejected(Some("swapped"));
+    assert!(log.sign_off(r, swapped.clone(), None).await.unwrap());
+    assert_eq!(log.verdict(r).await.unwrap().unwrap().0, swapped);
+    assert_eq!(
+        serde_json::from_str::<Verdict>(r#"{"type":"rejected","reason":"swapped"}"#).unwrap(),
+        swapped
     );
+    let long = "x".repeat(501);
+    assert!(log.sign_off(r, rejected(Some(&long)), None).await.is_err());
 }
 
 #[tokio::test]

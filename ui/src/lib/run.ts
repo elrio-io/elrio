@@ -1,6 +1,6 @@
 // A run's shape: its tasks by step, steps in the order they ran.
 import type { RunView, StepView } from "../api/client";
-import { toneOf, type Tone } from "./format";
+import { stateWord, toneOf, type Tone } from "./format";
 
 /** A file that came with a pipeline is in elrio's own copy of it, at an
  * address that means nothing to a person: only the end of it does. */
@@ -97,4 +97,29 @@ export function toneOfAll(steps: StepView[]): Tone {
   if (tones.includes("warn")) return "warn";
   if (tones.length > 0 && tones.every((t) => t === "ok")) return "ok";
   return "wait";
+}
+
+/** "93 done · 3 failed", "96 of 96 done", "not run: quant failed". `total` is
+ * how many tasks the step has in all, when that is known, and more of them may
+ * start while the run's `state` is running. */
+export function countWords(list: StepView[], total: number | undefined, state: RunView["state"], why?: string): string {
+  const going = state === "running";
+  const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
+  const [ok, bad, run, cut] = [n("ok"), n("bad"), n("run"), n("warn")];
+  const queued = list.filter((s) => s.state === "queued").length;
+  // In a run that succeeded, only a step whose `where` kept no row has no task.
+  if (list.length === 0) return going ? "not started yet" : state === "succeeded" ? "no rows to run for" : "did not start";
+  if (allSkipped(list)) return why ? `not run: ${why}` : "not run";
+  if (total === 1) return stateWord(list[0]?.state ?? "pending");
+  const toCome = (total ?? list.length) - list.length;
+  const left = list.filter((s) => s.state === "skipped").length;
+  if (bad === 0 && run === 0 && queued === 0 && cut === 0 && left === 0 && total !== undefined) return `${ok} of ${total} done`;
+  const parts = [`${ok} done`];
+  if (run) parts.push(`${run} running`);
+  if (queued) parts.push(`${queued} waiting for a machine`);
+  if (bad) parts.push(`${bad} failed`);
+  if (cut) parts.push(`${cut} cancelled`);
+  if (left) parts.push(`${left} not run`);
+  if (toCome > 0) parts.push(going ? `${toCome} to start` : `${toCome} did not start`);
+  return parts.join(" · ");
 }

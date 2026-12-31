@@ -208,8 +208,7 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
                 let filter = engine::view::RunFilter {
                     project: project.clone(),
                     analysis,
-                    seen: None,
-                    state: None,
+                    ..Default::default()
                 };
                 runs(&cli, limit, &filter).await
             }
@@ -882,7 +881,7 @@ async fn run(
     // A run that `elrio serve` starts has its ID already, and waited there.
     if target.start.run_id.is_none() && crate::machine::launches_held() {
         bail!(
-            "elrio is being upgraded: this machine is about to be replaced, which would end the run. \
+            "elrio is being upgraded, and a run started now could fail or be ended. \
              Start it again once `elrio cloud upgrade` is done"
         );
     }
@@ -1370,14 +1369,27 @@ fn print_provenance(prov: &engine::provenance::Provenance, depth: usize) -> Resu
     Ok(())
 }
 
+/// How a step ended in one of two runs that are compared.
+fn how_it_ended(s: engine::view::StepState) -> &'static str {
+    use engine::view::StepState as S;
+    match s {
+        S::Succeeded | S::Committed | S::Reused => "finished",
+        S::Failed => "failed",
+        S::Cancelled => "was cancelled",
+        S::Queued | S::Running => "has not finished",
+        S::Pending | S::Ready | S::Skipped => "did not run",
+    }
+}
+
 async fn compare(cli: &Cli, a: &str, b: &str) -> Result<ExitCode> {
     use engine::compare::StepStatus;
+    use engine::view::StepState;
     let engine = open_engine(cli, 1).await?;
     let (a, b) = (
         resolve_run(engine.log(), a).await?,
         resolve_run(engine.log(), b).await?,
     );
-    let report = match engine.compare(a, b).await {
+    let report = match engine.compare(a, b, u64::MAX).await {
         Ok(r) => r,
         Err(engine::run::EngineError::RunNotFound(run)) => {
             eprintln!("error: run {run} not found");
@@ -1405,6 +1417,21 @@ async fn compare(cli: &Cli, a: &str, b: &str) -> Result<ExitCode> {
                         .join("; ")
                 ),
                 StepStatus::DiffersThoughNothingChanged => "differs though nothing changed".into(),
+                StepStatus::Unfinished => {
+                    let ended = |s: Option<StepState>| s.map_or("did not run", how_it_ended);
+                    let (in_a, in_b) = (ended(c.a_state), ended(c.b_state));
+                    let mut said = if in_a != in_b {
+                        format!("{in_a} in {a}, {in_b} in {b}")
+                    } else if in_a == "did not run" {
+                        "did not run in either".to_owned()
+                    } else {
+                        format!("{in_a} in both")
+                    };
+                    for change in &c.changes {
+                        said.push_str(&format!("; {change}"));
+                    }
+                    said
+                }
                 StepStatus::OnlyInA => format!("only in {a}"),
                 StepStatus::OnlyInB => format!("only in {b}"),
             };
@@ -1427,6 +1454,9 @@ async fn compare(cli: &Cli, a: &str, b: &str) -> Result<ExitCode> {
                 }
                 outln!("      not part of the fingerprint: {}", parts.join(", "))?;
             }
+        }
+        for run in &report.may_have_more {
+            outln!("  {run} did not get to every step, so some may be missing here")?;
         }
     }
     Ok(if report.same() {

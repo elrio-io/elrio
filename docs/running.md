@@ -46,15 +46,25 @@ elrio serve --allow-launch
 
 Open http://127.0.0.1:8080. If another program uses that port, choose one with
 `--listen 127.0.0.1:8090`, or set `ELRIO_PORT=8090` where your agent's app starts elrio.
-You can see every run, open any step, and read its log. A run's page lists all
-of its steps from the start, with how many tasks each has, so you can see how much is
-left. The list of runs starts with the newest 50. A button below them shows
-older ones, and the filters, such as Failed, look through every run. Pages update by themselves, within about two seconds.
+You can see every run, open any step, and read its log. A run's page says at the top what
+the run is, how it went and who signed it off. Below that it has five tabs: Overview lists
+all of its steps from the start, with how many tasks each has, so you can see how much is
+left. Steps draws them as a graph, colored by how each went, with the tasks of the one you
+choose. Results, Inputs and History have the rest. Pages update by themselves, within
+about two seconds.
+
+The list of runs starts with the newest 50, and a button below them shows more. Search it
+by name or title, or narrow it by status, pipeline and version, project, sign-off, who
+started the run, and date. They look through every run, and several work together: last
+month's failed runs of one pipeline take three of them. The page's address holds what you
+chose, so you can bookmark a list or send it to a colleague. Press Started or Took above
+the table to order it. The runs of a project and of an analysis have the same filters.
 
 The page of a run that succeeded starts with its results: the files that no later step
-read, such as a table of genes or a plot. "Every file" adds the ones in between, such
-as trimmed reads. Further down it lists what went into the run: its inputs, and each
-step's settings and software.
+read, such as a table of genes or a plot. Its Results tab adds the
+files in between, such as trimmed reads, and searches them by name or step. The Inputs tab
+has what went into the run: its samplesheet and inputs, each step's settings and software,
+and where the pipeline came from.
 
 A step's page has its log. You can search it, go to the first line that reports an
 error, wrap long lines, and copy or download the whole of it. Below are charts of the
@@ -82,8 +92,16 @@ Without `--allow-launch` the pages only show things. That is the default so that
 can leave the pages open, or show them to others, without worrying that somebody
 starts a run.
 
-To start a run, open a pipeline and press Start a run. The form names the columns that
-the pipeline's samplesheet needs, and the values each may have.
+To start a run, press New run, above the list of runs or on a pipeline's page. The form
+names the columns that the pipeline's samplesheet needs, and the values each may have.
+
+To learn about a pipeline first, open it on the Pipelines page. Its page shows what a run
+needs, who added the version and from which folder or git tag, and what each step reads,
+makes and runs. Runs, Versions and Images have tabs of their own. If elrio still has to
+build an image for a step, the Images tab says so and has a Build images button. A run
+waits for its images, so building them earlier lets the run start at once. Image builds,
+on the Pipelines page, lists every build with its log, also those of a pipeline that is
+still only a folder.
 
 The form takes files from the computer that elrio runs on. Type a path, such as
 `~/batch-3/samples.csv`, or press Browse, which starts in your home folder. Nothing is
@@ -206,9 +224,16 @@ COUNT-1    succeeded …  3/3 done  count  "First try"
 ```
 
 You can do all of this later, and in the browser too. Often you only see afterwards
-that three runs belong together.
+that three runs belong together. In the browser, open Projects and then the project. Its
+Analyses tab lists each analysis with the run that was accepted, so you see which result
+to use without opening every run. Runs and analyses that you put in no project are under
+No project, the last row of the list.
 
-Agents can't sign off. A signed-off run says that a person stands behind the result.
+Agents can't sign off. A signed-off run says that a person stands behind the result. In the
+browser, press Sign off on the page of a run that is in an analysis. You can accept it,
+reject it with or without a reason, or take a sign-off back. A run that failed can't be
+accepted. The run's History tab keeps every sign-off with who gave it and when, also those
+that were replaced, beside who started, moved, renamed or stopped the run.
 
 ## Share a server
 
@@ -272,15 +297,16 @@ stricter than your laptop:
 | Launch | Also start and stop runs, name them, group them and sign them off |
 | Admin | Everything, including accounts, projects and pipeline versions |
 
-Admins add people on the Accounts page. Only the people an admin has added can get in,
+Admins add people under Settings, on the Accounts page. Only the people an admin has added can get in,
 even if the whole company uses the same sign-in, unless an admin opens it to the
 company's directory.
 
 A project's runs, logs and files are visible only to its members and to admins. To
 everyone else they don't seem to exist. A run in no project is visible to everybody
 who can sign in. If you take someone off a project, remove their account or cancel
-their key, any live log they have open stops within a few seconds. An admin can also list a project's S3 folders, so that only its
-members can browse them.
+their key, any live log they have open stops within a few seconds. Admins change this in the project's
+Members and folders tab. They can also list the project's S3 folders there, so that only
+its members can browse them.
 
 ### Connect your terminal or your agent
 
@@ -343,11 +369,23 @@ under `inputs`, no longer starts with a new samplesheet alone. Before, the steps
 read that input used the old one. elrio says which input it is. Give the new file for
 both, or [change the pipeline](writing-pipelines.md#combine-the-samples).
 
+The first `elrio cloud upgrade` to a version after 0.3.0 waits for the runs that are
+going, and then for 15 more minutes. It makes the bucket on AWS [keep deleted
+files](../deploy/aws/README.md#backups), and AWS says that a file written in the first 15
+minutes may seem to be missing, which would fail a run. Update elrio on your own computer
+before you start this upgrade, because older versions don't wait. Runs that someone starts
+meanwhile begin when the upgrade is done.
+
 In versions after 0.3.0, an input that can't be copied stops only the steps that need
 it, and a run's history can say so in a way that older versions can't read. Update
 every computer and server that shares your database. Until then, an older one can't
 show or resume such a run, or show a list of runs with it in. It says `corrupt row` and
 ``unknown variant `input_failed` ``. No data is damaged, and updating that elrio fixes it.
+
+Before anyone rejects a run without a reason, update every computer and server that
+shares your database. One such rejection stops elrio 0.3.0 and older from showing its
+list of runs, that run and its analysis. No data is damaged, and updating that elrio
+fixes it.
 
 ## Windows
 

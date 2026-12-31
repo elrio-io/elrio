@@ -4,49 +4,55 @@
 // the requests that wait for this person's answer.
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router";
-import { ANSWERED, getPermissions, listRequestsQuietly, mayAnswer, signOut, type Account } from "../../api/client";
+import { allowed, ANSWERED, getPermissions, listRequestsQuietly, mayAnswer, signOut, type Account, type Permissions } from "../../api/client";
 import { useFetch, useInterval } from "../../api/useFetch";
 import { cx } from "../../lib/cx";
 
-const LINKS: { to: string; label: string; /** Other pages that belong to it. */ also?: string[]; icon: ReactNode }[] = [
-  {
-    to: "/",
-    label: "Runs",
-    also: ["/runs", "/files"],
-    icon: <path d="M2 4h12M2 8h12M2 12h8" />,
-  },
-  {
-    to: "/projects",
-    label: "Projects",
-    icon: <path d="M2 5h4l1.5 1.5H14V13H2z" />,
-  },
-  {
-    to: "/analyses",
-    label: "Analyses",
-    icon: <path d="M3 13V8M8 13V3M13 13V6" />,
-  },
-  {
-    to: "/pipelines",
-    label: "Pipelines",
-    icon: (
-      <>
-        <circle cx="4" cy="4" r="2" />
-        <circle cx="12" cy="8" r="2" />
-        <circle cx="4" cy="12" r="2" />
-        <path d="M6 4.5l4 2.5M6 11.5l4-2.5" />
-      </>
-    ),
-  },
-  {
-    to: "/builds",
-    label: "Builds",
-    icon: <path d="M8 1.5l5.5 3v7L8 14.5l-5.5-3v-7zM2.5 4.5L8 7.5l5.5-3M8 7.5v7" />,
-  },
-];
+interface MenuLink {
+  to: string;
+  label: string;
+  /** Other pages that belong to it. */
+  also?: string[];
+  icon: ReactNode;
+}
 
-/** On a server with logins, Accounts joins the links, after Requests and
- * Agents. */
-const ACCOUNTS: (typeof LINKS)[number] = {
+const RUNS: MenuLink = {
+  to: "/",
+  label: "Runs",
+  also: ["/runs", "/files"],
+  icon: <path d="M2 4h12M2 8h12M2 12h8" />,
+};
+
+/** An image is only ever built for a pipeline's steps. */
+const PIPELINES: MenuLink = {
+  to: "/pipelines",
+  label: "Pipelines",
+  also: ["/builds"],
+  icon: (
+    <>
+      <circle cx="4" cy="4" r="2" />
+      <circle cx="12" cy="8" r="2" />
+      <circle cx="4" cy="12" r="2" />
+      <path d="M6 4.5l4 2.5M6 11.5l4-2.5" />
+    </>
+  ),
+};
+
+const PROJECTS: MenuLink = {
+  to: "/projects",
+  label: "Projects",
+  also: ["/analyses"],
+  icon: <path d="M2 5h4l1.5 1.5H14V13H2z" />,
+};
+
+/** Agents' requests, which a person answers. */
+const REQUESTS: MenuLink = {
+  to: "/requests",
+  label: "Requests",
+  icon: <path d="M3 8l3 3 7-7M3 13h10" />,
+};
+
+const ACCOUNTS: MenuLink = {
   to: "/accounts",
   label: "Accounts",
   icon: (
@@ -57,8 +63,8 @@ const ACCOUNTS: (typeof LINKS)[number] = {
   ),
 };
 
-/** On a server with logins, a person's agents' keys. */
-const AGENTS: (typeof LINKS)[number] = {
+/** The keys of a person's own agents. */
+const AGENTS: MenuLink = {
   to: "/agents",
   label: "Agents",
   icon: (
@@ -69,12 +75,13 @@ const AGENTS: (typeof LINKS)[number] = {
   ),
 };
 
-/** On a server with logins, agents' requests, which a person answers. */
-const REQUESTS: (typeof LINKS)[number] = {
-  to: "/requests",
-  label: "Requests",
-  icon: <path d="M3 8l3 3 7-7M3 13h10" />,
-};
+/** What is opened every day, then, on a server with logins, what waits for an
+ * answer and what is set once. Only an admin can change accounts. */
+function sections(permissions: Permissions | undefined): { title?: string; links: MenuLink[] }[] {
+  const main = [{ links: [RUNS, PIPELINES, PROJECTS] }];
+  if (!permissions?.account) return main;
+  return [...main, { links: [REQUESTS] }, { title: "Settings", links: [...(allowed(permissions, "manage-accounts") ? [ACCOUNTS] : []), AGENTS] }];
+}
 
 /** How many requests wait for this person, beside a link or a button. */
 function Waiting({ n }: { n: number }) {
@@ -87,35 +94,39 @@ function Waiting({ n }: { n: number }) {
   );
 }
 
-function Nav({ onPick, accounts, waiting }: { onPick?: () => void; accounts: boolean; waiting: number }) {
+function Nav({ onPick, permissions, waiting }: { onPick?: () => void; permissions: Permissions | undefined; waiting: number }) {
   const { pathname } = useLocation();
   const under = (part: string) => pathname === part || (part !== "/" && pathname.startsWith(`${part}/`));
   return (
-    <ul className="grid gap-0.5">
-      {(accounts ? [...LINKS, REQUESTS, AGENTS, ACCOUNTS] : LINKS).map((l) => {
-        // The pages of one run, one project and so on belong to its list.
-        const here = [l.to, ...(l.also ?? [])].some(under);
-        return (
-        <li key={l.to}>
-          <Link
-            to={l.to}
-            onClick={onPick}
-            aria-current={pathname === l.to ? "page" : here ? "true" : undefined}
-            className={cx(
-              "flex items-center gap-2 rounded-md px-2 py-1.5",
-              here ? "bg-selected font-semibold text-selected-ink" : "text-ink-2 hover:bg-subtle",
-            )}
-          >
-            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-              {l.icon}
-            </svg>
-            {l.label}
-            {l === REQUESTS && <Waiting n={waiting} />}
-          </Link>
-        </li>
-        );
-      })}
-    </ul>
+    <div className="grid gap-4">
+      {sections(permissions).map((s) => (
+        <div key={s.links[0]?.to} className="grid gap-0.5">
+          {s.title && <p className="px-2 pb-1 text-xs text-muted">{s.title}</p>}
+          <ul aria-label={s.title} className="grid gap-0.5">
+            {s.links.map((l) => {
+              // The pages of one run, one project and so on belong to its list.
+              const here = [l.to, ...(l.also ?? [])].some(under);
+              return (
+                <li key={l.to}>
+                  <Link
+                    to={l.to}
+                    onClick={onPick}
+                    aria-current={pathname === l.to ? "page" : here ? "true" : undefined}
+                    className={cx("flex items-center gap-2 rounded-md px-2 py-1.5", here ? "bg-selected font-semibold text-selected-ink" : "text-ink-2 hover:bg-subtle")}
+                  >
+                    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                      {l.icon}
+                    </svg>
+                    {l.label}
+                    {l === REQUESTS && <Waiting n={waiting} />}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -183,7 +194,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </header>
       {open && (
         <nav id="menu" aria-label="Main" className="border-b border-line bg-surface p-2 md:hidden">
-          <Nav onPick={() => setOpen(false)} accounts={known} waiting={waiting} />
+          <Nav onPick={() => setOpen(false)} permissions={permissions.data} waiting={waiting} />
           <div className="mt-2 border-t border-line pt-2">
             <Who account={account} />
           </div>
@@ -191,7 +202,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
       <nav aria-label="Main" className="hidden w-sidebar shrink-0 flex-col gap-4 border-r border-line bg-surface px-3 py-4 md:flex">
         <Logo />
-        <Nav accounts={known} waiting={waiting} />
+        <Nav permissions={permissions.data} waiting={waiting} />
         <div className="mt-auto">
           <Who account={account} />
         </div>

@@ -2,6 +2,7 @@
 // and a line of facts.
 import { useEffect, type ReactNode } from "react";
 import { Link } from "react-router";
+import { cx } from "../../lib/cx";
 
 export interface Crumb {
   label: ReactNode;
@@ -19,6 +20,8 @@ export function PageHeader({
   badge,
   actions,
   facts = [],
+  about,
+  tabs,
 }: {
   crumbs?: Crumb[];
   title: ReactNode;
@@ -31,6 +34,10 @@ export function PageHeader({
   /** On the right of the title: buttons, or a wizard's steps. */
   actions?: ReactNode;
   facts?: ReactNode[];
+  /** More than a line of facts, such as `Facts` in two columns. */
+  about?: ReactNode;
+  /** Under all of it: `Tabs`. */
+  tabs?: ReactNode;
 }) {
   useEffect(() => {
     document.title = tab ? `${tab} · ${NO_TITLE}` : NO_TITLE;
@@ -41,7 +48,12 @@ export function PageHeader({
   return (
     <header
       data-component="PageHeader"
-      className="z-10 -mx-4 grid gap-1 border-b border-line bg-canvas px-4 pt-5 pb-3 md:sticky md:top-0 md:-mx-7 md:px-7"
+      className={cx(
+        "z-10 -mx-4 grid gap-1 border-b border-line bg-canvas px-4 pt-5 md:-mx-7 md:px-7",
+        // One with more than a few lines would take too much of the screen.
+        !about && "md:sticky md:top-0",
+        !tabs && "pb-3",
+      )}
     >
       {crumbs.length > 0 && (
         <nav aria-label="Breadcrumbs" className="text-xs text-muted">
@@ -76,6 +88,8 @@ export function PageHeader({
           ))}
         </ul>
       )}
+      {about}
+      {tabs}
     </header>
   );
 }

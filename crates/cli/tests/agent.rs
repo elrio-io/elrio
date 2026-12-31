@@ -1601,6 +1601,10 @@ fn a_run_is_stopped_from_its_page() {
     assert!(took < Duration::from_secs(20), "it took {took:?}");
     let view = server.get(&format!("/api/v1/runs/{run}")).json();
     assert_eq!(view["stop"]["by"], json!({ "type": "web_page" }), "{view}");
+    let history = server.get("/api/v1/runs/SLOW-1/history").json();
+    let last = &history["deeds"][0];
+    assert_eq!(last["type"], "stop_asked", "{history}");
+    assert_eq!(last["by"], json!({ "type": "web_page" }), "{history}");
     // What had finished is kept, the running step ended, the next never ran.
     assert_eq!(view["steps"]["first"]["state"], "committed");
     assert_eq!(view["steps"]["hold"]["state"], "cancelled");
@@ -1613,10 +1617,7 @@ fn a_run_is_stopped_from_its_page() {
     // The terminal says who stopped it too.
     let out = sb.elrio(&["status", "--run", "SLOW-1"]);
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        said.contains("stopped by someone on the web page"),
-        "{said}"
-    );
+    assert!(said.contains("stopped by someone in the web UI"), "{said}");
 }
 
 #[test]
@@ -1725,7 +1726,7 @@ async fn a_run_that_ended_before_the_stop_was_seen_is_not_said_to_be_stopped() {
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(said.contains("Succeeded"), "{out:?}");
         assert!(
-            said.contains("asked to stop by someone on the web page"),
+            said.contains("asked to stop by someone in the web UI"),
             "{said}"
         );
         assert!(!said.contains("stopped by"), "{said}");

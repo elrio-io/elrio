@@ -70,6 +70,60 @@ impl Sandbox {
         report["run_id"].as_str().unwrap().to_owned()
     }
 
+    /// Runs `spec` as a pipeline folder, of which a run keeps a copy.
+    fn run_folder(&self, spec: &Value) -> String {
+        self.folder(spec);
+        let out = self.elrio(&["--json", "run", "./pipe"]);
+        let report: Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out.stderr)));
+        report["run_id"].as_str().unwrap().to_owned()
+    }
+
+    fn folder(&self, spec: &Value) {
+        let dir = self.dir.path().join("pipe");
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::copy(
+            self.dir.path().join("data/words.txt"),
+            dir.join("data/words.txt"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("pipeline.json"), spec.to_string()).unwrap();
+    }
+
+    /// Runs `target` and presses Ctrl-C once `repeat`, which must take its
+    /// time, has started.
+    fn run_cancelled(&self, target: &str) -> String {
+        let before = self.run_count();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_elrio"))
+            .args(["--store", self.dir.path().join("store").to_str().unwrap()])
+            .args(["--db", &self.db, "--json", "run", target])
+            .current_dir(self.dir.path())
+            .env(
+                "PATH",
+                format!("{}:/bin:/usr/bin", testkit::toytool_path_var()),
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            assert!(std::time::Instant::now() < until, "repeat never started");
+            let out = self.elrio(&["--json", "status"]);
+            let status: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+            if self.run_count() > before && status["steps"]["repeat"] == "running" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap());
+        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
+        child.wait().unwrap();
+        let runs: Value = serde_json::from_slice(&self.elrio(&["--json", "runs"]).stdout).unwrap();
+        assert_eq!(runs[0]["state"], "cancelled");
+        runs[0]["run_id"].as_str().unwrap().to_owned()
+    }
+
     fn compare(&self, a: &str, b: &str) -> (Option<i32>, Value) {
         let out = self.elrio(&["--json", "compare", a, b]);
         let json = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
@@ -414,4 +468,217 @@ fn runs_says_what_a_run_reused() {
             .ends_with("1 reused from TOY-DRAFT-1"),
         "{out}"
     );
+}
+
+/// Makes the last step of the toy pipeline fail.
+fn break_count(sb: &Sandbox) {
+    let mut spec = sb.spec();
+    spec["steps"]["count"]["command"] = json!({ "script": "exit 3" });
+    sb.set_spec(&spec);
+}
+
+#[test]
+fn a_step_that_failed_in_one_run_is_said_to_have_failed_there() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    break_count(&sb);
+    let b = sb.run(&[]);
+    let (code, c) = sb.compare(&a, &b);
+    let count = &c["steps"]["count"];
+    assert_eq!(count["status"], "unfinished", "{count}");
+    assert_eq!(count["a_state"], "committed", "{count}");
+    assert_eq!(count["b_state"], "failed", "{count}");
+    assert_eq!(code, Some(1));
+    let said = text(&sb.elrio(&["compare", &a, &b]).stdout);
+    let words = format!("count                finished in {a}, failed in {b}");
+    assert!(said.contains(&words), "{said}");
+}
+
+#[test]
+fn steps_that_failed_in_both_runs_are_not_left_out() {
+    let sb = Sandbox::new();
+    // The step after the one that fails did not run in either.
+    let mut spec = sb.spec();
+    spec["steps"]["again"] = spec["steps"]["count"].clone();
+    spec["steps"]["again"]["inputs"]["src"]["from"] = json!("steps.count.outputs.out");
+    sb.set_spec(&spec);
+    break_count(&sb);
+    let (a, b) = (sb.run(&[]), sb.run(&[]));
+    let (code, c) = sb.compare(&a, &b);
+    assert_eq!(c["steps"]["count"]["status"], "unfinished", "{c}");
+    assert_eq!(c["steps"]["again"]["b_state"], "skipped", "{c}");
+    assert_eq!(c["steps"]["repeat"]["status"], "same", "{c}");
+    assert_eq!(code, Some(1), "nobody knows that they are the same");
+    let said = text(&sb.elrio(&["compare", &a, &b]).stdout);
+    assert!(
+        said.contains("count                failed in both"),
+        "{said}"
+    );
+    assert!(
+        said.contains("again                did not run in either"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_input_that_changed_names_the_step_that_made_it() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    let mut spec = sb.spec();
+    spec["steps"]["repeat"]["params"]["times"] = json!(4);
+    sb.set_spec(&spec);
+    let b = sb.run(&[]);
+    let (_, c) = sb.compare(&a, &b);
+    let transform = &c["steps"]["transform"];
+    assert_eq!(transform["made_by"], json!({ "src": ["repeat"] }), "{c}");
+    // A file from outside was made by no step.
+    std::fs::write(sb.dir.path().join("data/words.txt"), "other words\n").unwrap();
+    let d = sb.run(&[]);
+    let (_, c) = sb.compare(&b, &d);
+    let repeat = &c["steps"]["repeat"];
+    assert_eq!(repeat["changes"][0]["type"], "input", "{c}");
+    assert_eq!(repeat.get("made_by"), None, "{c}");
+}
+
+/// The toy pipeline with `repeat` failing: `transform` and `count` follow it.
+fn with_repeat_failing(sb: &Sandbox) -> Value {
+    let mut spec = sb.spec();
+    spec["steps"]["repeat"]["command"] = json!({ "script": "exit 3" });
+    spec
+}
+
+#[test]
+fn a_step_two_places_after_a_failed_one_is_not_left_out() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    sb.set_spec(&with_repeat_failing(&sb));
+    let (b, d) = (sb.run(&[]), sb.run(&[]));
+    let (_, c) = sb.compare(&a, &b);
+    assert_eq!(c["steps"]["count"]["status"], "unfinished", "{c}");
+    assert_eq!(c["steps"]["count"]["b_state"], "skipped", "{c}");
+    let (_, c) = sb.compare(&b, &d);
+    assert_eq!(c["steps"]["count"]["status"], "unfinished", "{c}");
+}
+
+#[test]
+fn a_step_that_a_decision_left_out_is_in_only_one_run() {
+    let sb = Sandbox::new();
+    let with = |value: &str| {
+        let mut spec = sb.spec();
+        spec["steps"]["choose"] = json!({
+            "kind": "decision",
+            "env": { "process": {} },
+            "command": { "script": format!("printf '{{{{\"value\":\"{value}\"}}}}' > {{outputs.out}}") },
+            "outputs": { "out": { "path": "decision.json" } }
+        });
+        spec["steps"]["transform"]["when"] = json!({ "decision": "choose", "equals": "yes" });
+        spec
+    };
+    sb.set_spec(&with("yes"));
+    let a = sb.run(&[]);
+    sb.set_spec(&with("no"));
+    let b = sb.run(&[]);
+    let (_, c) = sb.compare(&a, &b);
+    // The decision left out `transform`, and with it `count` after it.
+    assert_eq!(c["steps"]["transform"]["status"], "only_in_a", "{c}");
+    assert_eq!(c["steps"]["count"]["status"], "only_in_a", "{c}");
+}
+
+fn with_repeat_slow(sb: &Sandbox) -> Value {
+    let mut spec = sb.spec();
+    spec["steps"]["repeat"]["command"] = json!({ "script": "sleep 60" });
+    spec
+}
+
+#[test]
+fn steps_that_a_cancelled_run_never_came_to_are_listed() {
+    let sb = Sandbox::new();
+    let ok = sb.run_folder(&sb.spec());
+    sb.folder(&with_repeat_slow(&sb));
+    let a = sb.run_cancelled("./pipe");
+    let b = sb.run_cancelled("./pipe");
+    for (x, y) in [(&ok, &a), (&a, &b)] {
+        let (code, c) = sb.compare(x, y);
+        for step in ["transform", "count"] {
+            assert_eq!(c["steps"][step]["status"], "unfinished", "{step}: {c}");
+            assert_eq!(c["steps"][step]["b_state"], "pending", "{step}: {c}");
+        }
+        assert_eq!(c.get("may_have_more"), None, "{c}");
+        assert_eq!(code, Some(1));
+    }
+}
+
+#[test]
+fn a_cancelled_run_of_a_spec_file_may_have_steps_that_nobody_knows() {
+    let sb = Sandbox::new();
+    let ok = sb.run(&[]);
+    sb.set_spec(&with_repeat_slow(&sb));
+    let (a, b) = (sb.run_cancelled("spec.json"), sb.run_cancelled("spec.json"));
+    // The other run names the steps, and says nothing of this one's.
+    let (_, c) = sb.compare(&ok, &a);
+    assert_eq!(c["steps"]["count"]["status"], "unfinished", "{c}");
+    assert_eq!(c["may_have_more"], json!([a]), "{c}");
+    let (code, c) = sb.compare(&a, &b);
+    assert_eq!(c["may_have_more"].as_array().unwrap().len(), 2, "{c}");
+    assert_eq!(code, Some(1));
+    let said = text(&sb.elrio(&["compare", &a, &b]).stdout);
+    let words = format!("{a} did not get to every step, so some may be missing here");
+    assert!(said.contains(&words), "{said}");
+}
+
+#[test]
+fn a_setting_that_made_a_step_fail_is_named() {
+    let sb = Sandbox::new();
+    let a = sb.run_folder(&sb.spec());
+    let mut spec = sb.spec();
+    spec["steps"]["transform"]["params"]["mode"] = json!("sideways");
+    let b = sb.run_folder(&spec);
+    let (_, c) = sb.compare(&a, &b);
+    let transform = &c["steps"]["transform"];
+    assert_eq!(transform["b_state"], "failed", "{c}");
+    assert_eq!(
+        transform["changes"],
+        json!([{"type": "param", "name": "mode", "a": "upper", "b": "sideways"}])
+    );
+    assert_eq!(c["steps"]["count"]["changes"], json!([]), "{c}");
+    let said = text(&sb.elrio(&["compare", &a, &b]).stdout);
+    let words = format!("failed in {b}; its param mode changed (upper → sideways)");
+    assert!(said.contains(&words), "{said}");
+}
+
+#[test]
+fn a_step_that_only_made_the_same_file_is_not_blamed_for_a_change() {
+    let sb = Sandbox::new();
+    let twin = |times: i64| {
+        let mut spec = sb.spec();
+        spec["steps"]["repeat"]["params"]["times"] = json!(times);
+        spec["steps"]["twin"] = spec["steps"]["repeat"].clone();
+        spec["steps"]["twin"]["outputs"]["out"]["path"] = json!("twin.txt");
+        spec
+    };
+    let (a, b) = (sb.run_folder(&twin(3)), sb.run_folder(&twin(4)));
+    let (_, c) = sb.compare(&a, &b);
+    let made_by = &c["steps"]["transform"]["made_by"];
+    assert_eq!(*made_by, json!({ "src": ["repeat"] }), "{c}");
+    // A run of a spec file keeps no copy of it, so either may have.
+    sb.set_spec(&twin(3));
+    let a = sb.run(&[]);
+    sb.set_spec(&twin(4));
+    let b = sb.run(&[]);
+    let (_, c) = sb.compare(&a, &b);
+    assert_eq!(c["steps"]["transform"].get("made_by"), None, "{c}");
+}
+
+#[test]
+fn different_memory_is_shown_for_a_step_that_failed() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    break_count(&sb);
+    let mut spec = sb.spec();
+    spec["steps"]["count"]["resources"] = json!({"cpus": 1, "memory_mb": 2048});
+    sb.set_spec(&spec);
+    let b = sb.run(&[]);
+    let (_, c) = sb.compare(&a, &b);
+    assert_eq!(c["steps"]["count"]["b_state"], "failed", "{c}");
+    assert_eq!(c["steps"]["count"]["outside"]["memory_mb"][1], 2048, "{c}");
 }
