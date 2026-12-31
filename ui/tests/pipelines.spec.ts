@@ -36,6 +36,28 @@ test("the_pipelines_page_has_one_row_for_each_pipeline", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("each_pipeline_leads_to_the_list_of_its_runs", async ({ page }) => {
+  await page.goto("/pipelines");
+  const wide = page.locator('[data-pipeline="wide"]');
+  const runs = Number(await wide.locator('[data-field="runs"]').textContent());
+  await wide.getByRole("link", { name: "View runs of wide" }).click();
+  await expect(page).toHaveURL(/\/\?pipeline=wide$/);
+  await expect(page.getByLabel("Pipeline", { exact: true })).toHaveValue("wide");
+  await expect(page.locator("[data-run]")).toHaveCount(runs);
+  // The list can be narrowed further, or widened to every pipeline.
+  await page.getByLabel("Pipeline", { exact: true }).selectOption("");
+  await expect(page.locator(`[data-run="${fixture().runs.ok}"]`)).toBeVisible();
+});
+
+test("a_pipeline_that_never_ran_leads_to_a_list_that_says_so", async ({ page }) => {
+  await page.goto("/pipelines");
+  const gated = page.locator('[data-pipeline="gated"]');
+  await expect(gated.locator('[data-field="last-run"]')).toHaveText("Never");
+  await gated.getByRole("link", { name: "View runs of gated" }).click();
+  await expect(page.getByLabel("Pipeline", { exact: true })).toHaveValue("gated");
+  await expect(page.locator("[data-run]")).toHaveCount(0);
+});
+
 test("a_pipelines_page_opens_on_what_a_run_needs_and_where_it_came_from", async ({ page }) => {
   await page.goto("/pipelines/fanout/1.0");
   const needs = page.locator('[data-field="needs"]');
@@ -253,7 +275,7 @@ test("an_admin_adds_a_pipeline_version_from_git_on_the_pipelines_page", async ({
   await expect(added.locator('[data-field="default-version"]')).toHaveText("1.0");
   await expect(added.getByRole("link", { name: "New run" })).toBeVisible();
   // Its page says who added it, and from where.
-  await added.getByRole("link", { name: "greeting" }).click();
+  await added.getByRole("link", { name: "greeting", exact: true }).click();
   await expect(page.locator('[data-field="added"]')).toContainText("by Priya");
   await expect(page.locator('[data-field="source"]')).toContainText("greeting-v1");
   expect(errors).toEqual([]);
