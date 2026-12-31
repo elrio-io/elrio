@@ -5,10 +5,15 @@
 // everything and links each problem back to its step. Start asks which
 // analysis the run joins, if any (`?analysis=N` chooses it in advance), and
 // otherwise which project, remembering the last one, and for a title.
+// `?like=<run>` fills it in with what that run was given.
 import { useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import {
+  fileText,
   getPipeline,
+  getRun,
+  runAddress,
+  runName,
   whyNotStart,
   getPermissions,
   listAnalyses,
@@ -17,9 +22,10 @@ import {
   startLaunch,
   type LaunchPreview,
   type LaunchProblem,
+  type RunView,
 } from "../api/client";
 import type { LaunchOption } from "../api/types";
-import { useFetch } from "../api/useFetch";
+import { isAway, useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
 import { browseFrom, S3Browser } from "../components/S3Browser";
@@ -31,6 +37,7 @@ import { PageHeader } from "../components/ui/PageHeader";
 import { bytes } from "../lib/format";
 import { cx } from "../lib/cx";
 import { inOrder } from "../lib/pipeline";
+import { builtSheet, inPipeline } from "../lib/run";
 
 const S3_EXAMPLE = "s3://lab-data/2026-11-10/samples.csv";
 
@@ -70,6 +77,9 @@ function OptionField({
   pipeline,
   sheet,
   onSheet,
+  kept,
+  onReplace,
+  was,
 }: {
   option: LaunchOption;
   value: string;
@@ -79,6 +89,11 @@ function OptionField({
   /** null: give a file; undefined or a sheet: build one. */
   sheet: Sheet | undefined | null;
   onSheet: (s: Sheet | undefined | null) => void;
+  /** The samplesheet this form built for an earlier run, used again. */
+  kept?: { run: string; rows: number };
+  onReplace: () => void;
+  /** The file an earlier run read from a computer's own disk. */
+  was?: string;
 }) {
   const name = option.option.replace(/^--/, "");
   const building = option.samplesheet != null && option.from_folder != null && sheet !== null;
@@ -88,6 +103,18 @@ function OptionField({
   const hint = `${option.samplesheet ? "A table, one row per task, as a CSV file. " : ""}${
     option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required."
   }`;
+  if (kept) {
+    return (
+      <Field id={id} option={name} label={name} hint={hint} problems={problems}>
+        <div data-field="kept-sheet" className="flex flex-wrap items-center gap-3">
+          <span id={id}>
+            The samplesheet built for {kept.run}: {kept.rows} {kept.rows === 1 ? "row" : "rows"}
+          </span>
+          <Button onClick={onReplace}>Use another</Button>
+        </div>
+      </Field>
+    );
+  }
   return (
     <Field id={id} option={name} label={name} hint={hint} problems={building ? problems : [...problems, ...cannot]}>
       {option.samplesheet != null && option.from_folder != null && (
@@ -119,6 +146,11 @@ function OptionField({
         />
         <Button onClick={() => setBrowsing(browseFrom(value))}>Browse</Button>
       </div>
+      {was && !building && value.trim() === "" && (
+        <p data-field="was-local" className="text-warn-ink">
+          The earlier run read <Mono>{was}</Mono> from a computer. Here it has to be in S3.
+        </p>
+      )}
       {!building && browsing && "start" in browsing && (
         <S3Browser
           key={browsing.start}
@@ -169,6 +201,9 @@ function Preview({ p, options }: { p: LaunchPreview; options: LaunchOption[] }) 
   );
 }
 
+/** How many rows a samplesheet that this form wrote has. */
+const rowsIn = (csv: string) => Math.max(0, csv.trimEnd().split("\n").length - 1);
+
 interface WizardStep {
   key: string;
   label: string;
@@ -191,12 +226,66 @@ function stepsFor(options: LaunchOption[]): WizardStep[] {
   ];
 }
 
+/** What the form starts with when it is opened from a run's page. */
+interface Like {
+  run: RunView;
+  /** By option: its location. */
+  values: Record<string, string>;
+  /** By option: the text of a samplesheet that this form built then. */
+  kept: Record<string, string>;
+  /** By option: a file that was on a computer, which this form can't take. */
+  local: Record<string, string>;
+}
+
+/** Reads what a run was given, by the options that give it. */
+async function likeRun(run: string, name: string, version: string, signal: AbortSignal): Promise<Like> {
+  const [v, pipeline] = await Promise.all([getRun(run, signal), getPipeline(name, version, signal)]);
+  const like: Like = { run: v, values: {}, kept: {}, local: {} };
+  for (const o of pipeline.options) {
+    const location = o.samplesheet != null ? v.samplesheets?.[o.samplesheet] : v.sources?.find((s) => s.name === o.input)?.location;
+    // The pipeline's own file, which an empty field uses.
+    if (!location || inPipeline(location) || location === o.default) continue;
+    const built = builtSheet(location);
+    if (location.startsWith("s3://")) like.values[nameOf(o)] = location;
+    else if (built) like.kept[nameOf(o)] = await fileText(built, signal);
+    else like.local[nameOf(o)] = location;
+  }
+  return like;
+}
+
 export function Launch() {
+  const { name = "", version = "default" } = useParams();
+  const [search] = useSearchParams();
+  const run = search.get("like");
+  const like = useFetch(`like:${name}:${version}:${run ?? ""}`, (signal) => (run ? likeRun(run, name, version, signal) : Promise.resolve(null)));
+  if (like.data === undefined && !like.error) return <Loading />;
+  // It is asked for again until there is an answer. An empty form meanwhile
+  // would start a run on the pipeline's own files.
+  if (like.data === undefined && like.error && isAway(like.error)) {
+    return (
+      <section className="grid gap-4">
+        <PageHeader title={`Start ${name} ${version}`} />
+        <Banner tone="warn" title="The run to copy can't be read just now. This page keeps trying.">
+          <p className="border-t border-warn-line px-4 py-2 text-ink-2">
+            {like.error.message}.{" "}
+            <Link to={`/pipelines/${encodeURIComponent(name)}/${encodeURIComponent(version)}/start`} className="text-link">
+              Start with an empty form
+            </Link>
+          </p>
+        </Banner>
+      </section>
+    );
+  }
+  return <LaunchForm key={`${name}:${version}:${run ?? ""}:${like.data ? "filled" : "empty"}`} like={like.data ?? undefined} likeError={like.error} />;
+}
+
+function LaunchForm({ like, likeError }: { like?: Like; likeError?: Error }) {
   const { name = "", version = "default" } = useParams();
   const navigate = useNavigate();
   const view = useFetch(`pipeline:${name}:${version}`, (signal) => getPipeline(name, version, signal));
   const [at, setAt] = useState(0);
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [values, setValues] = useState<Record<string, string>>(like?.values ?? {});
+  const [kept, setKept] = useState<Record<string, string>>(like?.kept ?? {});
   const [sheets, setSheets] = useState<Record<string, Sheet | undefined | null>>({});
   const [problems, setProblems] = useState<Record<string, string[]>>({});
   const [general, setGeneral] = useState<string[]>([]);
@@ -204,8 +293,8 @@ export function Launch() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
   const projects = useFetch("projects", (signal) => listProjects(signal));
-  const [chosen, setChosen] = useState(lastProject);
-  const [title, setTitle] = useState("");
+  const [chosen, setChosen] = useState(() => (like ? (like.run.project ?? "") : lastProject()));
+  const [title, setTitle] = useState(like?.run.title ?? "");
   const analyses = useFetch("analyses", (signal) => listAnalyses(signal));
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   // Without logins, the server's own switch decides; with them, the
@@ -213,7 +302,7 @@ export function Launch() {
   // into it. The server refuses even to check inputs for such a role.
   const whyNot = whyNotStart(permissions.data);
   const [search] = useSearchParams();
-  const [analysisChosen, setAnalysisChosen] = useState(search.get("analysis") ?? "");
+  const [analysisChosen, setAnalysisChosen] = useState(search.get("analysis") ?? (like?.run.analysis != null ? String(like.run.analysis) : ""));
   const v = view.data;
   // A remembered project that is gone falls back to none.
   const project = projects.data && !projects.data.some((p) => p.key === chosen) ? "" : chosen;
@@ -248,6 +337,8 @@ export function Launch() {
   /** What is wrong with an option before anything is sent, and what to send. */
   const local = (o: LaunchOption): { problem?: string; given?: string; built?: string } => {
     const n = nameOf(o);
+    const text = kept[n];
+    if (text !== undefined) return { built: text };
     if (o.samplesheet != null && n in sheets && sheets[n] !== null) {
       const sheet = sheets[n];
       if (!sheet || sheet.rows.length === 0) return { problem: "Build the rows from a folder first, and keep at least one row" };
@@ -347,6 +438,12 @@ export function Launch() {
       onChange={(value) => edit(nameOf(o), value)}
       pipeline={label}
       sheet={nameOf(o) in sheets ? sheets[nameOf(o)] : null}
+      kept={nameOf(o) in kept && like ? { run: runName(like.run), rows: rowsIn(kept[nameOf(o)] ?? "") } : undefined}
+      onReplace={() => {
+        setKept(({ [nameOf(o)]: _, ...rest }) => rest);
+        setPreview(undefined);
+      }}
+      was={like?.local[nameOf(o)]}
       onSheet={(s) => {
         setSheets((all) => ({ ...all, [nameOf(o)]: s }));
         setPreview(undefined);
@@ -393,6 +490,16 @@ export function Launch() {
           </ol>
         }
       />
+      {like && (
+        <p data-field="like" className="text-ink-2">
+          Filled in with what{" "}
+          <Link to={runAddress(like.run)} className="text-link">
+            {runName(like.run)}
+          </Link>{" "}
+          was given. Every step runs again.
+        </p>
+      )}
+      {likeError && <Banner tone="warn" title={`The form is empty, because the run to copy could not be read: ${likeError.message}`} />}
       {v.error && <Banner tone="bad" title={`This version cannot be launched: ${v.error}`} />}
       {(whyNot === "off" || preview?.can_start === false) && (
         <Banner tone="run" title="Starting runs is switched off on this server">
@@ -473,6 +580,7 @@ export function Launch() {
                               .map((o) => {
                                 const n = nameOf(o);
                                 const sheet = sheets[n];
+                                if (n in kept) return `${n} as in ${like ? runName(like.run) : ""}`;
                                 if (sheet) return `${n} built from ${sheet.built.location}`;
                                 return values[n]?.trim() ? `${n} ${values[n]?.trim()}` : `${n}, the pipeline's own`;
                               })

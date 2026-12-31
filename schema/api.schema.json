@@ -4175,6 +4175,32 @@
         "graph"
       ]
     },
+    "PlannedStep": {
+      "description": "A step that a run has, or will have.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "per_row": {
+          "description": "Whether it runs once per row of a table.",
+          "type": "boolean"
+        },
+        "tasks": {
+          "description": "How many tasks it has. Absent when only the samplesheet says, as for\na step that runs for some of its rows, or a table whose rows may name\nno file: elrio never reads that file again, because it may have\nchanged since.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "per_row"
+      ]
+    },
     "Preview": {
       "type": "object",
       "properties": {
@@ -5630,6 +5656,13 @@
             }
           ]
         },
+        "planned": {
+          "description": "Every step that the run has or will have, in an order they can run in.\nEmpty when that is not known.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlannedStep"
+          }
+        },
         "project": {
           "description": "The project it is in now: its analysis's, if it has one\n(ARCHITECTURE.md §18).",
           "anyOf": [
@@ -6239,6 +6272,11 @@
       "description": "How many steps are in each state.",
       "type": "object",
       "properties": {
+        "at_least": {
+          "description": "Whether there may be more than `total`: how many tasks a step has is\nnot always known before it starts.",
+          "type": "boolean",
+          "default": false
+        },
         "cancelled": {
           "type": "integer",
           "format": "uint",

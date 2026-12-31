@@ -89,8 +89,10 @@ export interface StartedRun {
   child: ChildProcess;
 }
 
-/** Starts a run of a pipeline, and waits until it is in the list of runs. */
-export async function startRun(name: keyof Fixture["pipelines"]): Promise<StartedRun> {
+/** Starts a run of a pipeline, and waits until it is in the list of runs.
+ * With `folder` it runs the folder, as people do, so that the run's history
+ * says which pipeline it ran. */
+export async function startRun(name: keyof Fixture["pipelines"], folder = false): Promise<StartedRun> {
   const f = fixture();
   // A fresh param gives the first step a new fingerprint, so its run does
   // not look like the fixture's own.
@@ -113,8 +115,9 @@ export async function startRun(name: keyof Fixture["pipelines"]): Promise<Starte
     if (held && closed.delete(gate)) writeFileSync(gate, "");
   };
   writeFileSync(specPath, JSON.stringify(spec, null, 2));
+  if (folder) writeFileSync(join(f.pipelines[name], "pipeline.json"), JSON.stringify(spec, null, 2));
   const before = new Set((await runs()).map((r) => r.run_id));
-  const child = spawn(f.elrio, ["--store", f.store, "--db", f.db, "run", "spec.json"], {
+  const child = spawn(f.elrio, ["--store", f.store, "--db", f.db, "run", folder ? "." : "spec.json"], {
     cwd: f.pipelines[name],
     env: { ...process.env, PATH: f.path },
     stdio: "ignore",

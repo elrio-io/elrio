@@ -2,15 +2,16 @@
 //! history (ARCHITECTURE.md §15). A page asks for it every 2 seconds, and
 //! reading 50 long histories again takes seconds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use core_types::Digest;
 use core_types::event::LoggedEvent;
 use core_types::ids::RunId;
 
 use crate::run::{Engine, EngineError};
 use crate::task::event_step;
-use crate::view::{RunFilter, RunFold, RunSummary, StepCounts};
+use crate::view::{RunFilter, RunFold, RunState, RunSummary, StepCounts};
 
 /// How long after an entry was first seen no earlier one can still appear.
 /// Entries get their places in the history in order, but one that is still
@@ -47,6 +48,10 @@ struct Kept {
     fold: RunFold,
     /// The counts of a run that ended, whose steps are not kept.
     ended: Option<StepCounts>,
+    /// How many tasks of each step the history of that run names.
+    started: BTreeMap<String, usize>,
+    /// Whether the steps it will have are known.
+    planned: bool,
     /// Every entry up to this one has been applied, and none can still
     /// appear before it.
     settled: i64,
@@ -64,11 +69,19 @@ impl Kept {
         Self {
             fold: RunFold::new(run),
             ended: None,
+            started: BTreeMap::new(),
+            planned: false,
             settled: 0,
             before,
             recent: BTreeMap::new(),
             used: Instant::now(),
         }
+    }
+
+    /// Whether the steps it will have are wanted and not known yet. The
+    /// history of a run that succeeded names them all.
+    fn to_plan(&self) -> bool {
+        !self.planned && self.fold.view().state != RunState::Succeeded
     }
 
     /// Applies what was read after `settled`. False if the run must be read
@@ -111,6 +124,7 @@ impl Kept {
             // Counted without what waited when the list was last read.
             self.fold.apply_waiting(&BTreeMap::new());
             self.ended = Some(self.fold.view().counts());
+            self.started = self.fold.view().started();
             self.fold.forget_steps();
         }
         Ok(true)
@@ -149,6 +163,19 @@ impl RunLists {
         // One reader at a time: what it reads serves the next.
         let mut kept = self.kept.lock().await;
         self.read(engine, &mut kept, &ids).await?;
+        // The pipelines are in the store, which may be slow or away: nobody
+        // else waits for it, because the lock is let go meanwhile.
+        let unread: BTreeSet<Digest> = ids
+            .iter()
+            .filter_map(|r| kept.get(r).filter(|k| k.to_plan()))
+            .filter_map(|k| engine.unread_pipeline(k.fold.view()))
+            .collect();
+        if !unread.is_empty() {
+            drop(kept);
+            engine.read_pipelines(unread).await;
+            kept = self.kept.lock().await;
+            self.read(engine, &mut kept, &ids).await?;
+        }
         let unfinished: Vec<RunId> = ids
             .iter()
             .filter(|r| kept.get(r).is_some_and(|k| k.fold.view().status.is_none()))
@@ -164,11 +191,21 @@ impl RunLists {
         for run in &ids {
             let Some(k) = kept.get_mut(run) else { continue };
             k.used = Instant::now();
+            if k.to_plan()
+                && let Some(steps) = engine.planned_steps(k.fold.view())
+            {
+                k.fold.plan(steps);
+                k.planned = true;
+            }
             k.fold.settle(last_seen.remove(run));
             k.fold.apply_waiting(&waiting);
             let mut summary = k.fold.view().summary();
             if let Some(counts) = &k.ended {
                 summary.steps = counts.clone();
+                let planned = &k.fold.view().planned;
+                summary
+                    .steps
+                    .add_planned(summary.state, &k.started, planned);
             }
             // Where it is now can change without an entry in its own history.
             let place = places.remove(run).unwrap_or_default();

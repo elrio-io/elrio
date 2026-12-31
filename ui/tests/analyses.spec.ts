@@ -49,22 +49,20 @@ test("a_run_joins_an_analysis_from_its_page", async ({ page }) => {
   await page.goto(`/runs/${run}`);
   await expect(page).toHaveURL(/\/runs\/[a-z][a-z0-9]*-(draft-)?\d+$/);
   const address = page.url();
-  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByRole("button", { name: "Edit details" }).click();
   await page.getByLabel("Analysis").selectOption("1");
-  await page.getByRole("button", { name: "Save the analysis" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator('[data-field="run-analysis"]')).toHaveText("Batch 3 quantification");
   // It takes the analysis's project, and keeps its number.
   await expect(page.locator('[data-field="run-project"]')).toHaveText("Tumour atlas");
-  await expect(page.getByRole("button", { name: "Change the project" })).toHaveCount(0);
   expect(page.url()).toBe(address);
   // Out again, so the other tests see analysis 1 as the fixture left it.
-  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByRole("button", { name: "Edit details" }).click();
+  await expect(page.getByLabel("Project")).toHaveCount(0);
   await page.getByLabel("Analysis").selectOption("");
-  await page.getByRole("button", { name: "Save the analysis" }).click();
-  await expect(page.locator('[data-field="run-analysis"]')).toHaveCount(0);
-  await page.getByRole("button", { name: "Change the project" }).click();
   await page.getByLabel("Project").selectOption("");
-  await page.getByRole("button", { name: "Save the project" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator('[data-field="run-analysis"]')).toHaveCount(0);
   await expect(page.locator('[data-field="run-project"]')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
@@ -93,13 +91,11 @@ test("an_analysis_page_starts_a_run_of_its_newest_pipeline_in_it", async ({ page
   await expect(page.locator('[data-field="run-analysis"]')).toHaveText("Batch 3 quantification");
   await expect(page.locator('[data-field="run-project"]')).toHaveText("Tumour atlas");
   // Out again, so the other tests see analysis 1 as the fixture left it.
-  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByRole("button", { name: "Edit details" }).click();
   await page.getByLabel("Analysis").selectOption("");
-  await page.getByRole("button", { name: "Save the analysis" }).click();
-  await expect(page.locator('[data-field="run-analysis"]')).toHaveCount(0);
-  await page.getByRole("button", { name: "Change the project" }).click();
   await page.getByLabel("Project").selectOption("");
-  await page.getByRole("button", { name: "Save the project" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator('[data-field="run-analysis"]')).toHaveCount(0);
   await expect(page.locator('[data-field="run-project"]')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
@@ -135,7 +131,8 @@ test("nothing_about_analyses_can_be_changed_without_allow_launch", async ({ page
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Batch 3 quantification");
   await expect(page.getByRole("button", { name: "Rename" })).toHaveCount(0);
   await page.goto(`${f.url_no_launch}/runs/fanout-draft-1`);
-  await expect(page.getByRole("button", { name: "Change the analysis" })).toHaveCount(0);
+  await expect(page.locator('[data-field="run-analysis"]')).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit details" })).toHaveCount(0);
 });
 
 test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async ({ page }) => {
@@ -171,9 +168,9 @@ test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async
   await expect(maker.locator('[data-field="producer-verdict"]')).toHaveText("Rejected: wrong annotation");
   await page.goto(`/runs/${run}`);
   // A run with a verdict stays in its analysis until the verdict is cleared.
-  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByRole("button", { name: "Edit details" }).click();
   await page.getByLabel("Analysis").selectOption("");
-  await page.getByRole("button", { name: "Save the analysis" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("clear its verdict");
   // Accepted instead, and the analysis's page shows it.
   await page.getByRole("button", { name: "Sign off" }).click();

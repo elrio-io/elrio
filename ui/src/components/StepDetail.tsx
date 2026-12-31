@@ -104,6 +104,7 @@ export function StepDetail({
   title,
   named = true,
   logLink = true,
+  state = true,
   numbers = {},
 }: {
   run: string;
@@ -118,26 +119,30 @@ export function StepDetail({
   named?: boolean;
   /** Off on the task's own page, which shows the log itself. */
   logLink?: boolean;
+  /** Its state and time: off on the task's own page, whose top has them. */
+  state?: boolean;
 }) {
   const from = s.reused_from && { run_id: s.reused_from, number: numbers[s.reused_from] };
   const live = s.state === "running" ? latest(s, reading) : undefined;
   const usage = s.attempts[s.attempts.length - 1]?.usage;
   return (
     <div data-step={named ? s.name : undefined} className="grid gap-2">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 empty:hidden">
         {title && <span className="font-mono font-semibold">{title}</span>}
-        <span data-field="state">
-          <Badge tone={toneOf(s.state)}>{stateWord(s.state)}</Badge>
-        </span>
+        {state && (
+          <span data-field="state">
+            <Badge tone={toneOf(s.state)}>{stateWord(s.state)}</Badge>
+          </span>
+        )}
         {from && (
           <span className="text-muted">
-            from{" "}
+            {state ? "from" : "Reused from"}{" "}
             <Link to={`${runAddress(from)}/steps/${stepPath(s.name)}`} className="font-mono text-link">
               {runName(from)}
             </Link>
           </span>
         )}
-        <span className="text-muted">{stepTime(s, now, reading)}</span>
+        {state && <span className="text-muted">{stepTime(s, now, reading)}</span>}
         {logLink && (
           <Link to={`/runs/${run}/steps/${stepPath(s.name)}`} className="ml-auto text-link">
             {s.failure ? "Full log" : "Log"}

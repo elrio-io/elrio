@@ -1922,6 +1922,15 @@ locations only, browsed through `GET /api/v1/folders`; leaving a field
 empty keeps the spec's own file. It sends the preview, shows problems by
 field, and starts with `started_by: {type: "web_page"}`, which `elrio run`
 records as `Actor::WebPage` (`--started-from-web`).
+`?like=<run>` fills it in from that run's view: the `s3://` locations of its
+samplesheets and files, and its analysis, project and title. A samplesheet built
+in the form (`<store>/samplesheets/<digest>.csv`) is read back and sent again
+as text, so it gets the same fingerprint. The pipeline's own files stay empty, and
+a file on a computer is named but not filled in. While the server can't be
+reached there is no form, because an empty one would start a run on the
+pipeline's own files. It never resumes the run, because
+work is reused only when someone asks for that
+([issue 138](https://github.com/elrio-io/elrio/issues/138)).
 
 **Tables built from a folder** (`engine::sheets`). A table opts in with
 `TableSpec.from_folder` (`FromFolder::Fastq`, `"fastq"`, the only kind),
@@ -2006,6 +2015,21 @@ at once. The list is a cache
 of the history and never a source: `the_kept_list_of_runs_says_what_the_whole_history_says`
 compares the two. The command line folds afresh each time.
 
+**Steps still to come** (`engine::planned`). The history names a task once it
+is ready to start. `RunView.planned` lists every step of the run's pipeline, in
+an order they can run in, from the snapshot in `PipelineRef.tree`, and counts
+each step's tasks from the names of the run's inputs, which contain the row
+(`samples/WT_REP1/fastq_1/0`). It is worked out when read and written nowhere,
+so runs from before it have it too. A step with `where` or `per` has no count, and nor has one over
+a table whose rows may name no file (no step that runs for every row needs
+one), because only the samplesheet says, and the file may have changed since.
+Such a step adds nothing to the total, as it may have no task, and
+`StepCounts.at_least` is true. The list is empty for a spec file run directly,
+and when the snapshot is gone. The engine keeps the specs it has read. A page
+or the list of runs waits at most 1 second for one that is still in the store,
+without holding the list's lock, and shows what the history says meanwhile;
+the read goes on, and a later answer has the steps.
+
 **Waiting for a machine.** `TaskStarted` is appended when a step is given to
 the queue, so the history cannot tell a step that waits from one that runs. A
 step is `queued` (`StepState::Queued`, "waiting for a machine") while its
@@ -2068,7 +2092,12 @@ a request naming an agent is refused until agents have keys). Then:
   It answers `202 LaunchWaiting { request, run_id, actions, summary,
   approve_with, approve_at }`, where `approve_at` is
   `/requests?request=<id>` on a server with logins. A summary names runs by
-  their number.
+  their number. The menu counts the waiting requests that this person may
+  answer, and asks for them every 10 seconds; an answer of 401 there leaves the
+  page alone, because it may hold a half-filled form. On the Requests page,
+  no row moves while someone reads it, or a click meant for one Approve would
+  land on another: requests that arrive wait behind a "Show 1 new request"
+  button, and one that is answered elsewhere keeps its height.
 - `Allowed`: appends `Allowed { … }` and starts the run (unreachable at the
   starting rules).
 
@@ -2579,8 +2608,8 @@ changes what a run computes or reuses.
   /api/v1/runs/{run}/analysis` (`RunAnalysis`); `LaunchRequest` and
   `LaunchStart` take `analysis`. `RunView`, `RunSummary` and `RunChanged`
   carry `analysis`. Pages: `/analyses` (list, and a form to add one) and
-  `/analyses/{n}`; the run page offers "Change the analysis", and hides
-  "Change the project" while the run is in one. MCP adds
+  `/analyses/{n}`; the run page's "Edit details" sets the analysis, and hides
+  the project while the run is in one. MCP adds
   `list_analyses`, `get_analysis`, `add_analysis`, `rename_analysis`,
   `file_analysis` and `file_run_in_analysis`; `list_runs` and
   `preview_launch` take `analysis`.

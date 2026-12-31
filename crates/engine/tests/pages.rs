@@ -537,3 +537,220 @@ async fn an_entry_with_an_old_time_does_not_hide_a_late_one() {
     held.commit().await.unwrap();
     assert_eq!(title().await.as_deref(), Some("Batch 6"));
 }
+
+/// The history of a run of `spec` that has started and named no step yet.
+async fn start_run_of(engine: &Engine, dir: &Path, spec: serde_json::Value) -> RunId {
+    use core_types::catalogue::{PipelineRef, PipelineSource};
+    let folder = dir.join(RunId::new().to_string());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("pipeline.json"), spec.to_string()).unwrap();
+    let (tree, _) = engine::catalogue::snapshot(engine.blobs(), &folder, dir)
+        .await
+        .unwrap();
+    let mut started = run_started();
+    if let Event::RunStarted {
+        pipeline_version,
+        bindings,
+        ..
+    } = &mut started
+    {
+        *pipeline_version = Some(PipelineRef {
+            name: None,
+            version: None,
+            tree,
+            source: PipelineSource::Local {
+                path: folder.display().to_string(),
+            },
+        });
+        for row in ["a", "b", "c"] {
+            let id = format!("samples/{row}/reads/0").parse().unwrap();
+            bindings.insert(id, format!("/{row}.fq"));
+        }
+    }
+    let run = RunId::new();
+    engine.log().run_alive(run, "o").await.unwrap();
+    engine.log().append(run, started).await.unwrap();
+    run
+}
+
+fn three_steps(for_each: serde_json::Value) -> serde_json::Value {
+    let step = |inputs: serde_json::Value| {
+        json!({
+            "env": { "process": {} }, "command": { "argv": ["true"] },
+            "inputs": inputs, "outputs": { "out": { "path": "out" } }
+        })
+    };
+    let mut count = step(json!({ "reads": { "from": "row.reads" } }));
+    count["for_each"] = for_each;
+    json!({
+        "scheme": 1,
+        "tables": { "samples": { "key": "sample", "files": ["reads"] } },
+        "steps": {
+            "all": step(json!({ "n": { "from": "steps.count[*].outputs.out", "stage_as": "n/{key}" } })),
+            "count": count,
+            "report": step(json!({ "n": { "from": "steps.all.outputs.out" } }))
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_run_says_which_steps_are_still_to_come() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let engine = engine(dir.path(), &db).await;
+    let lists = RunLists::settling_after(Duration::ZERO);
+    let run = start_run_of(&engine, dir.path(), three_steps(json!("samples"))).await;
+    // Nothing has started, and it is known to have 5 tasks.
+    let view = load_run(&engine, run).await.unwrap().unwrap();
+    assert!(view.steps.is_empty());
+    let planned: Vec<_> = view
+        .planned
+        .iter()
+        .map(|p| (p.name.as_str(), p.per_row, p.tasks))
+        .collect();
+    assert_eq!(
+        planned,
+        [
+            ("count", true, Some(3)),
+            ("all", false, Some(1)),
+            ("report", false, Some(1))
+        ]
+    );
+    let c = view.summary().steps;
+    assert_eq!((c.total, c.pending, c.at_least), (5, 5, false));
+
+    // One that starts is one fewer to come, and not one more.
+    let mut t = job(run);
+    t.step = "count[a]".parse().unwrap();
+    start_step(&engine, run, &t).await;
+    // Once it is lost, the list no longer keeps its steps, and says the same.
+    for lost in [false, true] {
+        if lost {
+            let lost = Event::RunLost {
+                host: "o".into(),
+                last_seen_ms: 1,
+            };
+            engine.log().append(run, lost).await.unwrap();
+        }
+        let page = load_run(&engine, run).await.unwrap().unwrap().summary();
+        let c = &page.steps;
+        assert_eq!((c.total, c.pending, c.running), (5, 4, 1), "lost: {lost}");
+        assert_eq!(list(&lists, &engine).await[0], page, "lost: {lost}");
+    }
+}
+
+#[tokio::test]
+async fn a_run_whose_number_of_tasks_is_not_known_says_at_least() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let engine = engine(dir.path(), &db).await;
+    let some = json!({ "table": "samples", "where": { "status": "1" } });
+    let run = start_run_of(&engine, dir.path(), three_steps(some)).await;
+    let c = load_run(&engine, run)
+        .await
+        .unwrap()
+        .unwrap()
+        .summary()
+        .steps;
+    // The two steps that run once, and none of the other: it may have none.
+    assert_eq!((c.total, c.at_least), (2, true));
+}
+
+#[tokio::test]
+async fn a_run_whose_pipeline_is_gone_still_has_a_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let engine = engine(dir.path(), &db).await;
+    let run = start_run_of(&engine, dir.path(), three_steps(json!("samples"))).await;
+    let blobs = dir.path().join("store/cas");
+    std::fs::rename(&blobs, dir.path().join("gone")).unwrap();
+    std::fs::create_dir(&blobs).unwrap();
+    let view = load_run(&engine, run).await.unwrap().unwrap();
+    assert!(view.planned.is_empty());
+    assert_eq!(list(&RunLists::default(), &engine).await[0].steps.total, 0);
+}
+
+/// Where the snapshot of the only pipeline in the store is kept.
+fn snapshot_of(view: &engine::view::RunView, dir: &Path) -> std::path::PathBuf {
+    let hex = view.pipeline_version.as_ref().unwrap().tree.to_hex();
+    let mut look = vec![dir.join("store/cas")];
+    while let Some(d) = look.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                look.push(p);
+            } else if p.to_string_lossy().replace('/', "").ends_with(&hex) {
+                return p;
+            }
+        }
+    }
+    panic!("no snapshot in the store")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_does_not_answer_holds_up_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let other = engine(dir.path(), &db).await;
+    let run = start_run_of(&other, dir.path(), three_steps(json!("samples"))).await;
+    let snapshot = snapshot_of(&load_run(&other, run).await.unwrap().unwrap(), dir.path());
+    let bytes = std::fs::read(&snapshot).unwrap();
+    // Whoever opens a named pipe waits until something is written to it.
+    std::fs::remove_file(&snapshot).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&snapshot)
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    let engine = engine(dir.path(), &db).await;
+    let lists = RunLists::settling_after(Duration::ZERO);
+    let first = async {
+        let runs = list(&lists, &engine).await;
+        (std::time::Instant::now(), runs)
+    };
+    let second = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let failed = RunFilter {
+            state: Some(engine::view::RunState::Failed),
+            ..RunFilter::default()
+        };
+        lists.list(&engine, None, 50, &failed).await.unwrap();
+        std::time::Instant::now()
+    };
+    let both = async { tokio::join!(first, second) };
+    let answered = tokio::time::timeout(Duration::from_secs(20), both).await;
+    // It is let go however this ends: a test cannot end with a file half open.
+    let write = std::thread::spawn(move || std::fs::write(&snapshot, bytes));
+    let ((first_at, runs), second_at) = answered.expect("the list waits for the store");
+    assert_eq!(runs[0].steps.total, 0, "it is not known yet");
+    assert!(second_at < first_at, "one reader held up another");
+    write.join().unwrap().unwrap();
+    // The answer that came late is used.
+    for _ in 0..100 {
+        if list(&lists, &engine).await[0].steps.total == 5 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the list never counted the steps to come");
+}
+
+#[tokio::test]
+async fn a_store_that_was_away_once_is_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = testkit::fresh_db();
+    let other = engine(dir.path(), &db).await;
+    let run = start_run_of(&other, dir.path(), three_steps(json!("samples"))).await;
+    let snapshot = snapshot_of(&load_run(&other, run).await.unwrap().unwrap(), dir.path());
+    // A folder where the file was: it opens, and reading it fails.
+    let aside = dir.path().join("aside");
+    std::fs::rename(&snapshot, &aside).unwrap();
+    std::fs::create_dir(&snapshot).unwrap();
+    let engine = engine(dir.path(), &db).await;
+    let lists = RunLists::settling_after(Duration::ZERO);
+    assert_eq!(list(&lists, &engine).await[0].steps.total, 0);
+    std::fs::remove_dir(&snapshot).unwrap();
+    std::fs::rename(&aside, &snapshot).unwrap();
+    assert_eq!(list(&lists, &engine).await[0].steps.total, 5);
+}
