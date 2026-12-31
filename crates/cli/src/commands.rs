@@ -218,7 +218,7 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
             None => {
                 // The command line on the server sees every project.
                 let filter = engine::view::RunFilter {
-                    project: project.clone(),
+                    projects: project.clone().into_iter().collect(),
                     analysis,
                     ..Default::default()
                 };
@@ -1535,7 +1535,7 @@ async fn runs(
         Some(s) => Runs::Through(s),
         None => Runs::Here(Box::new(open_engine(cli, 1).await?)),
     };
-    if let Some(p) = &filter.project {
+    if let Some(p) = filter.projects.first() {
         let exists = match &from {
             Runs::Through(s) => s
                 .get::<Vec<engine::projects::ProjectView>>(&["projects"], &[])

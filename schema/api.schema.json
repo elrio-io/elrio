@@ -5699,7 +5699,7 @@
       ]
     },
     "RunCounts": {
-      "description": "How many runs stand at each state.",
+      "description": "How many runs there are, by each thing that a list of them can be narrowed\nby. Each is counted as if nothing were asked of that thing itself, so that\nit says how many runs another choice would give.",
       "type": "object",
       "properties": {
         "cancelled": {
@@ -5714,17 +5714,58 @@
           "type": "integer",
           "format": "int64"
         },
+        "pipelines": {
+          "description": "By the pipeline's name, whatever version is asked for.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "projects": {
+          "description": "By project key, with `-` for runs in no project.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
         "running": {
           "type": "integer",
           "format": "int64"
+        },
+        "sign_offs": {
+          "description": "By sign-off: `accepted`, `rejected`, `superseded`, or `none`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "started_by": {
+          "description": "By who started them, by the keys of [`crate::run_filter::RunStarter`].",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          }
         },
         "succeeded": {
           "type": "integer",
           "format": "int64"
         },
         "total": {
+          "description": "Those at any state.",
           "type": "integer",
           "format": "int64"
+        },
+        "versions": {
+          "description": "By version, when a pipeline is asked for.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "required": [
@@ -5733,7 +5774,12 @@
         "succeeded",
         "failed",
         "cancelled",
-        "lost"
+        "lost",
+        "sign_offs",
+        "projects",
+        "pipelines",
+        "versions",
+        "started_by"
       ]
     },
     "RunFailure": {

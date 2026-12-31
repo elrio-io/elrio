@@ -712,7 +712,7 @@ async fn a_store_that_does_not_answer_holds_up_nobody() {
     let second = async {
         tokio::time::sleep(Duration::from_millis(100)).await;
         let failed = RunFilter {
-            state: Some(engine::view::RunState::Failed),
+            states: vec![engine::view::RunState::Failed],
             ..RunFilter::default()
         };
         lists.list(&engine, None, 50, &failed).await.unwrap();

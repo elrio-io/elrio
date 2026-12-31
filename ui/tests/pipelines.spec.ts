@@ -42,10 +42,12 @@ test("each_pipeline_leads_to_the_list_of_its_runs", async ({ page }) => {
   const runs = Number(await wide.locator('[data-field="runs"]').textContent());
   await wide.getByRole("link", { name: "View runs of wide" }).click();
   await expect(page).toHaveURL(/\/\?pipeline=wide$/);
-  await expect(page.getByLabel("Pipeline", { exact: true })).toHaveValue("wide");
+  const filters = page.getByRole("search", { name: "Filter the runs" });
+  await expect(filters.getByRole("button", { name: "Pipeline: wide" })).toBeVisible();
   await expect(page.locator("[data-run]")).toHaveCount(runs);
   // The list can be narrowed further, or widened to every pipeline.
-  await page.getByLabel("Pipeline", { exact: true }).selectOption("");
+  await filters.getByRole("button", { name: "Pipeline: wide" }).click();
+  await filters.getByLabel(/^wide/).uncheck();
   await expect(page.locator(`[data-run="${fixture().runs.ok}"]`)).toBeVisible();
 });
 
@@ -54,7 +56,8 @@ test("a_pipeline_that_never_ran_leads_to_a_list_that_says_so", async ({ page }) 
   const gated = page.locator('[data-pipeline="gated"]');
   await expect(gated.locator('[data-field="last-run"]')).toHaveText("Never");
   await gated.getByRole("link", { name: "View runs of gated" }).click();
-  await expect(page.getByLabel("Pipeline", { exact: true })).toHaveValue("gated");
+  await expect(page.getByRole("button", { name: "Pipeline: gated" })).toBeVisible();
+  await expect(page.getByText("No runs match these filters.")).toBeVisible();
   await expect(page.locator("[data-run]")).toHaveCount(0);
 });
 
@@ -153,12 +156,14 @@ test("a_pipelines_runs_are_only_its_own_and_can_be_narrowed", async ({ page }) =
   // The list's own version filter, and not the page's version. It offers the
   // versions that have runs: the fixture's own run is of a draft.
   const filters = page.getByRole("search", { name: "Filter the runs" });
-  await filters.getByLabel("Version").selectOption("draft");
+  await filters.getByRole("button", { name: /^Version/ }).click();
+  await filters.getByLabel(/^draft/).check();
   await expect(page).toHaveURL(/tab=runs&version=draft$/);
-  await expect(page.getByRole("button", { name: /Version: draft/ })).toBeVisible();
+  await expect(filters.getByRole("button", { name: /^Version: draft/ })).toBeVisible();
   await expect(page.locator('[data-run] [data-field="pipeline"]').first()).toHaveText("draft");
   // Taking every filter off leaves the pipeline's runs.
-  await filters.getByLabel("Status").selectOption("failed");
+  await filters.getByRole("button", { name: /^Status/ }).click();
+  await filters.getByLabel(/^Failed/).check();
   await page.getByRole("button", { name: "Clear all" }).click();
   await expect(page).toHaveURL(/\?tab=runs$/);
   await expect(page.locator('[data-field="number"]').first()).toContainText("FANOUT");

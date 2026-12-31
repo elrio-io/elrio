@@ -10,6 +10,48 @@ tests run every command on this page and compare what it prints, so the output
 you see is real. A `…` stands for text that changes from run to run, or that we
 cut short.
 
+## Why the web UI and the engine are one program
+
+The person who started elrio had built a web UI around a workflow engine
+several times, for different teams. Each time, the lab needed much the
+same thing. Pick a folder of FASTQ files, check the samplesheet before
+spending money on a run, then open the report when it's ready.
+
+That web UI comes with elrio, even on your laptop. And because elrio also
+runs the steps and manages the machines, you can follow a failed sample
+all the way down to the worker. Did the script exit with an error? Did it
+run out of memory? Did AWS take the machine back?
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/failed-step-dark.png">
+  <img width="720" src="images/failed-step-light.png" alt="The page of a failed step for the sample kidney_2: its peak memory, the error that its two read files hold different numbers of reads, and its log.">
+</picture>
+
+The samples in this picture are made up, and small stand-in programs take the
+place of the real tools.
+
+A coding agent gets the benefit of that integration too. Ask it to
+investigate the failed sample and it can read the step's log and memory
+measurements alongside the code it's helping you change. It can link you
+to the same evidence in your browser. When you're ready to test the fix,
+elrio can tell you which work you'd have to repeat.
+
+## Why a pipeline is a JSON file
+
+Suppose you change the color of a plot. You know you shouldn't have to
+process every sample again. How does elrio know?
+
+The pipeline file tells elrio which files each step reads and writes.
+It can draw the graph before a run starts and show you how far a change
+could travel. If a step produces the same files as before, the next step
+may be able to reuse its old results too.
+
+You can write the file yourself or ask a coding agent to draft it. Both
+can check it against the [schema](../schema/spec.schema.json). The trade-off
+is that JSON gets verbose and has no comments. We keep the analysis itself
+in ordinary scripts. [Write a pipeline](writing-pipelines.md) walks
+through a complete example.
+
 ## A pipeline becomes a plan
 
 A pipeline file says which program each step runs, on which files, with which

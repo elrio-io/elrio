@@ -2868,15 +2868,50 @@ export interface Outside {
   memory_mb?: [unknown, unknown] | null;
 }
 /**
- * How many runs stand at each state.
+ * How many runs there are, by each thing that a list of them can be narrowed
+ * by. Each is counted as if nothing were asked of that thing itself, so that
+ * it says how many runs another choice would give.
  */
 export interface RunCounts {
   cancelled: number;
   failed: number;
   lost: number;
+  /**
+   * By the pipeline's name, whatever version is asked for.
+   */
+  pipelines: {
+    [k: string]: number;
+  };
+  /**
+   * By project key, with `-` for runs in no project.
+   */
+  projects: {
+    [k: string]: number;
+  };
   running: number;
+  /**
+   * By sign-off: `accepted`, `rejected`, `superseded`, or `none`.
+   */
+  sign_offs: {
+    [k: string]: number;
+  };
+  /**
+   * By who started them, by the keys of [`crate::run_filter::RunStarter`].
+   */
+  started_by: {
+    [k: string]: number;
+  };
   succeeded: number;
+  /**
+   * Those at any state.
+   */
   total: number;
+  /**
+   * By version, when a pipeline is asked for.
+   */
+  versions: {
+    [k: string]: number;
+  };
 }
 /**
  * The project to file a run in, or none when `project` is absent

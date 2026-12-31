@@ -93,11 +93,10 @@ test("the_pictures_in_the_readme", async ({ browser }) => {
   // One that is still running, with its first step done.
   await run(sam, "variants@2.1", { project: "LIVER" }, "Day 7 after surgery", "running");
   await jordan.goto("/");
-  await picture(jordan, "runs", [1280, 520], async () => {
+  await picture(jordan, "runs", [1280, 536], async () => {
     await expect(jordan.getByRole("search", { name: "Filter the runs" })).toBeInViewport();
     await expect(jordan.locator("[data-run]")).toHaveCount(5);
-    // Its filters are as wide as their longest choice, which the counts change.
-    await expect(jordan.getByRole("combobox", { name: "Status" })).toContainText("Failed (1)");
+    await expect(jordan.locator('[data-field="how-many"]')).toHaveText("5 runs");
     await expect(jordan.locator("[data-run]").first()).toContainText("8 of 17");
     await expect(jordan.locator("[data-run]").last()).toBeInViewport();
   });

@@ -325,7 +325,7 @@ impl Server {
         filter: &engine::view::RunFilter,
     ) -> Result<Vec<engine::view::RunSummary>> {
         let mut query: Vec<(&str, String)> = Vec::new();
-        if let Some(p) = &filter.project {
+        for p in &filter.projects {
             query.push(("project", p.to_string()));
         }
         if let Some(a) = filter.analysis {

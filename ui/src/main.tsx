@@ -12,7 +12,9 @@ const root = document.getElementById("root");
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <BrowserRouter>
+      {/* A box that is ticked to filter a list must show it at once: as a
+          transition, the address would change a moment after the press. */}
+      <BrowserRouter useTransitions={false}>
         <App />
       </BrowserRouter>
     </StrictMode>,

@@ -1271,6 +1271,7 @@ listed.
 | `react`, `react-dom` | The pages. |
 | `react-router` | Page addresses, and nested layouts later. Declarative mode only (routes, links, parameters), whose API has been stable since version 6 (2021); framework mode (loaders, actions, server rendering) is not used. |
 | `@tanstack/react-virtual` | Draws only the visible lines of a log, which can be a million lines (64 MiB). Headless: our code draws the lines, so it can be replaced inside one component, and the 64 MiB scrolling test says whether a replacement works. |
+| `@tanstack/react-table` | Works out which columns of a table show, which rows are ticked, the order and the page, in `ui/src/components/ui/DataTable.tsx` only. Headless: our code draws every cell, so it takes our look and accessibility, and can be replaced inside that one component. It adds about 14 KB of compressed JavaScript; the grids that draw themselves add 24 to 314 KB, bring their own look, and AG Grid and MUI X keep filters like ours for their paid editions. |
 | `@fontsource-variable/inter`, `@fontsource-variable/jetbrains-mono` | The interface's two fonts (Inter for text, JetBrains Mono for names and ids), as font files bundled into `ui/dist`, so that a self-hosted elrio never asks Google or any other site for them. Only files and CSS, no code; SIL Open Font License; about 300 KB of Latin subsets. |
 
 ## 14. Remote execution
@@ -1890,8 +1891,8 @@ for anything missing and 400 for a malformed id.
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/runs?before=&limit=&order=&state=` | `RunSummary[]`, newest first unless `order` says otherwise, paged, each with its counts of tasks; `state` lists only the runs that stand there now, such as `failed`, and the filters below narrow it further |
-| `GET /api/v1/runs/counts` | `RunCounts`: how many runs there are and at each state, since a page of the list cannot say; the same filters, but for `state` |
+| `GET /api/v1/runs?before=&skip=&limit=&order=&state=` | `RunSummary[]`, newest first unless `order` says otherwise, paged, each with its counts of tasks; `state` lists only the runs that stand there now, such as `failed`, and the filters below narrow it further |
+| `GET /api/v1/runs/counts` | `RunCounts`: how many runs there are, and how many each choice of a filter would give, since a page of the list cannot say; the same filters |
 | `GET /api/v1/runs/choices` | `RunChoices`: the pipelines, versions and people that the runs the caller sees can be narrowed to, with how many runs each version has had and when the last started |
 | `GET /api/v1/runs/{run}` | `RunView`; `order` has its steps in the order the history first names them, and `numbers` the numbers of the other runs it names, of those the caller sees |
 | `GET /api/v1/runs/{run}/graph` | `PipelineGraph` of the files that the run ran with, from its own snapshot; no nodes for a spec file run directly, or when the snapshot is gone |
@@ -2123,11 +2124,22 @@ files that were not a version), `sign_off`, `started_by`, `started_from` and
 `started_until` (milliseconds, the second not included), and `search`, which
 looks for the text as it is in a run's name, title and run id. A starter is
 named by a key such as `account:2` or `agent:claude-code`; an agent is one,
-whoever it acted for. `order` is `newest`, `oldest`, `longest` or `shortest`.
-By time taken, a run under way counts what it has taken so far, and a lost run,
-whose time is not known, comes last either way. The next page starts after
-`before`, whose place is worked out in the same statement, so that runs under
-way keep their order. The interface keeps the same choices in the page's
+whoever it acted for. `run` (a run id) asks for runs that are known already,
+such as the ticked ones on other pages, to see where they are now and whether
+they still fit the other filters. Each filter but the analysis, the dates and the search may
+be given several times (`state=failed&state=lost`), and a run must have one of
+its values. `GET /runs/counts` counts, for each filter, how many runs each of its
+values would give with the *other* filters as they are, so that a page can show
+the numbers beside the choices; versions are counted only when a pipeline is
+asked for, because versions of two pipelines have nothing to do with each other.
+`order` is a column (`name`, `title`, `pipeline`, `project`, `analysis`, `state`,
+`started_by`, `started`, `ended` or `took`), with a `-` before it for the largest
+first, and `-started` when left out. Runs without a value come last either way,
+and ties are newest first. By time taken, a run under way counts what it has
+taken so far, and a lost run has no value, because its time is not known. A
+program that reads every run goes on after `before`, whose place is worked out in
+the same statement, so that no run is missed or given twice while others start.
+The interface asks with `skip`, because its pages have numbers. The interface keeps the same choices in the page's
 address, as days and words (`ui/src/lib/runFilters.ts`), because "today" and
 where a day starts depend on the reader.
 
