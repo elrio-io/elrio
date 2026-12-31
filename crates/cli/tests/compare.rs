@@ -668,3 +668,17 @@ fn a_step_that_only_made_the_same_file_is_not_blamed_for_a_change() {
     let (_, c) = sb.compare(&a, &b);
     assert_eq!(c["steps"]["transform"].get("made_by"), None, "{c}");
 }
+
+#[test]
+fn different_memory_is_shown_for_a_step_that_failed() {
+    let sb = Sandbox::new();
+    let a = sb.run(&[]);
+    break_count(&sb);
+    let mut spec = sb.spec();
+    spec["steps"]["count"]["resources"] = json!({"cpus": 1, "memory_mb": 2048});
+    sb.set_spec(&spec);
+    let b = sb.run(&[]);
+    let (_, c) = sb.compare(&a, &b);
+    assert_eq!(c["steps"]["count"]["b_state"], "failed", "{c}");
+    assert_eq!(c["steps"]["count"]["outside"]["memory_mb"][1], 2048, "{c}");
+}

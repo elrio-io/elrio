@@ -133,6 +133,19 @@ test("a_step_that_gives_other_files_each_time_is_not_the_same", async ({ page })
   await expect(count.locator("[data-output]").getByRole("link")).toHaveCount(2);
 });
 
+test("a_row_that_gives_other_files_each_time_is_not_counted_as_the_same", async ({ page }) => {
+  await answers(page, {
+    compared: (c) => {
+      const [row] = Object.entries(c.steps).filter(([name]) => name.startsWith("trim["));
+      if (!row) throw new Error("no row of trim");
+      Object.assign(row[1], { status: "differs_though_nothing_changed" });
+      otherFiles(row[1]);
+    },
+  });
+  await page.goto(`/runs/${runAt("wide_ok")}/compare/${runAt("wide_failed")}`);
+  await expect(page.locator('[data-step="trim"] [data-field="rows"]')).toHaveText("95 of 96 rows the same");
+});
+
 test("a_step_in_only_one_run_made_no_different_files_but_the_runs_are_not_the_same", async ({ page }) => {
   await answers(page, { compared: (c) => Object.assign(step(c, "count"), { status: "only_in_a", b_state: undefined, outputs: {} }) });
   await page.goto(`/runs/${runAt("ok")}/compare/${runAt("reused")}`);
@@ -166,14 +179,17 @@ test("an_input_file_that_changed_is_among_what_went_in", async ({ page }) => {
 test("a_samplesheet_edited_in_place_is_not_said_to_be_the_same", async ({ page }) => {
   await answers(page, {
     compared: (c) => {
-      for (const s of Object.values(c.steps)) Object.assign(s, { status: "same", changes: [] });
+      // Such an edit nearly always changes a step too.
+      const [first] = Object.values(c.steps);
+      if (first) Object.assign(first, { status: "differs", changes: [{ type: "command" }] });
     },
     run: (v) => (v.samplesheets = { samples: "/data/samples.csv" }),
   });
   await page.goto(`/runs/${runAt("wide_ok")}/compare/${runAt("wide_failed")}`);
   await expect(page.locator('[data-field="not-compared"]')).toHaveText("elrio doesn't compare the rows of samplesheets, so they may differ too: samples.");
   await expect(page.locator('[data-field="same-inputs"]')).toHaveCount(0);
-  await expect(page.locator('[data-field="no-difference-found"]')).toHaveText("elrio found no input file and no setting that differs.");
+  await expect(page.locator('[data-field="no-difference-found"]')).toHaveText("elrio found no input file that differs. What changed in the steps is below.");
+  await expect(page.locator("main")).not.toContainText("The same files went into both");
 });
 
 test("a_setting_that_made_a_step_fail_is_shown", async ({ page }) => {

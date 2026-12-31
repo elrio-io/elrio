@@ -211,10 +211,10 @@ function WhatWentIn({ a, b, c, groups }: { a: RunView; b: RunView; c: RunCompari
   const inSteps = groups.some((g) => g.tasks.some(([, s]) => s.changes.length > 0));
   const nothing = samePlan(a, b)
     ? "The same files went into both, and every step had the same settings."
-    : inSteps
-      ? "The same files went into both. What changed is in the steps below."
-      : unknown.length > 0
-        ? "elrio found no input file and no setting that differs."
+    : unknown.length > 0
+      ? `elrio found no input file that differs.${inSteps ? " What changed in the steps is below." : ""}`
+      : inSteps
+        ? "The same files went into both. What changed is in the steps below."
         : "elrio found nothing here that differs, but the two runs did not have the same plan.";
   return (
     <Card title="What went in" flush>

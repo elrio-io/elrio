@@ -451,6 +451,14 @@ impl Engine {
                 b_from: rb.and_then(|r| r.from_run),
                 outside: None,
             };
+            // Also of a step that failed: it may have run out of memory.
+            c.outside = match (a.requested(&step), b.requested(&step)) {
+                (Some(x), Some(y)) if x != y => Some(Outside {
+                    cpus: (x.0 != y.0).then_some((x.0, y.0)),
+                    memory_mb: (x.1 != y.1).then_some((x.1, y.1)),
+                }),
+                _ => None,
+            };
             let (Some((ra, ma)), Some((rb, mb))) = (a.made(&step), b.made(&step)) else {
                 c.status = match (a_state, b_state) {
                     // A decision left it out of both.
@@ -490,13 +498,6 @@ impl Engine {
                 StepStatus::Reused
             } else {
                 StepStatus::Same
-            };
-            c.outside = match (a.requested(&step), b.requested(&step)) {
-                (Some(x), Some(y)) if x != y => Some(Outside {
-                    cpus: (x.0 != y.0).then_some((x.0, y.0)),
-                    memory_mb: (x.1 != y.1).then_some((x.1, y.1)),
-                }),
-                _ => None,
             };
             steps.insert(step, c);
         }
@@ -710,6 +711,20 @@ mod tests {
             months[(m - 1) as usize]
         );
         assert_eq!(warnings_for(asctime.as_bytes(), now).len(), 1);
+    }
+
+    #[test]
+    fn runs_that_may_have_more_steps_are_not_the_same() {
+        let (a, b) = (RunId::new(), RunId::new());
+        let mut report = CompareReport {
+            a,
+            b,
+            steps: BTreeMap::new(),
+            may_have_more: BTreeSet::new(),
+        };
+        assert!(report.same());
+        report.may_have_more.insert(b);
+        assert!(!report.same());
     }
 
     #[test]
