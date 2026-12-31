@@ -30,7 +30,8 @@ export interface RunShape {
   /** Every task, by group order, then key. */
   ordered: StepView[];
   failed: StepView[];
-  /** Groups none of whose steps ran because an earlier one failed. */
+  /** Groups none of whose steps ran because an earlier one failed, and not
+   * because an input could not be copied. */
   skipped: string[];
 }
 
@@ -63,11 +64,26 @@ export function shapeOf(v: RunView | undefined): RunShape {
   const fanned = order.filter((g) => planned.find((p) => p.name === g)?.per_row ?? (groups.get(g) ?? []).some((s) => s.key != null));
   const ordered = order.flatMap((g) => groups.get(g) ?? []);
   const failed = ordered.filter((s) => s.state === "failed");
-  const skipped = order.filter((g) => allSkipped(groups.get(g) ?? []));
+  const skipped = order.filter((g) => {
+    const list = groups.get(g) ?? [];
+    return allSkipped(list) && !list.every((s) => missedInput(v, s));
+  });
   return { groups, order, totals, toCome, fanned, ordered, failed, skipped };
 }
 
-/** Whether a step did not run because an earlier one failed. */
+/** The input that could not be copied and so kept `s` from running, whether
+ * `s` reads it or a step before it does. */
+export function missedInput(v: RunView | undefined, s: StepView | undefined): string | undefined {
+  // Each step names the one before it, so this ends.
+  for (let at = s; at; ) {
+    const why = at.skipped;
+    if (why?.type === "input_failed") return why.source;
+    at = why?.type === "upstream_skipped" ? v?.steps[why.upstream] : undefined;
+  }
+  return undefined;
+}
+
+/** Whether none of a step's tasks ran. */
 export function allSkipped(tasks: StepView[]): boolean {
   return tasks.length > 0 && tasks.every((s) => s.state === "skipped");
 }

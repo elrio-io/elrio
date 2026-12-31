@@ -12,7 +12,7 @@ use core_types::exec::{CancellationToken, NoImages};
 use core_types::plan::Lockfile;
 use core_types::spec::Spec;
 use engine::resolve::{ResolveOptions, resolve};
-use engine::run::{Engine, EngineError};
+use engine::run::Engine;
 use executor_local::ProcessExecutor;
 use serde_json::{Value, json};
 
@@ -160,20 +160,20 @@ async fn source_changed_after_planning_is_rejected() {
     let env = Env::new().await;
     let lock = env.lock(&env.spec());
     std::fs::write(env.dir.path().join("data/words.txt"), "tampered\n").unwrap();
-    let err = env
+    let r = env
         .engine
         .run(&lock, CancellationToken::new())
         .await
-        .unwrap_err();
+        .unwrap();
+    assert_eq!(r.status, RunStatus::Failed);
+    assert!(r.executed().is_empty(), "nothing ran on the changed file");
+    let failed: Vec<_> = r.failed_inputs.values().collect();
     assert!(
         matches!(
-            err,
-            EngineError::SourceCopy {
-                cause: core_types::event::SourceFailure::Changed { .. },
-                ..
-            }
+            failed[..],
+            [core_types::event::SourceFailure::Changed { .. }]
         ),
-        "{err}"
+        "{failed:?}"
     );
 }
 
