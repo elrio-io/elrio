@@ -1,0 +1,187 @@
+# Look after elrio on AWS
+
+This page is for the admin of an elrio that was [set up on AWS](../deploy/aws/README.md). It
+shows how to change a setting, upgrade, get a deleted file back, and take elrio down.
+
+Each command here shows what it will do, and asks before it does it. If you gave `--region`
+or `--stack` when you set elrio up, give them here too.
+
+## Change a setting
+
+Give only the setting that changes. For example, to allow eight worker machines at once:
+
+```sh
+elrio cloud upgrade --max-workers 8
+```
+
+This also moves elrio to the newest release. To stay on yours, add `--version` with its
+number. [Every setting](../deploy/aws/README.md#every-setting) is in one table.
+
+## Upgrade
+
+First [update elrio on your own computer](update.md), and read there whether the new release
+needs anything from you. Then:
+
+```sh
+elrio cloud upgrade
+```
+
+elrio shows a preview like this one, and waits for your answer:
+
+```
+Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
+  elrio 0.3.0 → 0.4.0
+  AWS resource changes (2)   [~] Update in place 2
+    [~] Update in place  AWS::S3::Bucket  Store1D2A845B
+        VersioningConfiguration  (values hidden or unavailable)
+        LifecycleConfiguration  (values hidden or unavailable)
+    [~] Update in place  AWS::RDS::DBInstance  Db5D02A0A9
+        DeletionProtection  (values hidden or unavailable)
+  Stays as it is: people's accounts and the network.
+  The bucket starts keeping deleted and replaced files. AWS needs 15 minutes for
+  that, this once, and runs started until the upgrade is done wait.
+  The server machine stays; its pages are away for about 10 seconds.
+  1 run is in progress (RNASEQ-14): the upgrade waits for it to finish first.
+```
+
+The last lines say what your team will notice. The lines that start with a sign are the
+parts of the setup in AWS that change:
+
+| Sign | Meaning |
+|---|---|
+| `[+]` | Adds it |
+| `[-]` | Removes it |
+| `[~]` | Changes it. `may replace` means that AWS decides during the upgrade whether to make a new one |
+| `[!]` | Replaces it with a new one |
+| `[review access]` | Permissions or firewall rules change. It can mean more access or less, so look at these |
+
+elrio refuses an upgrade that would delete or replace your files, the database or people's
+accounts.
+
+Runs that are going usually carry on, and finish on the version they started with. The
+upgrade waits for them only if the server machine may be replaced, or if the bucket has to
+change as above. New runs then start when the upgrade is done.
+
+### If you have no web address
+
+[Open the tunnel](#open-elrio-without-a-web-address) first, sign in with
+`elrio login http://localhost:8080`, and add `--api http://localhost:8080` to
+`elrio cloud upgrade` and `elrio cloud down`.
+
+### If the server doesn't answer
+
+elrio normally asks the server whether you are an admin. If the server is broken, use:
+
+```sh
+elrio cloud upgrade --repair
+```
+
+Your rights in AWS then decide.
+
+## Get a deleted file back
+
+S3 keeps every deleted or replaced file for 90 days. After that it is gone. The old files
+cost as much as any others, about $23 a month for 1 TB.
+
+You need admin rights in the AWS account, because the `elrio-install` role can't do this.
+These commands bring back every deleted file of one run, and its logs:
+
+```sh
+BUCKET=<the install's bucket>
+RUN=<run ID>
+for prefix in "cas/runs/$RUN/" "cas/logs/$RUN/"; do
+  aws s3api list-object-versions --bucket "$BUCKET" --prefix "$prefix" \
+    --query 'DeleteMarkers[?IsLatest].[Key,VersionId]' --output text |
+  while read -r key version; do
+    [ "$key" = None ] && continue   # what aws prints when it finds none
+    aws s3api delete-object --bucket "$BUCKET" --key "$key" --version-id "$version"
+  done
+done
+```
+
+The bucket's name is `BucketName` under **Outputs** of the stack `Elrio`, in the
+CloudFormation console. S3 marks a file as deleted and keeps it, and the commands remove that
+mark. For all of elrio's files, use the one prefix `cas/`.
+
+If a file was replaced, open it in the S3 console, choose **Versions**, and delete the newest
+one. elrio never takes a replaced file for the right one, because it checks each file when it
+reads it.
+
+To delete something for good before the 90 days are over, such as a client's data, switch on
+**Show versions** in the S3 console and delete every version of it.
+
+The database has a backup of its own for each of the last 7 days, in the RDS console.
+
+## Take it down
+
+```sh
+elrio cloud down
+```
+
+This removes the server, the workers and the web address. Your files, the history of every
+run and people's accounts stay. The database still costs about $12 a month, and the files
+what they did before.
+
+It refuses while a run is going. `elrio cloud up` brings everything back as it was.
+
+### Delete everything
+
+elrio has no command for this, because a mistake couldn't be undone. Someone with admin
+rights does it in the AWS console:
+
+1. Run `elrio cloud down`.
+2. In RDS, take a last snapshot of the database if you might want its history. Then choose
+   **Modify**, switch off deletion protection, and delete the database.
+3. In CloudFormation, delete the stack `Elrio`.
+4. Delete what is left, if you are sure: the S3 bucket (empty it first with **Empty**, which
+   removes the old copies too), the user pool in Cognito, the database password in Secrets
+   Manager, and the stack `elrio-install-role`.
+
+`scripts/strays.sh` (below) lists anything that is still there.
+
+## Scripts for looking inside
+
+They need the AWS command line and a copy of elrio's repository:
+
+```sh
+git clone https://github.com/elrio-io/elrio.git
+cd elrio/deploy/aws
+cp settings.example.env settings.env
+```
+
+Write your AWS profile, region and install name in `settings.env`. Then run any of these from
+that folder:
+
+| Command | What it does |
+|---|---|
+| `scripts/ui.sh` | [Opens elrio through a tunnel](#open-elrio-without-a-web-address) |
+| `scripts/orch.sh 'elrio status'` | Runs a command on the server |
+| `scripts/workers.sh 2` | Starts two workers by hand. `0` ends them all |
+| `scripts/strays.sh` | Lists what AWS still has under elrio's name |
+| `python3 scripts/rotate-db-password.py` | Gives the database a new password |
+
+### Open elrio without a web address
+
+First install the [Session Manager
+plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
+for the AWS command line. Then, in the folder above:
+
+```sh
+scripts/ui.sh
+```
+
+Leave it running, and open http://localhost:8080. Everyone who uses elrio this way needs the
+scripts and a login to your AWS account.
+
+### Change the database's password
+
+Do this if someone may have seen it. The script needs admin rights and refuses to start while
+a run is going. It never shows the password. If it stops halfway, run it again.
+
+## Limits of the worker machines
+
+- Workers are spot machines, which AWS sells for less and can take back at any time. elrio
+  then [runs the step again](failed-runs.md) on another one.
+- A worker takes no new steps after 24 hours, and is ended after three days even if a step is
+  still running. Otherwise a step that hangs would cost money until somebody noticed. A step
+  that needs more than about two days may not finish.

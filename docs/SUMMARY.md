@@ -27,6 +27,7 @@
 
 - [Set up elrio on AWS](../deploy/aws/README.md)
 - [Let people sign in](sign-in.md)
+- [Look after elrio on AWS](look-after-aws.md)
 - [Update elrio](update.md)
 
 # Look something up

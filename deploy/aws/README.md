@@ -1,277 +1,184 @@
-# elrio on AWS
+# Set up elrio on AWS
 
-This page sets up elrio in your own AWS account, so that pipelines run on machines
-there and your team shares one server. You run three commands from your laptop:
+At the end of this page your team has its own elrio server, in your own AWS account, and
+has run a first pipeline on it. It takes about an hour, and 20 minutes of that is waiting
+for AWS.
 
-```sh
-elrio cloud up        # set it up
-elrio cloud upgrade   # move to a new version, or change a setting
-elrio cloud down      # take the machines down, and keep the data
-```
-
-Each says what it is going to do and asks before it does it. `up` also says what it
-costs.
-
-Your data stays in your account. elrio's makers have no access to it.
+We use elrio on AWS ourselves, but we haven't yet tried this page from start to finish on
+an account that never had elrio. If a step goes wrong, please [open an
+issue](https://github.com/elrio-io/elrio/issues).
 
 ## What you get, and what it costs
 
 | | Cost |
 |---|---|
-| A small server machine, for the web pages and for starting runs | About $35 a month |
-| A Postgres database, for the history and the queue | About $12 a month |
-| An S3 bucket for all files | About $2.30 a month for each 100 GB |
-| Worker machines with 8 CPUs and 32 GB, only while there is work | Nothing when idle |
-| A web address, if you want one | About $18 to $25 a month |
+| A small server, for the web pages and for starting runs | About $35 a month |
+| A database, for the history of every run | About $12 a month |
+| A web address, if you want one | About $20 a month |
+| Storage (S3) for all your files | About $2.30 a month for each 100 GB |
+| Worker machines that run the steps, with 8 processors and 32 GB of memory | About $0.20 an hour for each, and nothing when idle |
 
-Workers are spot machines, which AWS sells for much less and can take back at any time.
-elrio starts them when steps are waiting, four at most unless you raise the limit, and
-each ends itself after 15 minutes with nothing to do. AWS emails you when the month's
-cost reaches 50, 80 and 100% of a budget you set.
+elrio starts workers when steps are waiting, and each one ends itself after 15 minutes with
+nothing to do. There are never more than four, unless you raise the limit. AWS emails you
+when the month's cost reaches 50, 80 and 100% of a budget that you set.
 
-A worker takes no new steps after 24 hours, and is ended after three days even if a step
-is still running. Without a limit, a step that hangs would cost money until somebody
-noticed. A step that needs more than two days or so may not finish.
+Everything stays in your account. elrio's makers can't see it.
 
-## Set it up
+## What you need
 
-You need elrio on your laptop, an AWS login that the AWS command line can use
-(`AWS_PROFILE`), and someone with admin rights in the AWS account for the first step.
+- elrio on your computer ([step 1 here](../../docs/first-pipeline.md#1-install-elrio))
+- The [AWS command line](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html),
+  signed in to your account. `aws sts get-caller-identity` prints the account's number if it
+  works
+- For step 1, someone with admin rights in the AWS account
 
-### The elrio-install role
+## 1. Make the elrio-install role
 
-elrio never gets admin rights. It works through one role, `elrio-install`, which an admin
-makes once per account from [install-role.json](install-role.json). The file is short, so
-your IT team can read it first.
+elrio never gets admin rights in your account. It works through a role, which is a set of
+permissions that an admin makes once. The admin runs:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/elrio-io/elrio/main/deploy/aws/install-role.json
-aws cloudformation deploy --stack-name elrio-install-role \
+aws cloudformation deploy --stack-name elrio-install-role --region us-east-1 \
   --template-file install-role.json --capabilities CAPABILITY_NAMED_IAM
 ```
 
+It has worked when the last line says `Successfully created/updated stack -
+elrio-install-role`.
+
 The role can set up and change elrio. It can't delete your files, your database or your
-accounts, and it can't make anyone an admin. That way a bug in elrio, or a mistake by
-whoever runs it, can't destroy your results.
+accounts, and it can't make anyone an admin. Your IT team can read
+[the file](install-role.json) first.
 
-Anyone in the account who is allowed to assume the role can use it. To name one user or
-role, add `--parameter-overrides TrustedPrincipal=<their ARN>`.
+Anyone in the account whose own permissions let them assume the role can use it. To allow
+only one user or role, add `--parameter-overrides TrustedPrincipal=<their ARN>`.
 
-### Start it
+## 2. Choose how people reach it
+
+**With a web address,** such as `https://elrio.lab.example.com`, people open elrio like any
+other site. Only the internet addresses that you list can reach it. This is the easier way
+for a team.
+
+**Without one,** nothing can reach elrio from the internet. Each person opens [a
+tunnel](../../docs/look-after-aws.md#open-elrio-without-a-web-address) from their own
+computer. You can skip the rest of this step, and add an address later.
+
+For an address, AWS has to manage the names under a domain of yours. Use a part of the
+domain that nothing else uses, such as `lab.example.com`, so that your website and email
+aren't affected:
+
+```sh
+aws route53 create-hosted-zone --name lab.example.com --caller-reference elrio-1
+```
+
+The answer lists four name servers under `NameServers`. Where you manage `example.com`, add
+an `NS` record for `lab` with those four. Go on when this command lists the same four:
+
+```sh
+dig +short NS lab.example.com
+```
+
+Then find the internet address that your office or VPN uses, for example at
+https://checkip.amazonaws.com. You need it in the next step.
+
+## 3. Start it
+
+Put in your own region, email addresses and web address:
 
 ```sh
 elrio cloud up --region us-east-1 \
   --alert-email alerts@example.com \
-  --admin-email ada@example.com --admin-name "Ada Lovelace"
+  --admin-email ada@example.com --admin-name "Ada Lovelace" \
+  --address elrio.lab.example.com --allow-from 203.0.113.7,198.51.100.0/24
 ```
 
-This takes about 20 minutes, most of it spent waiting for the database. The admin gets an
-email from AWS with a first password.
+Leave out the last line if you don't want a web address. `--allow-from` is the list of
+internet addresses that can reach elrio. We ask for it because elrio [hasn't had an
+independent security review](../../SECURITY.md) yet.
+
+elrio shows what it will make and what that costs, and asks before it does anything:
+
+```
+Set up elrio 0.4.0 as the install Elrio in us-east-1:
+  a private network, a bucket for every input, result and log,
+  a database for every run's history (backed up daily),
+  sign-ins for people, a server machine, and workers that start
+  as work arrives (at most 4) and end themselves when idle.
+  …
+```
+
+After you agree, it takes about 20 minutes. At the end it says `is up at` and the address.
+
+## 4. Sign in
+
+The admin gets an email from AWS, called "Your elrio login", with a first password. Open the
+web address, sign in with it, and choose a password of your own.
+
+Then connect your terminal:
+
+```sh
+elrio login https://elrio.lab.example.com
+```
+
+If you have no web address, [open the
+tunnel](../../docs/look-after-aws.md#open-elrio-without-a-web-address) first. Then use
+`http://localhost:8080` here and in step 5.
+
+## 5. Run a first pipeline
+
+This adds a small example that counts sequencing reads. The server fetches it from elrio's
+own repository:
+
+```sh
+elrio pipelines add reads github.com/elrio-io/elrio//examples/reads@main \
+  --version 1.0 --api https://elrio.lab.example.com
+```
+
+Your browser opens and asks you to approve it. Then open **Pipelines** in elrio, choose
+**reads** and press **New run**. The example brings its own data, so you don't have to fill
+in any files.
+
+The first run takes several minutes, because a worker machine has to start. When it says
+that it succeeded, open `reads.tsv` under **End results**:
+
+| sample | reads |
+|---|---|
+| kidney_1 | 143 |
+| liver_1 | 120 |
+| liver_2 | 95 |
+
+Your server works.
+
+## If something goes wrong
+
+| You see | What to do |
+|---|---|
+| `cannot work through the role …` | Step 1 isn't done in this AWS account, or you aren't allowed to use the role. Ask whoever did step 1 |
+| `no Route 53 hosted zone in this account holds …` | The address must be one part longer than the name in step 2: `elrio.lab.example.com` for `lab.example.com` |
+| It waits much longer than 20 minutes, with a web address | AWS is checking that the domain is yours. See if the `dig` command in step 2 lists the four name servers |
+| `is a setup that did not finish` | Someone with admin rights deletes the stack `Elrio` in the CloudFormation console. Then run step 3 again |
+| The web address doesn't load | Check that your internet address is in the `--allow-from` list |
+| A run waits, and its page says that AWS doesn't allow enough processors | New AWS accounts have a low limit. The page says what to ask AWS for |
+
+## Every setting
 
 | Setting | What it is | Unless you say otherwise |
 |---|---|---|
 | `--alert-email` | Who gets emails about the budget | You have to give it |
 | `--admin-email`, `--admin-name` | The first admin | You have to give them |
+| `--region` | Where in the world it runs | The region of your AWS profile |
+| `--address`, `--allow-from` | The web address, and who can reach it | None |
 | `--max-workers` | The most worker machines at once | 4 |
-| `--budget-usd` | The monthly budget | 50 |
-| `--address`, `--allow-from` | A web address, and who can reach it | None |
-| `--public-data` | Public buckets that machines may read | `ngi-igenomes` |
+| `--budget-usd` | The monthly budget, in US dollars | 50 |
+| `--public-data` | Public S3 buckets that machines may read | `ngi-igenomes` |
 | `--logins` | Whether people have to sign in | `true` |
 | `--stack` | The install's name in AWS, starting with `elrio` | `Elrio` |
 
-The settings are kept in AWS with the install. To change one later, give only that one:
+You can [change them later](../../docs/look-after-aws.md#change-a-setting).
 
-```sh
-elrio cloud upgrade --max-workers 8
-```
+## Next
 
-If a new AWS account isn't allowed enough processors for one worker, the run's page says
-so and tells you what to ask AWS for.
-
-### A public address
-
-Without an address, nothing can reach elrio from the internet, and you open it through a
-tunnel (below). That is the safest way to start. For a team, an address such as
-`https://elrio.example.com` is easier.
-
-It needs a domain in Route 53 in the same account, and logins switched on. Make the
-domain's zone once, and point your domain at the four name servers it prints:
-
-```sh
-aws route53 create-hosted-zone --name example.com --caller-reference example-2027
-elrio cloud upgrade --address elrio.example.com --allow-from 203.0.113.7,198.51.100.0/24
-```
-
-Only the internet addresses in `--allow-from` can reach it. We ask you to list them
-because elrio [hasn't had an independent security review](../../SECURITY.md) yet.
-
-## Use it
-
-Open the address and sign in. Then connect your own computer:
-
-```sh
-elrio login https://elrio.example.com
-elrio pipelines add expression ./examples/expression --version 1.0
-```
-
-The second command adds a pipeline on your laptop. To add one to the server, put it in a
-git repository, and use the Pipelines page or `--api`:
-
-```sh
-elrio pipelines add rnaseq github.com/your-lab/pipelines//rnaseq@rnaseq-v1.0 \
-  --version 1.0 --api https://elrio.example.com
-```
-
-Next, [let people sign in](../../docs/sign-in.md), [share a
-pipeline](../../docs/share-a-pipeline.md) with them, or [connect an AI
-agent](../../docs/ai-agent.md).
-
-### A private repository
-
-The server needs a key to read a private repository. Make one that can only read:
-
-```sh
-ssh-keygen -t ed25519 -N '' -C elrio-pipelines -f pipelines-deploy-key
-aws secretsmanager create-secret --name elrio/pipelines-deploy-key \
-  --secret-string file://pipelines-deploy-key
-```
-
-Add `pipelines-deploy-key.pub` to the repository as a read-only deploy key, delete both
-files, and restart elrio with `scripts/orch.sh 'systemctl restart elrio-serve'`. Then name
-the pipeline as `git@github.com:your-lab/pipelines.git//rnaseq@rnaseq-v1.0`. Worker
-machines can read this key too.
-
-## Upgrade
-
-```sh
-elrio cloud upgrade
-```
-
-You have to be an admin of the install. It shows which version you are moving to, what
-changes in AWS, and which runs are going, and then asks. Usually the pages are away for
-about ten seconds.
-
-Read the preview before you confirm. Each line gives the AWS resource type and its
-name in the stack. `[+]` adds a resource, `[-]` removes one, `[~]` updates one and
-`[!]` replaces one. If AWS hasn't settled whether an update will replace a resource,
-look for `may replace`. For example, elrio waits for active runs to finish even if
-replacing the server is only a possibility. New runs wait until the upgrade finishes.
-
-When the bucket first starts keeping deleted and replaced files, elrio waits for
-active runs to finish and holds new runs while S3 takes 15 minutes to enable
-versioning. Later upgrades skip that wait if versioning is already enabled.
-
-Check lines marked `[review access]` for changes to permissions or firewall rules.
-The preview shows selected values such as ports, address ranges and security group IDs when AWS supplies
-them. It hides scripts, policy documents and other potentially sensitive values.
-A review flag alone doesn't tell you whether access will expand.
-
-Runs that are going carry on, and finish on the version they started with. If a run
-changed version halfway, you couldn't say which version made its results.
-
-Sometimes an upgrade has to replace the server machine. It then waits for runs to finish
-first, and AWS keeps the old machine until elrio answers on the new one. elrio refuses any
-upgrade that would replace or delete the bucket, the database or the accounts.
-
-If the server doesn't answer, elrio can't check that you are an admin, so it stops. Use
-`elrio cloud upgrade --repair` to go by your rights in AWS instead.
-
-## Take it down
-
-`elrio cloud down` removes the machines and the web address's load balancer. The files,
-the database and the accounts stay, and the database still costs about $12 a month.
-`elrio cloud up` brings everything back as it was.
-
-### Delete everything
-
-elrio has no command for this, because a mistake couldn't be undone. Someone with admin
-rights does it in the AWS console:
-
-1. Run `elrio cloud down`.
-2. In RDS, take a last snapshot of the database if you might want its history. Then
-   choose **Modify**, switch off deletion protection, and delete the database. AWS
-   refuses to delete it before that.
-3. In CloudFormation, delete the stack `Elrio`.
-4. Delete what is left, if you are sure: the S3 bucket (empty it first with **Empty**
-   in the S3 console, which removes the old copies too), the user pool in
-   Cognito, the database password in Secrets Manager, and the `elrio-install-role` stack.
-
-`scripts/strays.sh` lists anything that is still there.
-
-## Backups
-
-The database keeps a backup for each of the last 7 days. AWS also refuses to delete the
-database until someone switches off its deletion protection, so one wrong click can't
-remove the history of every run.
-
-Files in S3 aren't copied anywhere else. elrio doesn't change or delete your results, but
-someone with rights to the bucket could. The bucket therefore keeps an old copy of every
-file that is deleted or replaced, for 90 days. We chose 90 because a mistake with results
-that nobody opens often can go unnoticed for weeks. AWS charges for an old copy like for
-any other file: 1 TB deleted by mistake, or on purpose, costs about $23 a month until its
-90 days are over. elrio's own machines can't delete old copies.
-
-### Get a deleted file back
-
-It takes someone with admin rights in the AWS account, because the `elrio-install` role
-can't do it. When a file is deleted, S3 puts a mark on top of it, and removing the mark
-brings the file back. This does so for every deleted file of one run, and for its logs:
-
-```sh
-BUCKET=<the install's bucket>
-RUN=<run ID>
-for prefix in "cas/runs/$RUN/" "cas/logs/$RUN/"; do
-  aws s3api list-object-versions --bucket "$BUCKET" --prefix "$prefix" \
-    --query 'DeleteMarkers[?IsLatest].[Key,VersionId]' --output text |
-  while read -r key version; do
-    [ "$key" = None ] && continue   # what aws prints when it finds none
-    aws s3api delete-object --bucket "$BUCKET" --key "$key" --version-id "$version"
-  done
-done
-```
-
-The bucket's name is under **Outputs** in the CloudFormation console, as `BucketName`.
-For everything that elrio keeps, use the one prefix `cas/`.
-
-If a file was replaced, open it in the S3 console, choose **Versions**, and delete the
-newest one. elrio checks each file's fingerprint when it reads it, so it won't take a
-replaced file for the right one.
-
-To delete something for good before the 90 days are over, such as a client's data, switch
-on **Show versions** in the S3 console and delete every version of it.
-
-## When you need to look inside
-
-The scripts in `scripts/` are for whoever looks after the install. Clone this repository,
-and copy `settings.example.env` to `settings.env` with your AWS profile, region and
-install name.
-
-```sh
-scripts/ui.sh                             # open elrio at http://localhost:8080 through a tunnel
-scripts/orch.sh 'elrio status'            # run a command on the server machine
-scripts/workers.sh 2                      # start 2 workers by hand; 0 ends them all
-scripts/strays.sh                         # list what AWS still has under elrio's name
-python3 scripts/rotate-db-password.py     # give the database a new password
-```
-
-`ui.sh` needs the [Session Manager
-plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
-
-Change the password if someone may have seen it. The script needs admin rights, refuses to
-start while a run is going, never shows the password, and can be run again if it stops
-halfway.
-
-## Change the setup itself
-
-The setup is written with AWS CDK in `lib/`. The tests don't need an AWS account:
-
-```sh
-pnpm install
-pnpm test
-pnpm run template     # the template that each release carries
-```
-
-Two rules matter. The template has to stay under 51,200 bytes, because a larger one needs
-a bucket to upload it to before there is one. And a resource's logical ID can't change,
-because AWS would delete the old resource and make a new one. [ARCHITECTURE.md
-§14](../../ARCHITECTURE.md) has the details.
+- [Let people sign in](../../docs/sign-in.md), to add your colleagues
+- [Share a pipeline with your team](../../docs/share-a-pipeline.md), to add your own
+- [Look after elrio on AWS](../../docs/look-after-aws.md), for upgrades, deleted files and
+  taking it down
