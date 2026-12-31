@@ -2158,11 +2158,12 @@
           ]
         },
         {
-          "description": "Not to be used, for this reason.",
+          "description": "Not to be used, for this reason, or an empty one when none was\ngiven. It is always written: older versions can't read an event\nwithout it.",
           "type": "object",
           "properties": {
             "reason": {
-              "type": "string"
+              "type": "string",
+              "default": ""
             },
             "type": {
               "type": "string",
@@ -2171,8 +2172,7 @@
           },
           "additionalProperties": false,
           "required": [
-            "type",
-            "reason"
+            "type"
           ]
         },
         {

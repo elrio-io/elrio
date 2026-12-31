@@ -159,9 +159,14 @@ test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async
   await expect(page.locator('[data-field="run-verdict"]')).toHaveCount(0);
   await page.getByRole("button", { name: "Sign off" }).click();
   await page.getByLabel("Verdict").selectOption("rejected");
+  // A reason is not asked for, and can be added afterwards.
+  await page.getByRole("button", { name: "Save the verdict" }).click();
+  await expect(page.locator('[data-field="run-verdict"]')).toHaveText("Rejected by someone in the web UI");
+  await page.getByRole("button", { name: "Sign off" }).click();
+  await page.getByLabel("Verdict").selectOption("rejected");
   await page.getByLabel("Reason").fill("wrong annotation");
   await page.getByRole("button", { name: "Save the verdict" }).click();
-  await expect(page.locator('[data-field="run-verdict"]')).toHaveText("Rejected by someone on the web page: wrong annotation");
+  await expect(page.locator('[data-field="run-verdict"]')).toHaveText("Rejected by someone in the web UI: wrong annotation");
   // Wherever the run or its files are shown, it no longer looks fine.
   await page.locator('[data-step="count"] > button[aria-expanded]').click();
   const file = await page.locator('[data-step="count"] a', { hasText: "counts.txt" }).getAttribute("href");
@@ -180,7 +185,7 @@ test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async
   await page.getByRole("button", { name: "Sign off" }).click();
   await page.getByLabel("Verdict").selectOption("accepted");
   await page.getByRole("button", { name: "Save the verdict" }).click();
-  await expect(page.locator('[data-field="run-verdict"]')).toHaveText("Accepted by someone on the web page");
+  await expect(page.locator('[data-field="run-verdict"]')).toHaveText("Accepted by someone in the web UI");
   await page.goto(`/analyses/${number}`);
   await expect(page.locator(`[data-run="${run}"] [data-field="verdict"]`)).toHaveText("Accepted");
   expect(errors.filter((e) => !e.includes("409") && !e.includes("400"))).toEqual([]);

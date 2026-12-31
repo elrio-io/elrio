@@ -2644,8 +2644,8 @@ changes what a run computes or reuses.
   version.
 - **Sign-off** (§19 has who may). `Event::
   RunSignedOff { analysis, verdict, by }` is appended to the run's history;
-  `Verdict` is `Accepted`, `Rejected { reason }` (1 to 500 characters,
-  required), `Superseded { by_run: RunId }` or `Cleared`. The run's
+  `Verdict` is `Accepted`, `Rejected { reason }` (up to 500 characters,
+  written as `""` when none is given), `Superseded { by_run: RunId }` or `Cleared`. The run's
   verdict is its latest `RunSignedOff` (`Cleared` is none); `RunView` and
   `RunSummary` carry `verdict: Option<VerdictView { verdict, by, ts_ms }>`,
   so the analysis's page shows each run's. `EventLog::sign_off(run,
@@ -2655,12 +2655,12 @@ changes what a run computes or reuses.
   again appends nothing. `file_run` refuses moving a run with a verdict
   out of its analysis. `Action::SignOff` (`sign-off`): agents `Never`;
   roles launch and admin. `elrio runs
-  sign-off <run> (--accept | --reject REASON | --superseded-by RUN |
+  sign-off <run> (--accept | --reject [REASON] | --superseded-by RUN |
   --clear)` records `Operator`; `POST /api/v1/runs/{run}/sign-off`
   (`SignOff { verdict, by }`, answering `RunChanged`) records the caller, as
   other changes do, so without logins it is `Operator` or `WebPage`, and
   with logins the person. The run page shows the verdict and, for those
-  with `sign-off`, Accept, Reject (with a reason), Superseded by and
+  with `sign-off`, Accept, Reject (with a reason or without), Superseded by and
   Clear.
 - **Who sees which project** (step 5).
   `ProjectEvent` gains `MemberAdded { key, account, by }` and

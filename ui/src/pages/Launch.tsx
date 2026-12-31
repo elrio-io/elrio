@@ -859,7 +859,7 @@ function LaunchForm({
                 </Field>
               </div>
               <p className="text-ink-2">
-                The history will record that it was started from the web page. elrio checks every file once more before it starts, and the
+                The history will record that it was started from the web UI. elrio checks every file once more before it starts, and the
                 run's page opens.
               </p>
               {(preview.warnings ?? []).length > 0 && (

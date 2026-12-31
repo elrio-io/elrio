@@ -254,23 +254,24 @@ async fn only_a_run_that_succeeded_can_be_accepted() {
 }
 
 #[tokio::test]
-async fn a_rejection_needs_a_reason() {
+async fn a_rejection_may_leave_out_its_reason() {
     let log = setup().await;
     batch(&log).await;
     let r = succeeded_in_batch(&log).await;
-    for reason in ["", "   "] {
-        let err = log
-            .sign_off(
-                r,
-                Verdict::Rejected {
-                    reason: reason.into(),
-                },
-                None,
-            )
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("reason"), "{err}");
-    }
+    let rejected = |reason: &str| Verdict::Rejected {
+        reason: reason.into(),
+    };
+    assert!(log.sign_off(r, rejected("  "), None).await.unwrap());
+    assert_eq!(log.verdict(r).await.unwrap().unwrap().0, rejected(""));
+    // A program may leave it out. In the history it is there and empty,
+    // because older versions refuse an event without it.
+    let sent: Verdict = serde_json::from_str(r#"{ "type": "rejected" }"#).unwrap();
+    assert_eq!(
+        serde_json::to_string(&sent).unwrap(),
+        r#"{"type":"rejected","reason":""}"#
+    );
+    // A reason can be added later.
+    assert!(log.sign_off(r, rejected("swapped"), None).await.unwrap());
     let long = "x".repeat(501);
     assert!(
         log.sign_off(r, Verdict::Rejected { reason: long }, None)

@@ -745,8 +745,13 @@ mod tests {
 pub enum Verdict {
     /// These are the results to use. Only a run that succeeded.
     Accepted,
-    /// Not to be used, for this reason.
-    Rejected { reason: String },
+    /// Not to be used, for this reason, or an empty one when none was
+    /// given. It is always written: older versions can't read an event
+    /// without it.
+    Rejected {
+        #[serde(default)]
+        reason: String,
+    },
     /// Replaced by another run in the same analysis.
     Superseded { by_run: RunId },
     /// Back to no verdict.

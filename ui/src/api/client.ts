@@ -271,7 +271,7 @@ export async function previewLaunch(
   return { preview: (await res.json()) as LaunchPreview };
 }
 
-/** Starts a previewed launch, recorded as started from the web page, filed
+/** Starts a previewed launch, recorded as started from the web UI, filed
  * in an analysis (and so its project) or a project, with a title when given. */
 export async function startLaunch(
   preview: string,
@@ -523,7 +523,7 @@ export async function signOut(): Promise<void> {
 
 const FROM_THE_PAGE = { type: "web_page" } as const;
 
-/** Adds a project, recorded as done from the web page. */
+/** Adds a project, recorded as done in the web UI. */
 export async function addProject(name: string, key?: string): Promise<ProjectView> {
   const res = await postJson("/projects", { name, ...(key ? { key } : {}), by: FROM_THE_PAGE });
   if (!res.ok) throw await failure(res);

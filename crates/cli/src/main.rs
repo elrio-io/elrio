@@ -537,8 +537,9 @@ enum RunsAction {
         /// These are the results to use. Only a run that succeeded.
         #[arg(long)]
         accept: bool,
-        /// Not to be used, for this reason, such as "wrong annotation".
-        #[arg(long, value_name = "REASON")]
+        /// Not to be used, with a reason if you like, such as "wrong
+        /// annotation".
+        #[arg(long, value_name = "REASON", num_args = 0..=1, default_missing_value = "")]
         reject: Option<String>,
         /// Replaced by this run, in the same analysis.
         #[arg(long, value_name = "RUN")]
