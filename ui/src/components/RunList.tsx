@@ -5,42 +5,38 @@
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import {
+  allowed,
+  analysisAddress,
   countRuns,
+  fileRun,
+  getPermissions,
   listAccounts,
+  listAnalyses,
   listProjects,
   listRuns,
   projectAddress,
   runAddress,
   runChoices,
+  runKey,
   runName,
+  type ProjectView,
+  type RunCounts,
   type RunQuery,
   type RunSummary,
 } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
 import { agreedBy, day, dayOnly, duration, pipelineName, toneOf, toneOfVerdict, VERDICT, verdictWords, who } from "../lib/format";
-import { SIGN_OFF, STARTED, STATE, useRunFilters, type FilterName } from "../lib/runFilters";
+import { SIGN_OFF, STARTED, STATE, useRunFilters } from "../lib/runFilters";
+import { useOpen } from "../lib/useOpen";
 import { Loading, Problem } from "./common";
 import { NotUpdating } from "./NotUpdating";
-import { Applied } from "./ui/Applied";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
-import { Picker } from "./ui/Picker";
-import { ScrollTable } from "./ui/ScrollTable";
+import { DataTable, type DataColumn } from "./ui/DataTable";
+import { FilterMenu } from "./ui/FilterMenu";
 
-const LABEL: Record<FilterName, string> = {
-  search: "Search",
-  status: "Status",
-  pipeline: "Pipeline",
-  version: "Version",
-  project: "Project",
-  "sign-off": "Sign-off",
-  by: "Started by",
-  started: "Started",
-  from: "Started from",
-  to: "Started until",
-};
-const dateClass = "rounded-md border border-line-strong bg-surface px-2 py-1 text-sm text-ink";
+const dateClass = "min-w-0 rounded-md border border-line-strong bg-surface px-2 py-1 text-sm text-ink";
 
 function took(r: RunSummary, now: number): string {
   // A lost run never ended: how long it ran is not known.
@@ -48,11 +44,9 @@ function took(r: RunSummary, now: number): string {
   return duration((r.ended_ms ?? now) - r.started_ms);
 }
 
-/** How far a run got, such as "192 of 196 tasks, 3 failed"; nothing for one
- * that succeeded, because it did them all. */
-function progress(r: RunSummary): string | undefined {
+/** How far a run got, such as "192 of 196 tasks, 3 failed". */
+function progress(r: RunSummary): string {
   const s = r.steps;
-  if (r.state === "succeeded") return undefined;
   // Such as a run whose only step runs for some of its rows.
   if (s.total === 0 && s.at_least) return "Number of tasks not known yet";
   const parts = [`${s.done + s.reused} of ${s.at_least ? "at least " : ""}${s.total} ${s.total === 1 ? "task" : "tasks"}`];
@@ -61,45 +55,6 @@ function progress(r: RunSummary): string | undefined {
   if (s.failed) parts.push(`${s.failed} failed`);
   if (s.cancelled) parts.push(`${s.cancelled} cancelled`);
   return parts.join(", ");
-}
-
-/** How many more runs each press of the button shows. */
-const PAGE = 50;
-/** The most runs that the server sends at once. */
-const MOST = 200;
-
-/** The first `want` runs, in as many answers as that takes. */
-async function firstRuns(query: RunQuery, want: number, signal: AbortSignal) {
-  const runs = new Map<string, RunSummary>();
-  let last: string | undefined;
-  for (let asked = 0; asked < want; ) {
-    const limit = Math.min(MOST, want - asked);
-    const got = await listRuns({ ...query, before: last, limit }, signal);
-    // Ordered by time taken, a run can move between two answers.
-    for (const r of got) if (!runs.has(r.run_id)) runs.set(r.run_id, r);
-    if (got.length < limit) break;
-    asked += got.length;
-    last = got.at(-1)?.run_id;
-  }
-  return { want, runs: [...runs.values()] };
-}
-
-/** The runs that the query names: the first, and as many more as were asked
- * for. Each look asks for every run shown. Asking only for the newest left
- * the older rows out of date, and left out an older run that came to be at
- * the chosen state. */
-function useRuns(query: RunQuery) {
-  const key = `runs:${JSON.stringify(query)}`;
-  const [asked, setAsked] = useState({ key, want: PAGE });
-  const want = asked.key === key ? asked.want : PAGE;
-  const list = useFetch(key, (signal) => firstRuns(query, want, signal));
-  const { reload } = list;
-  useEffect(() => {
-    if (want > PAGE) reload();
-  }, [want, reload]);
-  const runs = list.data?.runs ?? [];
-  const showMore = () => setAsked({ key, want: Math.max(want, runs.length) + PAGE });
-  return { list, runs, showMore, busy: (list.data?.want ?? 0) < want };
 }
 
 /** Asks for what is typed once the typing pauses. */
@@ -146,6 +101,151 @@ function PipelineOf({ run: r }: { run: RunSummary }) {
   );
 }
 
+/** The columns, and those that show until a person chooses others. */
+const COLUMNS = ["title", "pipeline", "project", "state", "started_by", "started", "took", "analysis", "ended", "tasks"];
+const USUAL = ["title", "pipeline", "project", "state", "started_by", "started", "took"];
+const KEPT = "elrio.runs.columns";
+
+/** Which columns show, as this browser remembers it. */
+function useColumns() {
+  const [shown, setShown] = useState<string[]>(() => {
+    try {
+      const kept: unknown = JSON.parse(localStorage.getItem(KEPT) ?? "null");
+      return Array.isArray(kept) ? COLUMNS.filter((c) => kept.includes(c)) : USUAL;
+    } catch {
+      return USUAL;
+    }
+  });
+  const show = (columns: string[]) => {
+    setShown(columns);
+    try {
+      localStorage.setItem(KEPT, JSON.stringify(columns));
+    } catch {
+      // A browser that keeps nothing shows the usual ones next time.
+    }
+  };
+  return { shown, show };
+}
+
+/** The orders to choose from where there are no headers to press. */
+const ORDERS = [
+  { label: "Newest first", order: { by: "started", down: true } },
+  { label: "Oldest first", order: { by: "started", down: false } },
+  { label: "Longest first", order: { by: "took", down: true } },
+  { label: "Shortest first", order: { by: "took", down: false } },
+];
+
+/** What the button says of two dates, or of one. */
+function datesSaid(from: string, to: string): string | undefined {
+  if (from && to) return `${dayOnly(from)} to ${dayOnly(to)}`;
+  if (from) return `from ${dayOnly(from)}`;
+  return to ? `until ${dayOnly(to)}` : undefined;
+}
+
+const plural = (n: number) => `${n.toLocaleString("en-US")} ${n === 1 ? "run" : "runs"}`;
+const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+/** What became of moving runs, with a way back. */
+interface Moved {
+  words: string;
+  /** Each run that moved, and the project it was in. */
+  back?: { run: RunSummary; project: string }[];
+}
+
+/** What can be done with the ticked runs. */
+function WithTicked({
+  ticked,
+  projects,
+  mayMove,
+  onMoved,
+  onClear,
+}: {
+  ticked: RunSummary[];
+  projects: ProjectView[];
+  mayMove: boolean;
+  onMoved: (m: Moved) => void;
+  onClear: () => void;
+}) {
+  const { open, setOpen, box, button } = useOpen();
+  const [busy, setBusy] = useState(false);
+  // The one that ran first is on the left of the comparison.
+  const [a, b] = [...ticked].sort((x, y) => (x.started_ms ?? 0) - (y.started_ms ?? 0));
+  const move = async (project: string, name?: string) => {
+    setOpen(false);
+    setBusy(true);
+    onMoved(await moveRuns(ticked, () => project, name));
+    setBusy(false);
+  };
+  return (
+    <div role="group" aria-label="The ticked runs" className="flex flex-wrap items-center gap-2">
+      <span className="text-muted">{ticked.length} ticked</span>
+      {a && b && ticked.length === 2 ? (
+        <Button to={`${runAddress(a)}/compare/${runKey(b)}`}>Compare</Button>
+      ) : (
+        <Button disabled title="Tick two runs to compare them">
+          Compare
+        </Button>
+      )}
+      {mayMove && (
+        <div ref={box} className="relative">
+          <button
+            ref={button}
+            type="button"
+            aria-expanded={open}
+            disabled={busy}
+            onClick={() => setOpen(!open)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 py-1.5 font-medium text-ink hover:bg-subtle disabled:opacity-50"
+          >
+            {busy ? "Moving" : "Move to a project"} <span aria-hidden="true">▾</span>
+          </button>
+          {open && (
+            <ul aria-label="Projects" className="absolute left-0 z-30 mt-1 max-h-box w-64 overflow-y-auto rounded-lg border border-line-strong bg-surface p-1.5 shadow-lg">
+              {[...projects.map((p) => ({ key: p.key, name: p.name })), { key: "", name: undefined }].map((p) => (
+                <li key={p.key}>
+                  <button type="button" onClick={() => void move(p.key, p.name)} className="w-full rounded-md px-2 py-1.5 text-left wrap-anywhere hover:bg-subtle">
+                    {p.name ?? "No project"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      <Button variant="quiet" onClick={onClear}>
+        Untick
+      </Button>
+    </div>
+  );
+}
+
+/** Moves runs one by one, each to the project that `to` says, and says which
+ * could not be moved and why: a run in an analysis is in its project. */
+async function moveRuns(runs: RunSummary[], to: (r: RunSummary) => string, name?: string): Promise<Moved> {
+  const back: Moved["back"] = [];
+  const refused: { run: RunSummary; why: string }[] = [];
+  for (const run of runs) {
+    const project = to(run);
+    if ((run.project ?? "") === project) continue;
+    if (run.analysis != null) {
+      refused.push({ run, why: "" });
+      continue;
+    }
+    try {
+      await fileRun(run.run_id, project);
+      back.push({ run, project: run.project ?? "" });
+    } catch (e) {
+      refused.push({ run, why: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  const parts: string[] = [];
+  if (back.length) parts.push(name ? `Moved ${plural(back.length)} to ${name}.` : `Took ${plural(back.length)} out of ${back.length === 1 ? "its project" : "their projects"}.`);
+  const filed = refused.filter((r) => !r.why).map((r) => runName(r.run));
+  if (filed.length) parts.push(`${listed(filed)} stayed: a run in an analysis is in the analysis's project, so move the analysis.`);
+  for (const r of refused) if (r.why) parts.push(`${runName(r.run)} could not be moved: ${r.why}.`);
+  if (!parts.length) parts.push(name ? `${runs.length === 1 ? "It is" : "They are"} in ${name} already.` : `${runs.length === 1 ? "It is" : "They are"} in no project already.`);
+  return { words: parts.join(" "), back: back.length ? back : undefined };
+}
+
 export function RunList({
   project,
   analysis,
@@ -165,20 +265,33 @@ export function RunList({
    * for one that can't be chosen. */
   choose?: (r: RunSummary) => string | undefined;
 }) {
-  const { filters: f, order, query, set, setOrder, clear } = useRunFilters(pipeline);
-  const here = { project, analysis, pipeline };
+  const { filters: f, order, page, size, query, asked, set, setOrder, setPage, setSize, clear } = useRunFilters(pipeline);
+  const here = { project: project === undefined ? undefined : [project], analysis, pipeline: pipeline === undefined ? undefined : [pipeline] };
   const everywhere = project === undefined && analysis === undefined;
-  const all: RunQuery = { ...query, ...(everywhere ? {} : { project, analysis }) };
+  const all: RunQuery = { ...query, ...(everywhere ? {} : { project: here.project, analysis }) };
+  const { shown, show } = useColumns();
+  const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const projects = useFetch("projects", (signal) => listProjects(signal));
   const accounts = useFetch("accounts", (signal) => listAccounts(signal));
-  const { list, runs, showMore, busy } = useRuns(all);
-  const { state, order: _order, ...counted } = all;
+  // Only that column needs their names.
+  const withAnalyses = analysis === undefined && shown.includes("analysis");
+  const analyses = useFetch(`analyses:${withAnalyses}`, (signal) => (withAnalyses ? listAnalyses(signal) : Promise.resolve([])));
+  const asking = { ...all, order: asked, skip: (page - 1) * size, limit: size };
+  const list = useFetch(`runs:${JSON.stringify(asking)}`, (signal) => listRuns(asking, signal));
   // How many there are of each: the rows shown cannot say.
-  const counts = useFetch(`run-counts:${JSON.stringify(counted)}`, (signal) => countRuns(counted, signal));
+  const narrowed = JSON.stringify(all);
+  const counts = useFetch(`run-counts:${narrowed}`, (signal) => countRuns(all, signal));
   const choices = useFetch(`run-choices:${JSON.stringify(here)}`, (signal) => runChoices(here, signal));
-  const running = (counts.data?.running ?? 0) > 0 || runs.some((r) => r.state === "running");
-  // Many rows take several answers, so those are asked for less often.
-  useInterval(list.poll, running && runs.length <= MOST ? 2_000 : 10_000, list.data !== undefined);
+  // While the answer to another choice is on its way, the rows before it
+  // stay, dimmed, so that the page doesn't jump.
+  const before = useRef<RunSummary[]>(undefined);
+  if (list.data) before.current = list.data;
+  const runs = list.data ?? before.current ?? [];
+  const lastCounts = useRef<RunCounts>(undefined);
+  if (counts.data) lastCounts.current = counts.data;
+  const n = counts.data ?? lastCounts.current;
+  const running = (n?.running ?? 0) > 0 || runs.some((r) => r.state === "running");
+  useInterval(list.poll, running ? 2_000 : 10_000, list.data !== undefined);
   useInterval(counts.poll, 10_000, true);
   // A run that started or ended changes them at once.
   const states = runs.map((r) => `${r.run_id}:${r.state}`).join();
@@ -192,38 +305,48 @@ export function RunList({
     if (newest) rechoose();
   }, [newest, rechoose]);
 
+  /** The ticked runs, on any page of the same filters: another filter would
+   * hide some of them, and what is done to them must be seen. */
+  const [ticks, setTicks] = useState<{ of: string; runs: RunSummary[] }>({ of: narrowed, runs: [] });
+  const ticked = ticks.of === narrowed ? ticks.runs.map((t) => runs.find((r) => r.run_id === t.run_id) ?? t) : [];
+  const tick = (keys: string[]) => {
+    const known = new Map([...ticked, ...runs].map((r) => [r.run_id, r]));
+    setTicks({ of: narrowed, runs: keys.flatMap((k) => known.get(k) ?? []) });
+  };
+  const [moved, setMoved] = useState<Moved>();
+  const afterMove = (m: Moved) => {
+    setMoved(m);
+    tick([]);
+    list.reload();
+    recount();
+  };
+  const undo = async () => {
+    const back = new Map(moved?.back?.map((b) => [b.run.run_id, b.project]));
+    const now = moved?.back?.map((b) => ({ ...b.run, project: "?" })) ?? [];
+    const undone = await moveRuns(now, (r) => back.get(r.run_id) ?? "");
+    afterMove(undone.back?.length === now.length ? { words: "Moved back." } : { words: undone.words });
+  };
+
   const now = Date.now();
-  const n = counts.data;
-  const found = n && (state ? n[state] : n.total);
-  const more = (found ?? 0) - runs.length;
-  const next = Math.min(PAGE, more);
+  const byState = n && { running: n.running, succeeded: n.succeeded, failed: n.failed, cancelled: n.cancelled, lost: n.lost };
+  const found = byState && (f.status.length ? f.status.reduce((sum, s) => sum + byState[s as keyof typeof byState], 0) : n.total);
+  // The last page can empty under the reader, and an address can name one
+  // that isn't there.
+  const lastPage = Math.max(1, Math.ceil((found ?? 0) / size));
+  const beyond = list.data?.length === 0 && counts.data !== undefined && page > lastPage;
+  useEffect(() => {
+    if (beyond) setPage(lastPage);
+  });
   const projectName = (k?: string | null) => (k === "-" ? "No project" : (projects.data?.find((p) => p.key === k)?.name ?? k ?? "–"));
   const pipelines = choices.data?.pipelines ?? [];
-  const starters = (choices.data?.started_by ?? []).map((s) => ({ value: s.key, label: who(s.actor, accounts.data) ?? s.key }));
+  /** Each choice with how many runs it would give. */
+  const counted = (of: { value: string; label: string }[], by?: Record<string, number>) => of.map((o) => ({ ...o, count: by && (by[o.value] ?? 0) }));
 
   /** Whether the two dates are open to be filled in. */
   const [dates, setDates] = useState(false);
   const between = !f.started && (dates || !!f.from || !!f.to);
-  const words: Record<FilterName, string> = {
-    ...f,
-    status: STATE[f.status as keyof typeof STATE],
-    "sign-off": SIGN_OFF[f["sign-off"] as keyof typeof SIGN_OFF],
-    started: STARTED[f.started as keyof typeof STARTED],
-    project: projectName(f.project),
-    by: starters.find((s) => s.value === f.by)?.label ?? f.by,
-    from: dayOnly(f.from),
-    to: dayOnly(f.to),
-  };
-  const applied = (Object.keys(LABEL) as FilterName[])
-    .filter((k) => f[k] && (everywhere || k !== "project") && (!pipeline || k !== "pipeline"))
-    .map((k) => ({
-      key: k,
-      label: `${LABEL[k]}: ${words[k]}`,
-      remove: () => {
-        if (k === "from" || k === "to") setDates(false);
-        set(k === "pipeline" ? { pipeline: "", version: "" } : { [k]: "" });
-      },
-    }));
+  const filtered =
+    !!f.search || !!f.started || !!f.from || !!f.to || dates || f.status.length + f["sign-off"].length + f.by.length + f.version.length + (everywhere ? f.project.length : 0) + (pipeline ? 0 : f.pipeline.length) > 0;
   /** Goes up with "Clear all", which also drops what is typed and not asked for yet. */
   const [cleared, setCleared] = useState(0);
   const clearAll = () => {
@@ -232,7 +355,7 @@ export function RunList({
     clear();
   };
 
-  if (n?.total === 0 && runs.length === 0 && applied.length === 0) {
+  if (n?.total === 0 && runs.length === 0 && !filtered) {
     return (
       <Card>
         <p className="text-muted">
@@ -242,235 +365,340 @@ export function RunList({
       </Card>
     );
   }
-  const sortBy = (down: "newest" | "longest", up: "oldest" | "shortest") => ({
-    now: order === down ? ("descending" as const) : order === up ? ("ascending" as const) : undefined,
-    onSort: () => setOrder(order === down ? up : down),
-  });
+
+  const mayMove = allowed(permissions.data, "file-run");
+  const analysisName = (key: number) => analyses.data?.find((a) => a.number === key)?.name ?? `Analysis ${key}`;
+  const columns: DataColumn<RunSummary>[] = [
+    {
+      key: "name",
+      label: "Run",
+      narrow: "title",
+      width: 112,
+      sort: "up",
+      cell: (r) => {
+        const to = choose ? choose(r) : runAddress(r);
+        const name = (
+          <span data-field="number" className="font-mono font-semibold whitespace-nowrap text-ink">
+            {runName(r)}
+          </span>
+        );
+        return to ? (
+          <Link to={to} className="hover:underline">
+            {name}
+          </Link>
+        ) : (
+          <span className="grid gap-0.5">
+            {name}
+            <span className="text-xs text-muted">The run you chose first</span>
+          </span>
+        );
+      },
+    },
+    {
+      key: "title",
+      label: "Title",
+      narrow: "whole",
+      width: 160,
+      grows: true,
+      sort: "up",
+      cell: (r) =>
+        r.title && (
+          <span data-field="title" className="wrap-break-word text-ink-2">
+            {r.title}
+          </span>
+        ),
+    },
+    {
+      key: "pipeline",
+      label: pipeline ? "Version" : "Pipeline",
+      width: pipeline ? 80 : 120,
+      sort: "up",
+      cell: (r) => (
+        <span data-field="pipeline" className="block wrap-anywhere text-ink-2">
+          {pipeline ? (r.pipeline_version?.version ?? "draft") : <PipelineOf run={r} />}
+        </span>
+      ),
+    },
+    ...(everywhere
+      ? [
+          {
+            key: "project",
+            label: "Project",
+            width: 100,
+            sort: "up" as const,
+            cell: (r: RunSummary) =>
+              r.project ? (
+                <Link to={projectAddress(r.project)} data-field="project" className="block wrap-anywhere text-ink-2 hover:underline">
+                  {projectName(r.project)}
+                </Link>
+              ) : (
+                <span data-field="project" className="text-ink-2">
+                  –
+                </span>
+              ),
+          },
+        ]
+      : []),
+    {
+      key: "state",
+      label: "Status",
+      narrow: "whole",
+      width: 166,
+      sort: "up",
+      cell: (r) => {
+        const said = r.verdict?.verdict;
+        return (
+          <span className="grid gap-1">
+            <span className="flex flex-wrap gap-1">
+              <span data-field="state">
+                <Badge tone={toneOf(r.state)}>{STATE[r.state] ?? r.state}</Badge>
+              </span>
+              {said && (
+                <span data-field="verdict" title={verdictWords(said, nameOf)}>
+                  <Badge tone={toneOfVerdict(said)}>{VERDICT[said.type]}</Badge>
+                </span>
+              )}
+            </span>
+            {/* One that succeeded did all its tasks. */}
+            {r.state !== "succeeded" && (
+              <span data-field="progress" className="text-xs text-muted">
+                {progress(r)}
+              </span>
+            )}
+            {/* In an analysis, this is what tells its runs apart. */}
+            {analysis !== undefined && said && said.type !== "accepted" && (
+              <span data-field="verdict-words" className="text-xs wrap-anywhere text-ink-2">
+                {verdictWords(said, nameOf)}
+              </span>
+            )}
+          </span>
+        );
+      },
+    },
+    {
+      key: "started_by",
+      label: "Started by",
+      width: 96,
+      sort: "up",
+      cell: (r) => (
+        <span data-field="by" className="block truncate text-ink-2" title={agreedBy(r.approved_by, accounts.data)}>
+          {who(r.started_by, accounts.data) ?? "–"}
+        </span>
+      ),
+    },
+    {
+      key: "started",
+      label: "Started",
+      width: 134,
+      sort: "down",
+      cell: (r) => (
+        <span data-field="started" className="text-ink-2">
+          {day(r.started_ms)}
+        </span>
+      ),
+    },
+    {
+      key: "took",
+      label: "Took",
+      width: 76,
+      align: "end",
+      sort: "down",
+      cell: (r) => (
+        <span data-field="took" className="text-ink-2 tabular-nums">
+          {took(r, now)}
+        </span>
+      ),
+    },
+    ...(analysis === undefined
+      ? [
+          {
+            key: "analysis",
+            label: "Analysis",
+            width: 150,
+            sort: "up" as const,
+            cell: (r: RunSummary) => (
+              <span data-field="analysis" className="block wrap-anywhere text-ink-2">
+                {r.analysis == null ? "–" : <Link to={analysisAddress(r.analysis)} className="hover:underline">{analysisName(r.analysis)}</Link>}
+              </span>
+            ),
+          },
+        ]
+      : []),
+    {
+      key: "ended",
+      label: "Ended",
+      width: 134,
+      sort: "down",
+      cell: (r) => (
+        <span data-field="ended" className="text-ink-2">
+          {r.ended_ms == null ? "–" : day(r.ended_ms)}
+        </span>
+      ),
+    },
+    {
+      key: "tasks",
+      label: "Tasks",
+      width: 190,
+      cell: (r) => (
+        <span data-field="tasks" className="text-ink-2">
+          {progress(r)}
+        </span>
+      ),
+    },
+  ];
+  const optional = columns.filter((c) => c.key !== "name");
+  const hidden = optional.filter((c) => !shown.includes(c.key)).map((c) => c.key);
+
   return (
     <div className="grid gap-3">
       <NotUpdating late={list.late ?? counts.late} />
-      <div role="search" aria-label="Filter the runs" className="flex flex-wrap items-center gap-2">
+      <div role="search" aria-label="Filter the runs" className="flex flex-wrap items-center gap-2 text-sm">
         <Search key={cleared} value={f.search} onChange={(search) => set({ search })} />
-        <Picker
+        <FilterMenu
           label="Status"
-          none="Any status"
-          value={f.status}
+          chosen={f.status}
           onChange={(status) => set({ status })}
-          options={(Object.keys(STATE) as (keyof typeof STATE)[]).map((s) => ({ value: s, label: n ? `${STATE[s]} (${n[s]})` : STATE[s] }))}
+          choices={counted(
+            Object.entries(STATE).map(([value, label]) => ({ value, label })),
+            byState,
+          )}
         />
         {!pipeline && (
-          <Picker
+          <FilterMenu
             label="Pipeline"
-            none="Any pipeline"
-            value={f.pipeline}
-            onChange={(name) => set({ pipeline: name, version: "" })}
-            options={pipelines.map((p) => ({ value: p.name, label: p.name }))}
+            chosen={f.pipeline}
+            onChange={(names) => set({ pipeline: names, version: [] })}
+            choices={counted(
+              pipelines.map((p) => ({ value: p.name, label: p.name })),
+              n?.pipelines,
+            )}
           />
         )}
-        {f.pipeline && (
-          <Picker
+        {f.pipeline.length === 1 && (
+          <FilterMenu
             label="Version"
-            none="Any version"
-            value={f.version}
+            chosen={f.version}
             onChange={(version) => set({ version })}
-            options={(pipelines.find((p) => p.name === f.pipeline)?.versions ?? []).map((v) => ({ value: v.version, label: v.version }))}
+            choices={counted(
+              (pipelines.find((p) => p.name === f.pipeline[0])?.versions ?? []).map((v) => ({ value: v.version, label: v.version })),
+              n?.versions,
+            )}
           />
         )}
         {everywhere && (
-          <Picker
+          <FilterMenu
             label="Project"
-            none="Any project"
-            value={f.project}
+            chosen={f.project}
             onChange={(p) => set({ project: p })}
-            options={[...(projects.data ?? []).map((p) => ({ value: p.key, label: p.name })), { value: "-", label: "No project" }]}
+            choices={counted([...(projects.data ?? []).map((p) => ({ value: p.key, label: p.name })), { value: "-", label: "No project" }], n?.projects)}
           />
         )}
-        <Picker
+        <FilterMenu
           label="Sign-off"
-          none="Any sign-off"
-          value={f["sign-off"]}
+          chosen={f["sign-off"]}
           onChange={(v) => set({ "sign-off": v })}
-          options={Object.entries(SIGN_OFF).map(([value, label]) => ({ value, label }))}
+          choices={counted(
+            Object.entries(SIGN_OFF).map(([value, label]) => ({ value, label })),
+            n?.sign_offs,
+          )}
         />
-        <Picker label="Started by" none="Anyone" value={f.by} onChange={(by) => set({ by })} options={starters} />
-        <Picker
-          label="Date"
-          none="Any date"
-          value={f.started || (between ? "between" : "")}
-          onChange={(v) => {
+        <FilterMenu
+          label="Started by"
+          chosen={f.by}
+          onChange={(by) => set({ by })}
+          choices={counted(
+            (choices.data?.started_by ?? []).map((by) => ({ value: by.key, label: who(by.actor, accounts.data) ?? by.key })),
+            n?.started_by,
+          )}
+        />
+        <FilterMenu
+          label="Started"
+          any="Any date"
+          chosen={f.started ? [f.started] : between ? ["between"] : []}
+          onChange={([v = ""]) => {
             setDates(v === "between");
             set({ started: v === "between" ? "" : v, from: "", to: "" });
           }}
-          options={[...Object.entries(STARTED).map(([value, label]) => ({ value, label })), { value: "between", label: "Between two dates" }]}
-        />
-        {between && (
-          <span className="flex flex-wrap items-center gap-2 text-sm text-ink-2">
-            <input type="date" aria-label="Started from" value={f.from} max={f.to || undefined} onChange={(e) => set({ from: e.target.value })} className={dateClass} />
-            to
-            <input type="date" aria-label="Started until" value={f.to} min={f.from || undefined} onChange={(e) => set({ to: e.target.value })} className={dateClass} />
-          </span>
+          choices={[
+            ...Object.entries(STARTED).map(([value, label]) => ({ value, label })),
+            { value: "between", label: "Between two dates", said: datesSaid(f.from, f.to) },
+          ]}
+        >
+          {between && (
+            <div className="grid gap-1.5 px-2 py-1.5 text-ink-2">
+              <label className="flex items-center justify-between gap-2">
+                From
+                <input type="date" aria-label="Started from" value={f.from} max={f.to || undefined} onChange={(e) => set({ from: e.target.value })} className={dateClass} />
+              </label>
+              <label className="flex items-center justify-between gap-2">
+                To
+                <input type="date" aria-label="Started until" value={f.to} min={f.from || undefined} onChange={(e) => set({ to: e.target.value })} className={dateClass} />
+              </label>
+            </div>
+          )}
+        </FilterMenu>
+        {filtered && (
+          <Button variant="quiet" onClick={clearAll}>
+            Clear all
+          </Button>
         )}
       </div>
-      <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1">
+      <div className="flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2 text-sm">
         <span data-field="how-many" role="status" className="font-semibold">
-          {found === undefined ? "" : `${found} ${found === 1 ? "run" : "runs"}`}
+          {found === undefined ? "" : plural(found)}
         </span>
-        <Applied filters={applied} onClear={clearAll} />
+        {ticked.length > 0 && (
+          <WithTicked ticked={ticked} projects={projects.data ?? []} mayMove={mayMove} onMoved={afterMove} onClear={() => tick([])} />
+        )}
+        <div className="ml-auto">
+          <FilterMenu
+            label="Columns"
+            plain
+            chosen={optional.filter((c) => shown.includes(c.key)).map((c) => c.key)}
+            // Those that this list doesn't have stay as they were for the others.
+            onChange={(keys) => show(COLUMNS.filter((c) => (optional.some((o) => o.key === c) ? keys.includes(c) : shown.includes(c))))}
+            choices={optional.map((c) => ({ value: c.key, label: c.label }))}
+          >
+            <Button variant="quiet" onClick={() => show(USUAL)}>
+              Back to the usual columns
+            </Button>
+          </FilterMenu>
+        </div>
+      </div>
+      <div role="status" className={moved ? "flex flex-wrap items-center gap-2 rounded-md bg-subtle px-3 py-2 text-sm" : "sr-only"}>
+        {moved && (
+          <>
+            <span className="min-w-0 wrap-anywhere">{moved.words}</span>
+            {moved.back && <Button onClick={() => void undo()}>Undo</Button>}
+            <Button variant="quiet" onClick={() => setMoved(undefined)}>
+              Close
+            </Button>
+          </>
+        )}
       </div>
       {list.error && <Problem error={list.error} />}
       {counts.error && !list.error && <Problem error={counts.error} />}
-      {!list.data && !list.error && <Loading />}
-      {list.data && (
+      {!list.data && !before.current && !list.error && <Loading />}
+      {(list.data ?? before.current) && !list.error && (
         <Card label="Runs" flush>
-          <ScrollTable
+          <DataTable
             label="Runs"
-            height="none"
-            wide
             rows={runs}
             rowKey={(r) => r.run_id}
+            rowName={runName}
             rowProps={(r) => ({ "data-run": r.run_id })}
             empty="No runs match these filters."
-            columns={[
-              {
-                key: "run",
-                label: "Run",
-                narrow: "title",
-                width: 2,
-                cell: (r) => {
-                  const to = choose ? choose(r) : runAddress(r);
-                  const name = (
-                    <>
-                      <span data-field="number" className="font-mono font-semibold whitespace-nowrap text-ink">
-                        {runName(r)}
-                      </span>
-                      {r.title && (
-                        <span data-field="title" className="wrap-anywhere text-ink-2">
-                          {r.title}
-                        </span>
-                      )}
-                    </>
-                  );
-                  return to ? (
-                    <Link to={to} className="grid min-w-0 gap-0.5 hover:underline">
-                      {name}
-                    </Link>
-                  ) : (
-                    <span className="grid min-w-0 gap-0.5">
-                      {name}
-                      <span className="text-xs text-muted">The run you chose first</span>
-                    </span>
-                  );
-                },
-              },
-              {
-                key: "pipeline",
-                label: pipeline ? "Version" : "Pipeline",
-                width: pipeline ? 0.8 : 1.4,
-                cell: (r) => (
-                  <span data-field="pipeline" className="block wrap-anywhere text-ink-2">
-                    {pipeline ? (r.pipeline_version?.version ?? "draft") : <PipelineOf run={r} />}
-                  </span>
-                ),
-              },
-              ...(everywhere
-                ? [
-                    {
-                      key: "project",
-                      label: "Project",
-                      width: 1.3,
-                      cell: (r: RunSummary) =>
-                        r.project ? (
-                          <Link to={projectAddress(r.project)} data-field="project" className="block truncate text-ink-2 hover:underline">
-                            {projectName(r.project)}
-                          </Link>
-                        ) : (
-                          <span data-field="project" className="text-ink-2">
-                            –
-                          </span>
-                        ),
-                    },
-                  ]
-                : []),
-              {
-                key: "state",
-                label: "Status",
-                narrow: "whole",
-                width: 2.4,
-                cell: (r) => {
-                  const far = progress(r);
-                  const said = r.verdict?.verdict;
-                  return (
-                    <span className="grid gap-1">
-                      <span className="flex flex-wrap gap-1">
-                        <span data-field="state">
-                          <Badge tone={toneOf(r.state)}>{STATE[r.state] ?? r.state}</Badge>
-                        </span>
-                        {said && (
-                          <span data-field="verdict" title={verdictWords(said, nameOf)}>
-                            <Badge tone={toneOfVerdict(said)}>{VERDICT[said.type]}</Badge>
-                          </span>
-                        )}
-                      </span>
-                      {far && (
-                        <span data-field="progress" className="text-xs text-muted">
-                          {far}
-                        </span>
-                      )}
-                      {/* In an analysis, this is what tells its runs apart. */}
-                      {analysis !== undefined && said && said.type !== "accepted" && (
-                        <span data-field="verdict-words" className="text-xs wrap-anywhere text-ink-2">
-                          {verdictWords(said, nameOf)}
-                        </span>
-                      )}
-                    </span>
-                  );
-                },
-              },
-              {
-                key: "by",
-                label: "Started by",
-                width: 1.2,
-                cell: (r) => (
-                  <span data-field="by" className="block truncate text-ink-2" title={agreedBy(r.approved_by, accounts.data)}>
-                    {who(r.started_by, accounts.data) ?? "–"}
-                  </span>
-                ),
-              },
-              {
-                key: "started",
-                label: "Started",
-                width: 1.4,
-                sort: sortBy("newest", "oldest"),
-                cell: (r) => (
-                  <span data-field="started" className="text-ink-2">
-                    {day(r.started_ms)}
-                  </span>
-                ),
-              },
-              {
-                key: "took",
-                label: "Took",
-                width: 0.7,
-                align: "end",
-                sort: sortBy("longest", "shortest"),
-                cell: (r) => (
-                  <span data-field="took" className="text-ink-2 tabular-nums">
-                    {took(r, now)}
-                  </span>
-                ),
-              },
-            ]}
+            columns={columns}
+            hidden={hidden}
+            order={order}
+            onOrder={setOrder}
+            orders={ORDERS}
+            // Choosing a run to compare with is one press on its name.
+            ticked={ticked.map((r) => r.run_id)}
+            onTicked={choose ? undefined : tick}
+            pages={{ page, size, total: found, onPage: setPage, onSize: setSize }}
+            stale={!list.data}
           />
-          {more > 0 && (
-            <div className="flex flex-wrap items-center gap-3 border-t border-line px-4 py-2">
-              <Button disabled={busy} onClick={showMore}>
-                Show {next} more {next === 1 ? "run" : "runs"}
-              </Button>
-              <span className="text-xs text-muted">
-                {runs.length} of {runs.length + more} shown
-              </span>
-            </div>
-          )}
         </Card>
       )}
     </div>

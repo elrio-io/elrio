@@ -4,7 +4,6 @@
 // did (screenshots, in CI).
 import { useState, type ReactNode } from "react";
 import { AddButton, useAdding } from "../components/ui/AddButton";
-import { Applied } from "../components/ui/Applied";
 import { AskFirst } from "../components/ui/AskFirst";
 import { Badge } from "../components/ui/Badge";
 import { Banner } from "../components/ui/Banner";
@@ -17,6 +16,8 @@ import { Menu } from "../components/ui/Menu";
 import { PageHeader } from "../components/ui/PageHeader";
 import { Picker } from "../components/ui/Picker";
 import { ProgressBar } from "../components/ui/ProgressBar";
+import { FilterMenu } from "../components/ui/FilterMenu";
+import { DataTable } from "../components/ui/DataTable";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { Tabs } from "../components/ui/Tabs";
 import { Split } from "../components/ui/Split";
@@ -42,6 +43,8 @@ const samples = Array.from({ length: 24 }, (_, i) => `SRX16034${String(i).padSta
 export function StyleGuide() {
   const adding = useAdding();
   const [filter, setFilter] = useState<"all" | "failed" | "done">("all");
+  const [statuses, setStatuses] = useState(["failed"]);
+  const [ticked, setTicked] = useState(["RNASEQ-13"]);
   const [picked, setPicked] = useState("failed");
   const rows = samples
     .map((s, i) => ({ sample: s, state: i === 5 ? "failed" : "done" }))
@@ -196,23 +199,38 @@ export function StyleGuide() {
             ]}
           />
         </Card>
-        <Applied
-          filters={[
-            { key: "status", label: "Status: Failed", remove: () => {} },
-            { key: "pipeline", label: "Pipeline: rnaseq", remove: () => {} },
-          ]}
-          onClear={() => {}}
-        />
-        <Card title="A table that can be ordered" flush>
-          <ScrollTable
+        <div className="flex flex-wrap gap-2 text-sm">
+          <FilterMenu label="Pipeline" chosen={[]} onChange={() => {}} choices={[{ value: "rnaseq", label: "rnaseq", count: 12 }]} />
+          <FilterMenu
+            label="Status"
+            chosen={statuses}
+            onChange={setStatuses}
+            choices={[
+              { value: "failed", label: "Failed", count: 3 },
+              { value: "lost", label: "Lost", count: 1 },
+            ]}
+          />
+          <FilterMenu label="Started" any="Any date" chosen={["today"]} onChange={() => {}} choices={[{ value: "today", label: "Today" }]} />
+        </div>
+        <Card title="A long list to order, tick and page through" flush>
+          <DataTable
             label="Runs in order"
-            height="none"
-            rows={["RNASEQ-14", "RNASEQ-13"]}
-            rowKey={(r) => r}
+            rows={[
+              { run: "RNASEQ-14", started: "30 Dec 2026" },
+              { run: "RNASEQ-13", started: "29 Dec 2026" },
+            ]}
+            rowKey={(r) => r.run}
+            rowName={(r) => r.run}
+            ticked={ticked}
+            onTicked={setTicked}
+            order={{ by: "started", down: true }}
+            onOrder={() => {}}
+            orders={[{ label: "Newest first", order: { by: "started", down: true } }]}
+            pages={{ page: 1, size: 25, total: 27, onPage: () => {}, onSize: () => {} }}
             columns={[
-              { key: "run", label: "Run", narrow: "title", width: 2, cell: (r) => <span className="font-mono">{r}</span> },
-              { key: "started", label: "Started", sort: { now: "descending", onSort: () => {} }, cell: (r) => (r === "RNASEQ-14" ? "30 Dec 2026" : "29 Dec 2026") },
-              { key: "took", label: "Took", align: "end", sort: { onSort: () => {} }, cell: () => "2h 14m" },
+              { key: "run", label: "Run", narrow: "title", width: 120, grows: true, sort: "up", cell: (r) => <span className="font-mono">{r.run}</span> },
+              { key: "started", label: "Started", width: 140, sort: "down", cell: (r) => r.started },
+              { key: "took", label: "Took", width: 100, align: "end", sort: "down", cell: () => "2h 14m" },
             ]}
           />
         </Card>

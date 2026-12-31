@@ -819,41 +819,57 @@ async fn fallback(State(app): State<Shared>, req: Request<Body>) -> Response {
     app.pages.page(path)
 }
 
+/// Which runs a page asks for. A name given several times, such as
+/// `state=failed&state=lost`, asks for runs that have any of the values.
 #[derive(Debug, Deserialize)]
-struct RunsQuery {
-    before: Option<String>,
-    limit: Option<i64>,
-    /// Only the runs now in this project, by its key, or in none, by `-`.
-    project: Option<String>,
-    /// Only the runs now in this analysis, by its number.
-    analysis: Option<String>,
-    /// Only the runs that stand here now, such as `failed`.
-    state: Option<String>,
-    /// Only runs of this pipeline, by its name, and of this version of it.
-    pipeline: Option<String>,
-    version: Option<String>,
-    /// Only runs whose results were `accepted`, `rejected` or `superseded`,
-    /// or that nobody signed off, by `none`.
-    sign_off: Option<String>,
-    /// Only runs that this one started, such as `account:2`.
-    started_by: Option<String>,
-    /// Only runs that started from this time until before that one, in
-    /// milliseconds since the Unix epoch.
-    started_from: Option<i64>,
-    started_until: Option<i64>,
-    /// Only runs with this in their name, title or run id.
-    search: Option<String>,
-    /// `newest`, `oldest`, `longest` or `shortest` first.
-    order: Option<String>,
+#[serde(transparent)]
+struct RunsQuery(Vec<(String, String)>);
+
+impl RunsQuery {
+    /// Every value of `name` but an empty one.
+    fn all(&self, name: &'static str) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(move |(n, v)| n == name && !v.is_empty())
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// The one value of `name`; several of what can only be one are refused.
+    fn one(&self, name: &'static str) -> Result<Option<&str>, Fail> {
+        let mut all = self.all(name);
+        match (all.next(), all.next()) {
+            (_, Some(_)) => Err(Fail::Bad(format!("{name} can be given only once"))),
+            (one, None) => Ok(one),
+        }
+    }
+
+    fn number(&self, name: &'static str) -> Result<Option<i64>, Fail> {
+        self.one(name)?
+            .map(|v| {
+                v.parse()
+                    .map_err(|_| Fail::Bad(format!("{name} must be a whole number, not {v}")))
+            })
+            .transpose()
+    }
+
+    /// Each value of `name` as one of a few words, such as a run's state.
+    fn words<T: serde::de::DeserializeOwned>(
+        &self,
+        name: &'static str,
+        what: &str,
+    ) -> Result<Vec<T>, Fail> {
+        self.all(name).map(|v| word(v, v, what)).collect()
+    }
+
+    fn texts(&self, name: &'static str) -> Vec<String> {
+        self.all(name).map(str::to_owned).collect()
+    }
 }
 
-/// One of a few words, such as a run's state.
-fn one_of<T: serde::de::DeserializeOwned>(s: Option<&str>, what: &str) -> Result<Option<T>, Fail> {
-    s.map(|s| {
-        serde_json::from_value(serde_json::json!(s))
-            .map_err(|_| Fail::Bad(format!("{s} is not {what}")))
-    })
-    .transpose()
+/// One of a few words; `said` is how it was given.
+fn word<T: serde::de::DeserializeOwned>(s: &str, said: &str, what: &str) -> Result<T, Fail> {
+    serde_json::from_value(serde_json::json!(s))
+        .map_err(|_| Fail::Bad(format!("{said} is not {what}")))
 }
 
 /// Which runs a query names, of those the caller sees.
@@ -862,45 +878,57 @@ async fn run_filter(
     caller: &Caller,
     q: &RunsQuery,
 ) -> Result<engine::view::RunFilter, Fail> {
-    let no_project = q.project.as_deref() == Some("-");
-    let project = q
-        .project
-        .as_deref()
-        .filter(|_| !no_project)
+    use engine::run_filter::{NO_PROJECT, RunOrder};
+    let projects = q
+        .all("project")
+        .filter(|p| *p != NO_PROJECT)
         .map(|p| {
             p.parse()
                 .map_err(|_| Fail::Bad(format!("{p} is not a project key")))
         })
-        .transpose()?;
-    if q.version.is_some() && q.pipeline.is_none() {
+        .collect::<Result<_, Fail>>()?;
+    let pipelines = q.texts("pipeline");
+    let versions = q.texts("version");
+    if !versions.is_empty() && pipelines.is_empty() {
         return Err(Fail::Bad(
             "a version is a version of a pipeline: give the pipeline too".into(),
         ));
     }
+    let order = match q.one("order")? {
+        None => RunOrder::default(),
+        Some(o) => {
+            let column = o.strip_prefix('-');
+            RunOrder {
+                by: word(
+                    column.unwrap_or(o),
+                    o,
+                    "an order: name, title, pipeline, project, analysis, state, started_by, started, ended or took, with a - before it for the largest or newest first",
+                )?,
+                down: column.is_some(),
+            }
+        }
+    };
     Ok(engine::view::RunFilter {
-        project,
-        no_project,
-        analysis: q.analysis.as_deref().map(parse_analysis).transpose()?,
+        projects,
+        no_project: q.all("project").any(|p| p == NO_PROJECT),
+        analysis: q.one("analysis")?.map(parse_analysis).transpose()?,
         seen: seeing(app, caller).await?.keys(),
-        state: one_of(
-            q.state.as_deref(),
+        states: q.words(
+            "state",
             "a run's state: running, succeeded, failed, cancelled or lost",
         )?,
-        pipeline: q.pipeline.clone(),
-        version: q.version.clone(),
-        sign_off: one_of(
-            q.sign_off.as_deref(),
+        pipelines,
+        versions,
+        sign_offs: q.words(
+            "sign_off",
             "a sign-off: accepted, rejected, superseded or none",
         )?,
-        started_by: q.started_by.clone(),
-        started_from: q.started_from,
-        started_until: q.started_until,
-        search: q.search.clone(),
-        order: one_of(
-            q.order.as_deref(),
-            "an order: newest, oldest, longest or shortest",
-        )?
-        .unwrap_or_default(),
+        started_by: q.texts("started_by"),
+        started_from: q.number("started_from")?,
+        started_until: q.number("started_until")?,
+        search: q.one("search")?.map(str::to_owned),
+        order,
+        skip: q.number("skip")?.unwrap_or(0),
     })
 }
 
@@ -938,11 +966,11 @@ async fn runs(
     Extension(caller): Extension<Caller>,
     Query(q): Query<RunsQuery>,
 ) -> Result<Response, Fail> {
-    let before = match q.before.as_deref() {
+    let before = match q.one("before")? {
         Some(b) => Some(visible_run(&app, &caller, b).await?),
         None => None,
     };
-    let limit = q.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
+    let limit = q.number("limit")?.unwrap_or(PAGE).clamp(1, MAX_PAGE);
     let filter = run_filter(&app, &caller, &q).await?;
     let runs = app.lists.list(&app.engine, before, limit, &filter).await?;
     Ok(Json(runs).into_response())

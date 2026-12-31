@@ -1,5 +1,5 @@
 // The less-used things that can be done on a page, behind one "⋯" button.
-import { useEffect, useRef, useState } from "react";
+import { useOpen } from "../../lib/useOpen";
 
 export interface MenuItem {
   label: string;
@@ -7,29 +7,7 @@ export interface MenuItem {
 }
 
 export function Menu({ label = "More", items }: { label?: string; items: MenuItem[] }) {
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const elsewhere = (e: Event) => {
-      if (!box.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const escape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      setOpen(false);
-      button.current?.focus();
-    };
-    // Leaving with Tab closes it too, as a press outside it does.
-    document.addEventListener("pointerdown", elsewhere);
-    document.addEventListener("focusin", elsewhere);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", elsewhere);
-      document.removeEventListener("focusin", elsewhere);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [open]);
+  const { open, setOpen, box, button } = useOpen();
   if (items.length === 0) return null;
   return (
     <div ref={box} data-component="Menu" className="relative">

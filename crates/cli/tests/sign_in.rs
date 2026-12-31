@@ -1789,6 +1789,9 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     // Nor does the count of runs give away that there is one.
     let (_, counts) = get(&server, Some(&lee), "/api/v1/runs/counts").await;
     assert_eq!(counts["total"], 0, "{counts}");
+    for of in ["projects", "pipelines", "started_by", "sign_offs"] {
+        assert_eq!(counts[of], json!({}), "{of}: {counts}");
+    }
     // Nor do the filters: which pipelines ran, and who started them.
     let (_, choices) = get(&server, Some(&lee), "/api/v1/runs/choices").await;
     assert_eq!(choices, json!({ "pipelines": [], "started_by": [] }));

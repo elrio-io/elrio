@@ -1493,24 +1493,37 @@ pub async fn list_folder(
 
 pub use crate::run_filter::RunFilter;
 
-/// How many runs stand at each state.
+/// How many runs there are, by each thing that a list of them can be narrowed
+/// by. Each is counted as if nothing were asked of that thing itself, so that
+/// it says how many runs another choice would give.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunCounts {
+    /// Those at any state.
     pub total: i64,
     pub running: i64,
     pub succeeded: i64,
     pub failed: i64,
     pub cancelled: i64,
     pub lost: i64,
+    /// By sign-off: `accepted`, `rejected`, `superseded`, or `none`.
+    pub sign_offs: BTreeMap<String, i64>,
+    /// By project key, with `-` for runs in no project.
+    pub projects: BTreeMap<String, i64>,
+    /// By the pipeline's name, whatever version is asked for.
+    pub pipelines: BTreeMap<String, i64>,
+    /// By version, when a pipeline is asked for.
+    pub versions: BTreeMap<String, i64>,
+    /// By who started them, by the keys of [`crate::run_filter::RunStarter`].
+    pub started_by: BTreeMap<String, i64>,
 }
 
-/// How many runs there are in all, and at each state, whatever
-/// `filter.state` says.
+/// How many runs `filter` names, by each thing that it narrows by.
 pub async fn count_runs(
     engine: &crate::run::Engine,
     filter: &RunFilter,
 ) -> Result<RunCounts, EngineError> {
-    let by_state = engine.log().count_runs(filter).await?;
+    let tally = engine.log().count_runs(filter).await?;
+    let by_state = &tally.states;
     let at = |s: RunState| by_state.get(s.name()).copied().unwrap_or(0);
     Ok(RunCounts {
         total: by_state.values().sum(),
@@ -1519,6 +1532,11 @@ pub async fn count_runs(
         failed: at(RunState::Failed),
         cancelled: at(RunState::Cancelled),
         lost: at(RunState::Lost),
+        sign_offs: tally.sign_offs,
+        projects: tally.projects,
+        pipelines: tally.pipelines,
+        versions: tally.versions,
+        started_by: tally.started_by,
     })
 }
 

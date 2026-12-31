@@ -138,7 +138,7 @@ const FILTER: &[Param] = &[
         name: "project",
         place: In::Query,
         kind: "string",
-        about: "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project",
+        about: "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project; given several times, in any of them",
     },
     Param {
         name: "analysis",
@@ -150,25 +150,25 @@ const FILTER: &[Param] = &[
         name: "pipeline",
         place: In::Query,
         kind: "string",
-        about: "Only runs of this pipeline, by its name, such as rnaseq",
+        about: "Only runs of this pipeline, by its name, such as rnaseq; given several times, of any of them",
     },
     Param {
         name: "version",
         place: In::Query,
         kind: "string",
-        about: "Only runs of this version of the pipeline, or `draft` for files that were not a version",
+        about: "Only runs of this version of the pipeline, or `draft` for files that were not a version; given several times, of any of them",
     },
     Param {
         name: "sign_off",
         place: In::Query,
         kind: "string",
-        about: "Only runs signed off so: accepted, rejected, superseded, or none",
+        about: "Only runs signed off so: accepted, rejected, superseded, or none; given several times, any of them",
     },
     Param {
         name: "started_by",
         place: In::Query,
         kind: "string",
-        about: "Only runs that this one started, by a key from /api/v1/runs/choices, such as account:2",
+        about: "Only runs that this one started, by a key from /api/v1/runs/choices, such as account:2; given several times, any of them",
     },
     Param {
         name: "started_from",
@@ -187,6 +187,12 @@ const FILTER: &[Param] = &[
         place: In::Query,
         kind: "string",
         about: "Only runs with this in their name, title or run id, in any case",
+    },
+    Param {
+        name: "state",
+        place: In::Query,
+        kind: "string",
+        about: "Only runs that stand here now: running, succeeded, failed, cancelled or lost; given several times, at any of them",
     },
 ];
 const LOG: &[Param] = &[
@@ -229,17 +235,18 @@ pub const ENDPOINTS: &[Endpoint] = &[
             FILTER[6],
             FILTER[7],
             FILTER[8],
-            Param {
-                name: "state",
-                place: In::Query,
-                kind: "string",
-                about: "Only runs that stand here now: running, succeeded, failed, cancelled or lost",
-            },
+            FILTER[9],
             Param {
                 name: "order",
                 place: In::Query,
                 kind: "string",
-                about: "Which comes first: newest (when absent), oldest, longest or shortest, by how long each took",
+                about: "What the runs are ordered by: name, title, pipeline, project, analysis, state, started_by, started, ended or took, with a `-` before it for the largest or newest first (`-started` when absent)",
+            },
+            Param {
+                name: "skip",
+                place: In::Query,
+                kind: "integer",
+                about: "Leave out this many of the first runs, for a page further on",
             },
             Param {
                 name: "limit",
@@ -255,7 +262,7 @@ pub const ENDPOINTS: &[Endpoint] = &[
         method: Method::Get,
         body: None,
         path: "/api/v1/runs/counts",
-        summary: "How many runs there are, and at each state",
+        summary: "How many runs there are, and how many each choice of a filter would give",
         params: FILTER,
         answer: Answer::Json("RunCounts"),
     },

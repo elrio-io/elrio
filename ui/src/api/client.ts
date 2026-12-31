@@ -143,35 +143,38 @@ export function stepName(step: string, key?: string): string {
   return key === undefined ? step : `${step}[${key}]`;
 }
 
-/** Which runs, and in what order. Nothing given is every run, newest first. */
+/** Which runs, and in what order. Nothing given is every run, newest first;
+ * of several values, a run must have one. */
 export interface RunQuery {
   search?: string;
-  state?: RunSummary["state"];
-  pipeline?: string;
-  version?: string;
-  /** A project's key, or `-` for runs in none. */
-  project?: string;
+  state?: string[];
+  pipeline?: string[];
+  version?: string[];
+  /** Projects' keys, or `-` for runs in none. */
+  project?: string[];
   analysis?: number;
-  sign_off?: string;
-  started_by?: string;
+  sign_off?: string[];
+  started_by?: string[];
   /** Milliseconds since the Unix epoch: from this one, and before that one. */
   started_from?: number;
   started_until?: number;
-  order?: "newest" | "oldest" | "longest" | "shortest";
+  /** A column, such as `took`, with a `-` before it for the largest first. */
+  order?: string;
 }
 
-function runQuery(q: RunQuery & { before?: string; limit?: number }): string {
+function runQuery(q: RunQuery & { skip?: number; limit?: number }): string {
   const out = new URLSearchParams();
-  for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== "") out.set(k, String(v));
+  for (const [k, v] of Object.entries(q)) for (const one of Array.isArray(v) ? v : [v]) if (one !== undefined && one !== "") out.append(k, String(one));
   const s = out.toString();
   return s && `?${s}`;
 }
 
-export function listRuns(q: RunQuery & { before?: string; limit?: number } = {}, signal?: AbortSignal) {
+export function listRuns(q: RunQuery & { skip?: number; limit?: number } = {}, signal?: AbortSignal) {
   return getJson<RunSummary[]>(`/runs${runQuery(q)}`, signal);
 }
 
-/** How many of these runs there are, and at each state, whatever `q.state` says. */
+/** How many of these runs there are, and how many each choice of a filter
+ * would give, whatever that filter says now. */
 export function countRuns(q: RunQuery = {}, signal?: AbortSignal) {
   return getJson<RunCounts>(`/runs/counts${runQuery(q)}`, signal);
 }

@@ -206,7 +206,7 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
             None => {
                 // The command line on the server sees every project.
                 let filter = engine::view::RunFilter {
-                    project: project.clone(),
+                    projects: project.clone().into_iter().collect(),
                     analysis,
                     ..Default::default()
                 };
@@ -1468,7 +1468,7 @@ async fn compare(cli: &Cli, a: &str, b: &str) -> Result<ExitCode> {
 
 async fn runs(cli: &Cli, limit: i64, filter: &engine::view::RunFilter) -> Result<ExitCode> {
     let engine = open_engine(cli, 1).await?;
-    if let Some(p) = &filter.project
+    if let Some(p) = filter.projects.first()
         && !engine.log().projects().exists(p).await?
     {
         bail!("there is no project {p}; `elrio projects` lists them");

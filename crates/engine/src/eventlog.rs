@@ -21,7 +21,8 @@ use core_types::reuse::Actor;
 use tokio_postgres::Row;
 
 use crate::run_filter::{
-    NamedRun, RunChoices, RunFilter, RunPipeline, RunPlace, RunPlaces, RunStarter, RunVersion,
+    NamedRun, RunChoices, RunFilter, RunPipeline, RunPlace, RunPlaces, RunStarter, RunTally,
+    RunVersion,
 };
 
 /// Where to file a run (ARCHITECTURE.md §18).
@@ -1010,7 +1011,7 @@ impl EventLog {
         project: Option<&ProjectKey>,
     ) -> Result<Vec<RunId>> {
         let filter = RunFilter {
-            project: project.cloned(),
+            projects: project.cloned().into_iter().collect(),
             ..RunFilter::default()
         };
         self.run_ids_where(before, limit, &filter).await
@@ -1037,12 +1038,15 @@ impl EventLog {
         (self.client.reachable_for() > after).then_some(after.as_secs_f64())
     }
 
-    /// How many runs stand at each state, of those that `filter` names at
-    /// any state.
-    pub async fn count_runs(&self, filter: &RunFilter) -> Result<BTreeMap<String, i64>> {
+    /// How many runs `filter` names, by each thing that it narrows by.
+    pub async fn count_runs(&self, filter: &RunFilter) -> Result<RunTally> {
         let q = filter.count(self.lost_after_s());
         let rows = self.client.query(&q.sql, &q.values()).await.map_err(db)?;
-        Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+        let mut tally = RunTally::default();
+        for r in &rows {
+            tally.add(r.get(0), r.get(1), r.get(2));
+        }
+        Ok(tally)
     }
 
     /// Where the runs that `filter` names are filed.
@@ -1098,7 +1102,7 @@ impl EventLog {
     /// The pipelines, versions and starters of the runs that `filter` names.
     pub async fn run_choices(&self, filter: &RunFilter) -> Result<RunChoices> {
         let mut out = RunChoices::default();
-        let q = filter.pipelines();
+        let q = filter.pipelines(self.lost_after_s());
         for r in self.client.query(&q.sql, &q.values()).await.map_err(db)? {
             let name: String = r.get(0);
             let version = RunVersion {
@@ -1114,7 +1118,7 @@ impl EventLog {
                 }),
             }
         }
-        let q = filter.starters();
+        let q = filter.starters(self.lost_after_s());
         for r in self.client.query(&q.sql, &q.values()).await.map_err(db)? {
             out.started_by.push(RunStarter {
                 key: r.get(0),

@@ -412,6 +412,7 @@ async fn runs_are_counted_and_listed_by_where_they_stand_beyond_the_first_page()
             failed: 1,
             cancelled: 1,
             lost: 2,
+            ..counts.clone()
         }
     );
     for (state, want) in [
@@ -421,7 +422,7 @@ async fn runs_are_counted_and_listed_by_where_they_stand_beyond_the_first_page()
         (RunState::Lost, vec![silent, lost]),
     ] {
         let filter = engine::view::RunFilter {
-            state: Some(state),
+            states: vec![state],
             ..Default::default()
         };
         let runs = engine::view::list_runs(&engine, None, 2, &filter)

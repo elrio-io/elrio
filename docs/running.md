@@ -53,12 +53,18 @@ left. Steps draws them as a graph, colored by how each went, with the tasks of t
 choose. Results, Inputs and History have the rest. Pages update by themselves, within
 about two seconds.
 
-The list of runs starts with the newest 50, and a button below them shows more. Search it
-by name or title, or narrow it by status, pipeline and version, project, sign-off, who
-started the run, and date. They look through every run, and several work together: last
-month's failed runs of one pipeline take three of them. The page's address holds what you
-chose, so you can bookmark a list or send it to a colleague. Press Started or Took above
-the table to order it. The runs of a project and of an analysis have the same filters.
+The list of runs shows the newest 50, and Next below them leads to the older ones. Search
+it by name or title, or narrow it by status, pipeline and version, project, sign-off, who
+started the run, and date. A filter can take several choices, such as Failed and Lost, and
+says beside each how many runs it would give. Filters look through every run, and several
+work together: last month's failed runs of one pipeline take three of them. Press a column's
+heading to order the list by it. The page's address holds the filters, the order and the
+page, so you can bookmark a list or send it to a colleague.
+
+Columns, above the table, chooses what it shows, and your browser remembers the choice.
+Tick two runs to compare them, or any number to move them to a project. A run that is in an
+analysis stays where it is, because all of an analysis's runs are in its project: move the
+analysis. The runs of a project, of a pipeline and of an analysis are in the same table.
 
 The page of a run that succeeded starts with its results: the files that no later step
 read, such as a table of genes or a plot. Its Results tab adds the
