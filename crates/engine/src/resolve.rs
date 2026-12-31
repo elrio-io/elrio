@@ -374,6 +374,12 @@ pub fn resolve_launch(
     for (name, table) in &spec.tables {
         let (location, base) = locate(launch.tables.get(name), &table.path);
         let may_name = MayName::of(launch, name, &location);
+        let whole = SourceId::table(name);
+        let taken = takes(spec, &InputRef::Table(name.clone()));
+        let before = match taken {
+            true => Some(bindings.pin(&whole, &location, &base)?),
+            false => None,
+        };
         let (resolved, sheet, read_from) = read_table(
             name,
             table,
@@ -383,6 +389,44 @@ pub fn resolve_launch(
             &mut sources,
             &mut bindings,
         )?;
+        // A step that takes the table must get the rows the steps were
+        // planned from, so the file has to be the same after it was read.
+        if let Some(pin) = before {
+            if bindings.pin(&whole, &location, &base)? != pin {
+                return Err(ResolveError::Table {
+                    table: name.clone(),
+                    message: format!("{location} changed while elrio was reading it; try again"),
+                });
+            }
+            sources.insert(whole, pin);
+        }
+        for (input, own) in &spec.inputs {
+            let replaced = launch.tables.contains_key(name) != launch.inputs.contains_key(input);
+            if !replaced
+                || !same_file(&table.path, &own.path, opts.spec_dir)
+                || !takes(spec, &InputRef::Source(input.clone()))
+            {
+                continue;
+            }
+            // Pinned apart from the plan, only to compare.
+            let pin = Bindings {
+                paths: &mut BTreeMap::new(),
+                versions: &mut BTreeMap::new(),
+                remote: opts.remote,
+            }
+            .pin(&SourceId::table(name), &location, &base)?;
+            if sources.get(&SourceId::from(input.clone())) != Some(&pin) {
+                return Err(ResolveError::Table {
+                    table: name.clone(),
+                    message: format!(
+                        "the pipeline's input {input} is the same file as this samplesheet, and \
+                         only one of the two was replaced, so steps could read two different \
+                         samplesheets. In pipeline.json, write tables.{name} instead of \
+                         inputs.{input}, or give a file for both when you start the run"
+                    ),
+                });
+            }
+        }
         tables.insert(name.clone(), resolved);
         sheets.insert(name.clone(), sheet);
         samplesheets.insert(name.clone(), read_from);
@@ -494,6 +538,27 @@ pub fn resolve_launch(
         pipeline: spec.pipeline.clone(),
         samplesheets,
         pipeline_version: None,
+    })
+}
+
+/// Whether two of a spec's own locations are one file.
+fn same_file(a: &Option<String>, b: &Option<String>, spec_dir: &Path) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    let real = |l: &String| std::fs::canonicalize(spec_dir.join(l)).ok();
+    a == b || real(a).is_some_and(|a| Some(a) == real(b))
+}
+
+/// Whether some step has an input from `from`. A table's file is one of the
+/// plan's sources only then, so other plans keep their hash.
+fn takes(spec: &Spec, from: &InputRef) -> bool {
+    spec.steps.values().any(|step| {
+        let cases = step.variants.iter().flat_map(|v| v.cases.values());
+        step.inputs
+            .values()
+            .chain(cases.flat_map(|c| c.inputs.values()))
+            .any(|i| i.from == *from)
     })
 }
 
@@ -1081,6 +1146,17 @@ fn resolve_instance(
                     return Err(unknown());
                 }
                 (vec![(PlanRef::Source(s.clone().into()), None)], false)
+            }
+            InputRef::Table(t) => {
+                if !spec.tables.contains_key(t) {
+                    return Err(unknown());
+                }
+                if !input.matching.is_empty() || !input.only.is_empty() {
+                    return Err(invalid(format!(
+                        "input {name}: tables.{t} gives the whole table; drop match and where"
+                    )));
+                }
+                (vec![(PlanRef::Source(SourceId::table(t)), None)], false)
             }
             InputRef::Row(col) => {
                 let row = inst.row.as_ref().map(|r| &r.cells).ok_or_else(|| {

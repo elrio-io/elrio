@@ -197,6 +197,17 @@ Plan {
   only when some key's rows disagree, so plans that do not use levels keep
   their hash and no `PLAN_SCHEME` bump was needed. Task identity is
   unchanged.
+- **Whole tables.** The step input `tables.<name>` is the samplesheet's
+  file, byte for byte, from wherever the launch or the spec put it, so a
+  step can never read an older copy than the one the run fanned out over. It
+  is pinned as the source `tables/<name>`, and only when some step takes it,
+  so other plans keep their hash. The file is pinned before and after it is
+  parsed, and a difference is refused: otherwise a file replaced in between
+  would give a step other rows than the ones the plan has. `match` and
+  `where` are refused on it, because they would do nothing. A spec may still
+  name the table's own file as an input too. If the launch then replaces only
+  one of the two, a step reads that input, and the contents differ, resolution
+  fails: the steps would read two samplesheets, and the run would succeed.
 - **Plan hash ≠ run ID.** The plan hash identifies *what* will be computed.
   Each execution attempt gets a fresh `RunId` (ULID). Two runs of the same plan
   share a plan hash and have different run IDs (flag F1).
@@ -1966,8 +1977,8 @@ samplesheet and reads no file. Its nodes are the spec's inputs
 kind, `for_each`, variants' `by`, image, resources and outputs. An edge
 runs from what a step reads to the step, one per kind of link between the
 same two nodes, naming the step's inputs it feeds: `one` (a source input,
-or a step that runs once into any step), `rows` (a table's column),
-`each_row` (`Select::Same` between two steps that fan out),
+a whole table, or a step that runs once into any step), `rows` (a table's
+column), `each_row` (`Select::Same` between two steps that fan out),
 `all_rows` (`[*]`), `one_row { key }` (`[<key>]`) or
 `only_if { equals }` (a decision gate). Variants' inputs count as the
 step's. `elrio mcp`'s `get_pipeline` reads the same endpoint. The page
@@ -2321,7 +2332,7 @@ a repository.
   whole through `RemoteSources::get` (at most 64 MB) and parsed like a
   local one. Relative file values resolve against its S3 folder (the URL up
   to its last `/`). The table's values are in the plan, so the samplesheet
-  needs no pin of its own.
+  needs no pin of its own, unless a step takes it whole (§4.2).
 - **Pipelines and codes.** A pipeline joins the catalogue with
   `CatalogueEvent::PipelineAdded { name, code, by }`, from `elrio pipelines
   new <name> [--code C]`, or before the first `VersionAdded` of a name the

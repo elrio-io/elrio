@@ -257,9 +257,9 @@
       ]
     },
     "InputRef": {
-      "description": "`inputs.<name>`, `row.<column>` or `steps.<step>[*|<key>]?.outputs.<name>[/<path>]`.",
+      "description": "`inputs.<name>`, `tables.<name>` (the whole samplesheet the run was started with), `row.<column>` or `steps.<step>[*|<key>]?.outputs.<name>[/<path>]`.",
       "type": "string",
-      "pattern": "^(inputs\\.[A-Za-z_][A-Za-z0-9_]*|row\\.[A-Za-z_][A-Za-z0-9_]*|steps\\.[A-Za-z_][A-Za-z0-9_]*(\\[(\\*|[A-Za-z0-9_.-]+)\\])?\\.outputs\\.[A-Za-z_][A-Za-z0-9_]*(/.+)?)$"
+      "pattern": "^(inputs\\.[A-Za-z_][A-Za-z0-9_]*|tables\\.[A-Za-z_][A-Za-z0-9_]*|row\\.[A-Za-z_][A-Za-z0-9_]*|steps\\.[A-Za-z_][A-Za-z0-9_]*(\\[(\\*|[A-Za-z0-9_.-]+)\\])?\\.outputs\\.[A-Za-z_][A-Za-z0-9_]*(/.+)?)$"
     },
     "Name": {
       "description": "Identifier for a step, input, output or param.",

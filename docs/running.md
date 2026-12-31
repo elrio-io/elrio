@@ -283,6 +283,15 @@ applies on your own laptop. Everywhere, a step now fails if one of its outputs i
 reached through a link that leads out of the step's own folder. Write the file itself
 there instead.
 
+Before you add a pipeline that uses `"from": "tables.…"`, update every computer and
+server that shares your database. elrio 0.3.0 and older can't read such a pipeline, and
+once one is in the catalogue they can't list or start any pipeline.
+
+In versions after 0.3.0, a pipeline that names its samplesheet's file a second time,
+under `inputs`, no longer starts with a new samplesheet alone. Before, the steps that
+read that input used the old one. elrio says which input it is. Give the new file for
+both, or [change the pipeline](writing-pipelines.md#combine-the-samples).
+
 ## Windows
 
 elrio should work in WSL2, the Linux that comes with Windows, but nobody has tried it.
