@@ -3,7 +3,8 @@
 This page is for the admin of an elrio that was [set up on AWS](../deploy/aws/README.md). It
 shows how to change a setting, upgrade, get a deleted file back, and take elrio down.
 
-Each command here shows what it will do, and asks before it does it. If you gave `--region`
+The `elrio cloud` commands show what they will do, and ask before they do it. The other
+commands on this page start at once. If you gave `--region`
 or `--stack` when you set elrio up, give them here too.
 
 ## Change a setting
@@ -68,6 +69,10 @@ change as above. New runs then start when the upgrade is done.
 `elrio login http://localhost:8080`, and add `--api http://localhost:8080` to
 `elrio cloud upgrade` and `elrio cloud down`.
 
+If elrio prints `A new server machine is starting`, the tunnel to the old machine breaks. Start
+`scripts/ui.sh` again while the upgrade waits. Otherwise the upgrade says after 20 minutes that
+it failed, although it worked.
+
 ### If the server doesn't answer
 
 elrio normally asks the server whether you are an admin. If the server is broken, use:
@@ -76,19 +81,27 @@ elrio normally asks the server whether you are an admin. If the server is broken
 elrio cloud upgrade --repair
 ```
 
-Your rights in AWS then decide.
+Your rights in AWS then decide. If you have no web address, add `--api http://localhost:8080`
+here too.
 
 ## Get a deleted file back
 
 S3 keeps every deleted or replaced file for 90 days. After that it is gone. The old files
 cost as much as any others, about $23 a month for 1 TB.
 
-You need admin rights in the AWS account, because the `elrio-install` role can't do this.
+You need admin rights in the AWS account, because the `elrio-install` role can't do this. You
+also need the run's long ID, which isn't its name `RNASEQ-14`. It is the `run_id` that [this
+script](#scripts-for-looking-inside) prints for each run:
+
+```sh
+scripts/orch.sh 'elrio runs --json'
+```
+
 These commands bring back every deleted file of one run, and its logs:
 
 ```sh
 BUCKET=<the install's bucket>
-RUN=<run ID>
+RUN=<the run's long ID>
 for prefix in "cas/runs/$RUN/" "cas/logs/$RUN/"; do
   aws s3api list-object-versions --bucket "$BUCKET" --prefix "$prefix" \
     --query 'DeleteMarkers[?IsLatest].[Key,VersionId]' --output text |
@@ -122,7 +135,8 @@ This removes the server, the workers and the web address. Your files, the histor
 run and people's accounts stay. The database still costs about $12 a month, and the files
 what they did before.
 
-It refuses while a run is going. `elrio cloud up` brings everything back as it was.
+It refuses while a run is going. `elrio cloud up` brings everything back, on the newest release.
+To stay on the one you had, add `--version` with its number.
 
 ### Delete everything
 
@@ -132,12 +146,20 @@ rights does it in the AWS console:
 1. Run `elrio cloud down`.
 2. In RDS, take a last snapshot of the database if you might want its history. Then choose
    **Modify**, switch off deletion protection, and delete the database.
-3. In CloudFormation, delete the stack `Elrio`.
-4. Delete what is left, if you are sure: the S3 bucket (empty it first with **Empty**, which
-   removes the old copies too), the user pool in Cognito, the database password in Secrets
-   Manager, and the stack `elrio-install-role`.
+3. In CloudFormation, delete the stack `Elrio`. It is expected to end with `DELETE_FAILED`,
+   because AWS works through the `elrio-install` role, which can't delete everything. Delete the
+   stack again, and choose to keep the parts that AWS lists as failed. The next step removes
+   them.
+4. Delete what is left, if you are sure:
+   - the S3 bucket. Empty it first with **Empty**, which removes the old copies too
+   - the user pool in Cognito. Delete its domain first if AWS asks for that
+   - the database password in Secrets Manager, and `elrio/pipelines-deploy-key` if you made it
+   - the hosted zone in Route 53, if you made one only for elrio, and the `NS` record that leads
+     to it
+   - the stack `elrio-install-role`
 
-`scripts/strays.sh` (below) lists anything that is still there.
+`scripts/strays.sh` (below) lists what is still there of the parts that elrio made. It doesn't
+know the hosted zone or the deploy key. We haven't tried these steps on AWS yet.
 
 ## Scripts for looking inside
 
@@ -156,7 +178,7 @@ that folder:
 |---|---|
 | `scripts/ui.sh` | [Opens elrio through a tunnel](#open-elrio-without-a-web-address) |
 | `scripts/orch.sh 'elrio status'` | Runs a command on the server |
-| `scripts/workers.sh 2` | Starts two workers by hand. `0` ends them all |
+| `scripts/workers.sh 2` | Starts two workers by hand. `0` ends them all at once, with the steps they are running |
 | `scripts/strays.sh` | Lists what AWS still has under elrio's name |
 | `python3 scripts/rotate-db-password.py` | Gives the database a new password |
 

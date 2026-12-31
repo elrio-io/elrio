@@ -20,7 +20,8 @@ issue](https://github.com/elrio-io/elrio/issues).
 
 elrio starts workers when steps are waiting, and each one ends itself after 15 minutes with
 nothing to do. There are never more than four, unless you raise the limit. AWS emails you
-when the month's cost reaches 50, 80 and 100% of a budget that you set.
+when the month's cost reaches 50, 80 and 100% of a budget that you set. The budget counts
+everything in the AWS account, also what has nothing to do with elrio.
 
 Everything stays in your account. elrio's makers can't see it.
 
@@ -156,9 +157,21 @@ Your server works.
 | `cannot work through the role …` | Step 1 isn't done in this AWS account, or you aren't allowed to use the role. Ask whoever did step 1 |
 | `no Route 53 hosted zone in this account holds …` | The address must be one part longer than the name in step 2: `elrio.lab.example.com` for `lab.example.com` |
 | It waits much longer than 20 minutes, with a web address | AWS is checking that the domain is yours. See if the `dig` command in step 2 lists the four name servers |
-| `is a setup that did not finish` | Someone with admin rights deletes the stack `Elrio` in the CloudFormation console. Then run step 3 again |
+| `is a setup that did not finish` | [Clear away the failed setup](#a-setup-that-did-not-finish) |
 | The web address doesn't load | Check that your internet address is in the `--allow-from` list |
 | A run waits, and its page says that AWS doesn't allow enough processors | New AWS accounts have a low limit. The page says what to ask AWS for |
+
+### A setup that did not finish
+
+**Only do this if the first `elrio cloud up` failed.** An install that your team already uses
+can give the same message after an upgrade goes badly wrong. Its stack must not be deleted.
+[Open an issue](https://github.com/elrio-io/elrio/issues) for that.
+
+After a first setup that failed, someone with admin rights follows [Delete
+everything](../../docs/look-after-aws.md#delete-everything) from step 2, and keeps the stack
+`elrio-install-role` and the hosted zone. Then run step 3 on this page again.
+
+A database can be left behind, which costs about $12 a month.
 
 ## Every setting
 
@@ -174,7 +187,8 @@ Your server works.
 | `--logins` | Whether people have to sign in | `true` |
 | `--stack` | The install's name in AWS, starting with `elrio` | `Elrio` |
 
-You can [change them later](../../docs/look-after-aws.md#change-a-setting).
+You can [change them later](../../docs/look-after-aws.md#change-a-setting), except the first
+admin, the region and the install's name.
 
 ## Next
 

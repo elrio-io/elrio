@@ -89,11 +89,12 @@ then offers to fill it in from a folder.
 
 ## Give the server a key to a private repository
 
-On AWS, make a key that can only read, and store it in the AWS account:
+On AWS, make a key that can only read, and store it in the AWS account. Give the region that
+elrio is in, or the server won't find the key:
 
 ```sh
 ssh-keygen -t ed25519 -N '' -C elrio-pipelines -f pipelines-deploy-key
-aws secretsmanager create-secret --name elrio/pipelines-deploy-key \
+aws secretsmanager create-secret --region us-east-1 --name elrio/pipelines-deploy-key \
   --secret-string file://pipelines-deploy-key
 ```
 
