@@ -451,6 +451,22 @@ test("a_run_that_goes_on_without_an_input_says_what_is_left", async ({ page }) =
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
+test("a_run_opened_by_its_id_stays_on_the_page_as_its_address_becomes_its_name", async ({ page }) => {
+  const { reused } = fixture().runs;
+  // The page asks again under the name, and that answer can take a while.
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  await page.route(new RegExp(`/api/v1/runs/${runAt("reused")}$`), async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto(`/runs/${reused}`);
+  await expect(page).toHaveURL(new RegExp(`/runs/${runAt("reused")}$`));
+  await expect(page.locator(row("repeat"))).toBeVisible();
+  release();
+  await expect(page.locator(row("repeat"))).toBeVisible();
+});
+
 test("a_reused_step_says_where_it_came_from", async ({ page }) => {
   const { reused, ok } = fixture().runs;
   await page.goto(`/runs/${reused}`);
