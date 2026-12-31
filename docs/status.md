@@ -9,6 +9,7 @@ page says what works, what we have only tried in tests, and what is missing.
 |---|---|
 | Run a pipeline on a laptop, once per sample, lane, tumour and normal pair, or chromosome | Works on Linux. Tested on a Mac from time to time |
 | Build containers from a list of packages | Works |
+| Count genes in RNA-seq samples, with [the pipeline that comes with elrio](rnaseq.md) | Works on the small test samples, on Linux. Not tried on a Mac, nor yet on a whole human genome in this version |
 | Reuse results from a run you name, and resume a failed one | Works |
 | Trace a file back to its inputs, and compare two runs | Works |
 | Web pages for starting, following and stopping runs | Works |
@@ -27,7 +28,12 @@ merged, with real containers, a real Postgres and an imitation of S3.
 
 - **RNA-seq at full size.** We compared gene counts for 8 human samples with the ones
   nf-core publishes. Between 86% and 95% of genes were identical, and 99.9% were within
-  one read. [How we did it](../deploy/aws/runs/rnaseq-nfcore/README.md).
+  one read. [How we did it](../deploy/aws/runs/rnaseq-nfcore/README.md). The pipeline that
+  comes with elrio uses the same versions of salmon and Trim Galore. It writes out the
+  transcripts with another tool, and on chromosome 22 all 6,746 sequences are the same.
+- **RNA-seq with known answers.** We made [four small samples](../test-data/rnaseq/README.md)
+  from known amounts of each gene. A test runs the RNA-seq pipeline on them with the real
+  tools, and at least 95% of the genes with 50 reads or more must be within 5% of the truth.
 - **Two small pipelines with known answers.** The
   [expression](../examples/expression/README.md) example has two genes that change, and
   the [variants](../examples/variants/README.md) example has three mutations. A test

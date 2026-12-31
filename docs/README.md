@@ -28,7 +28,8 @@ elrio fits a small team that writes its own pipelines and wants other people to 
 It is new, and some things may rule it out today:
 
 - It can't run Nextflow, Snakemake or WDL pipelines. You would have to rewrite them.
-- It comes with two small examples, and no ready-made pipeline for real data.
+- It comes with one pipeline for real data, which [counts genes in RNA-seq
+  samples](rnaseq.md).
 - AWS is the only cloud, and it doesn't run on a university cluster.
 - Nobody outside the project has reviewed its security.
 
@@ -53,5 +54,6 @@ nf-core has more than a hundred reviewed pipelines for it.
 ## Where to start
 
 - To try it, [run your first pipeline](first-pipeline.md). It takes about ten minutes.
+- To count genes in RNA-seq samples, [use the pipeline that comes with elrio](rnaseq.md).
 - If your team already has elrio, [start a run in the browser](run-in-browser.md).
 - If you have scripts that work, [turn them into a pipeline](write-a-pipeline.md).

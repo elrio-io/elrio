@@ -55,6 +55,8 @@ test('the slow tests run when they, or what they cover, change', () => {
     'examples/expression/pixi.lock',
     'examples/variants/spec.json',
     'tests/fixtures/rnaseq/spec.json',
+    'pipelines/rnaseq/pipeline.json',
+    'test-data/rnaseq/truth.tsv',
     'crates/engine/src/pixi.rs',
     'crates/engine/src/session.rs',
     'crates/executor-local/src/container.rs',
@@ -88,7 +90,7 @@ test('CI itself, the dependencies, an unknown file and no files at all run every
 });
 
 test('the files that the rules name still exist', () => {
-  for (const f of ['crates/engine/src/pixi.rs', 'crates/engine/src/builds.rs', 'crates/engine/src/images.rs', 'crates/engine/src/session.rs', 'crates/cli/src/serve.rs', 'crates/cli/src/db.rs', 'crates/cli/src/local.rs', 'crates/cli/src/mcp.rs', 'crates/engine/src/migrations.rs', 'crates/engine/migrations', 'tests/fixtures/rnaseq', 'examples/variants', 'crates/executor-local/src/container.rs', 'crates/cli/src/cloud.rs', 'crates/cli/tests/expression.rs', 'examples/expression']) {
+  for (const f of ['crates/engine/src/pixi.rs', 'crates/engine/src/builds.rs', 'crates/engine/src/images.rs', 'crates/engine/src/session.rs', 'crates/cli/src/serve.rs', 'crates/cli/src/db.rs', 'crates/cli/src/local.rs', 'crates/cli/src/mcp.rs', 'crates/engine/src/migrations.rs', 'crates/engine/migrations', 'tests/fixtures/rnaseq', 'examples/variants', 'crates/executor-local/src/container.rs', 'crates/cli/src/cloud.rs', 'crates/cli/tests/expression.rs', 'examples/expression', 'crates/cli/tests/rnaseq.rs', 'pipelines/rnaseq', 'test-data/rnaseq']) {
     assert.ok(fs.existsSync(path.join(root, f)), f);
   }
 });

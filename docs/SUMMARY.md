@@ -11,6 +11,7 @@
 
 - [Start a run in the browser](run-in-browser.md)
 - [Start a run from a terminal](run-from-terminal.md)
+- [Count genes in RNA-seq samples](rnaseq.md)
 - [Find your results](results.md)
 - [Find out why a run failed](failed-runs.md)
 - [Keep track of your runs](keep-track.md)

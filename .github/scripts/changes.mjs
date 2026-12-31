@@ -18,10 +18,10 @@ const RULES = [
   // The packaged-up example pipelines, and what builds and runs their
   // containers; the files of the other slow tests (.config/nextest.toml);
   // and the code that those are about.
-  [/^examples\/.*\.md$/, ['docs']],
-  [/^examples\/(expression|variants)\//, ['rust', 'slow']],
+  [/^(examples|pipelines|test-data)\/.*\.md$/, ['docs']],
+  [/^examples\/(expression|variants)\/|^pipelines\/|^test-data\//, ['rust', 'slow']],
   [/^tests\/fixtures\/rnaseq\//, ['rust', 'slow', 'ui', 'docs']],
-  [/^crates\/cli\/tests\/(expression|variants|pixi|launch|agent|serve|first_use)\.rs$|^crates\/engine\/tests\/database_restart\.rs$/, ['rust', 'slow', 'ui', 'docs']],
+  [/^crates\/cli\/tests\/(expression|variants|rnaseq|pixi|launch|agent|serve|first_use)\.rs$|^crates\/engine\/tests\/database_restart\.rs$/, ['rust', 'slow', 'ui', 'docs']],
   [/^crates\/cli\/src\/(serve|db|local|mcp)\.rs$|^crates\/engine\/(src\/(session|migrations)\.rs$|migrations\/)/, ['rust', 'slow', 'ui', 'docs']],
   [/^crates\/engine\/src\/(pixi|builds|images)\.rs$|^crates\/executor-local\/src\/container/, ['rust', 'slow', 'ui', 'docs', 'aws']],
   [/^examples\//, ['rust']],

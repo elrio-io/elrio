@@ -58,6 +58,8 @@ schema/            generated JSON Schemas (spec, lockfile, event, install event,
                    marker), checked in
 tests/fixtures/    toy DAG spec, input data, golden plan hash
 docs/              pages for the people who use elrio
+pipelines/         the pipelines that come with elrio: rnaseq
+test-data/         made-up samples with known answers, for those pipelines
 examples/          two small pipelines with known answers, and the determinism survey
 deploy/aws/        the AWS setup (CDK, made into each release's template), the elrio-install role, the machines' scripts, real-size runs
 ```
