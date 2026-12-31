@@ -413,6 +413,10 @@ pub struct Permissions {
     /// asked: true with `--allow-catalogue`.
     #[serde(default)]
     pub adds_versions: bool,
+    /// Whether the launch form may list and use files on the machine this
+    /// server runs on: true with `--allow-launch` and no logins.
+    #[serde(default)]
+    pub local_files: bool,
     /// Who is logged in, on a server with logins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::accounts::Account>,
@@ -581,6 +585,7 @@ impl Permissions {
             can: Vec::new(),
             invites: false,
             adds_versions: false,
+            local_files: false,
             account: None,
             version: core_types::VERSION.to_owned(),
         }

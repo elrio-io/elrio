@@ -720,7 +720,7 @@ pub struct ApiTypes {
     pub error: ApiError,
     pub pipelines: Vec<crate::pipelines::PipelineListing>,
     pub pipeline: crate::pipelines::PipelineVersionView,
-    pub s3_folder: cas::S3Folder,
+    pub browsed_folder: cas::Folder,
     pub launch_request: crate::launch::LaunchRequest,
     pub launch_preview: crate::launch::LaunchPreview,
     pub launch_problems: crate::checks::LaunchProblems,

@@ -37,6 +37,9 @@
     "analysis_name": {
       "$ref": "#/$defs/AnalysisName"
     },
+    "browsed_folder": {
+      "$ref": "#/$defs/Folder"
+    },
     "build": {
       "$ref": "#/$defs/BuildDetail"
     },
@@ -205,9 +208,6 @@
         "$ref": "#/$defs/RunSummary"
       }
     },
-    "s3_folder": {
-      "$ref": "#/$defs/S3Folder"
-    },
     "sign_off": {
       "$ref": "#/$defs/SignOff"
     },
@@ -240,7 +240,7 @@
     "error",
     "pipelines",
     "pipeline",
-    "s3_folder",
+    "browsed_folder",
     "launch_request",
     "launch_preview",
     "launch_problems",
@@ -2468,6 +2468,61 @@
         "accuracy"
       ]
     },
+    "Folder": {
+      "description": "A folder's contents, in S3 or on this machine: names and sizes only.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FolderFile"
+          }
+        },
+        "folders": {
+          "description": "Each sub-folder's `s3://` address or path, ending in `/`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "location": {
+          "type": "string"
+        },
+        "not_listed": {
+          "description": "How many more files and sub-folders there are than are listed here.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "location",
+        "folders",
+        "files"
+      ]
+    },
+    "FolderFile": {
+      "description": "One file in a [`Folder`].",
+      "type": "object",
+      "properties": {
+        "location": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "location",
+        "size"
+      ]
+    },
     "FolderListing": {
       "description": "A folder output's entries, as the API lists them.",
       "type": "object",
@@ -3934,6 +3989,11 @@
         },
         "invites": {
           "description": "Whether adding an account emails an invite, and an admin can send\nit again: true with Cognito (`--cognito-user-pool`).",
+          "type": "boolean",
+          "default": false
+        },
+        "local_files": {
+          "description": "Whether the launch form may list and use files on the machine this\nserver runs on: true with `--allow-launch` and no logins.",
           "type": "boolean",
           "default": false
         },
@@ -5813,61 +5873,6 @@
         "state",
         "inputs",
         "steps"
-      ]
-    },
-    "S3File": {
-      "description": "One file in an S3 folder.",
-      "type": "object",
-      "properties": {
-        "location": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "size": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "name",
-        "location",
-        "size"
-      ]
-    },
-    "S3Folder": {
-      "description": "An S3 folder's contents: names and sizes only.",
-      "type": "object",
-      "properties": {
-        "files": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/S3File"
-          }
-        },
-        "folders": {
-          "description": "Each sub-folder's `s3://` address, ending in `/`.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "location": {
-          "type": "string"
-        },
-        "not_listed": {
-          "description": "How many more files and sub-folders there are than are listed here.",
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "location",
-        "folders",
-        "files"
       ]
     },
     "SavedLog": {

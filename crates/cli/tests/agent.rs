@@ -603,9 +603,173 @@ fn the_api_lists_pipelines_as_elrio_pipelines_does() {
     let a = server.get("/api/v1/pipelines");
     assert_eq!(a.status, 200);
     assert_eq!(a.json(), sb.json(&["pipelines", "--json"]));
-    // Only S3 folders are listed, never this machine's disk.
-    let a = server.get("/api/v1/folders?location=/etc");
-    assert_eq!(a.status, 400, "{}", a.error());
+}
+
+/// A folder on this machine with a batch in it, as a person might have.
+fn batch_on_disk(sb: &Sandbox) -> String {
+    let batch = sb.path("batch one");
+    std::fs::create_dir_all(batch.join("reads")).unwrap();
+    std::fs::create_dir_all(batch.join(".cache")).unwrap();
+    std::fs::write(batch.join("samples.csv"), "sample,text\n").unwrap();
+    std::fs::write(batch.join(".DS_Store"), "x").unwrap();
+    std::fs::write(batch.join("reads/S1_1.fastq.gz"), "@r").unwrap();
+    std::os::unix::fs::symlink(batch.join("reads"), batch.join("linked")).unwrap();
+    std::os::unix::fs::symlink(batch.join("nowhere"), batch.join("broken")).unwrap();
+    batch.display().to_string()
+}
+
+/// `location` as a query parameter.
+fn asked(location: &str) -> String {
+    location.replace(' ', "%20")
+}
+
+#[test]
+fn a_folder_on_this_machine_is_listed_when_programs_may_start_runs() {
+    let sb = Sandbox::new();
+    let batch = batch_on_disk(&sb);
+    let server = sb.serve(&["--allow-launch"]);
+    assert_eq!(
+        server.get("/api/v1/permissions").json()["local_files"],
+        true
+    );
+    let want = json!({
+        "location": format!("{batch}/"),
+        "folders": [format!("{batch}/linked/"), format!("{batch}/reads/")],
+        "files": [{ "name": "samples.csv", "location": format!("{batch}/samples.csv"), "size": 12 }],
+    });
+    // With and without the slash at the end.
+    for location in [batch.clone(), format!("{batch}/")] {
+        let a = server.get(&format!("/api/v1/folders?location={}", asked(&location)));
+        assert_eq!(a.status, 200, "{}", a.error());
+        assert_eq!(a.json(), want);
+    }
+    for (location, why) in [
+        (format!("{batch}/samples.csv"), "is a file"),
+        (format!("{batch}/gone/"), "No such file"),
+        ("batch/".into(), "whole path"),
+    ] {
+        let a = server.get(&format!("/api/v1/folders?location={}", asked(&location)));
+        assert_eq!(a.status, 400, "{location}");
+        assert!(a.error().contains(why), "{location}: {}", a.error());
+    }
+}
+
+#[test]
+fn a_path_may_start_at_the_home_folder() {
+    let sb = Sandbox::new();
+    batch_on_disk(&sb);
+    let home = sb.path("batch one");
+    let mut command = sb.cmd(&["serve", "--listen", "127.0.0.1:0", "--allow-launch"]);
+    let server = Server::start(
+        command
+            .env("ELRIO_RUN_DIR", sb.path("run-dir"))
+            .env("HOME", &home),
+    );
+    for location in ["~", "~/"] {
+        let a = server.get(&format!("/api/v1/folders?location={location}"));
+        assert_eq!(a.status, 200, "{}", a.error());
+        assert_eq!(a.json()["location"], format!("{}/", home.display()));
+    }
+    std::fs::write(home.join("header.txt"), "a header of mine\n").unwrap();
+    let mut body = preview_body(&sb);
+    body["options"]["header"] = json!("~/header.txt");
+    let p = server.post("/api/v1/launches/preview", &body);
+    assert_eq!(p.status, 200, "{}", p.error());
+    let files = p.json()["files"].clone();
+    let header = files
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["input"] == "header")
+        .unwrap()
+        .clone();
+    assert!(
+        header["location"]
+            .as_str()
+            .unwrap()
+            .ends_with("batch one/header.txt"),
+        "{header}"
+    );
+}
+
+#[test]
+fn a_table_is_built_from_a_folder_on_this_machine() {
+    let sb = Sandbox::new();
+    let batch = batch_on_disk(&sb);
+    reads_pipeline(&sb);
+    let server = sb.serve(&["--allow-launch"]);
+    let a = server.get(&format!(
+        "/api/v1/tables/from-folder?pipeline=reads&location={}/reads",
+        asked(&batch)
+    ));
+    assert_eq!(a.status, 200, "{}", a.error());
+    let built = a.json();
+    assert_eq!(built["location"], format!("{batch}/reads/"));
+    let read = format!("{batch}/reads/S1_1.fastq.gz");
+    assert_eq!(built["rows"], json!([{ "key": "S1", "files": [read] }]));
+    // Its rows are ones a run accepts.
+    let p = server.post(
+        "/api/v1/launches/preview",
+        &json!({ "pipeline": "reads", "tables": { "samplesheet": format!("sample,fastq\nS1,{read}\n") } }),
+    );
+    assert_eq!(p.status, 200, "{}", p.error());
+    assert_eq!(p.json()["files"][0]["size"], 2);
+}
+
+#[test]
+fn this_machines_folders_are_closed_to_other_sites_and_without_launching() {
+    let sb = Sandbox::new();
+    let batch = asked(&batch_on_disk(&sb));
+    reads_pipeline(&sb);
+    let paths = [
+        format!("/api/v1/folders?location={batch}"),
+        format!("/api/v1/tables/from-folder?pipeline=reads&location={batch}/reads"),
+    ];
+    let server = sb.serve(&["--allow-launch"]);
+    for path in &paths {
+        // A website can point its own name at this machine, and then its
+        // pages may read the answers. The Host header still has that name.
+        for header in [
+            ("Host", "evil.example.com:8080"),
+            ("Origin", "https://evil.example.com"),
+        ] {
+            let a = server.send("GET", path, &[header], "");
+            assert_eq!(a.status, 403, "{path} {header:?}");
+            assert!(!String::from_utf8_lossy(&a.body).contains("S1_1"));
+        }
+        assert_eq!(server.get(path).status, 200, "{path}");
+    }
+    let server = sb.serve(&[]);
+    assert_eq!(
+        server.get("/api/v1/permissions").json()["local_files"],
+        false
+    );
+    for path in &paths {
+        let a = server.get(path);
+        assert_eq!(a.status, 400, "{path}");
+        assert!(a.error().contains("--allow-launch"), "{}", a.error());
+    }
+}
+
+#[test]
+fn an_agent_lists_only_s3_folders() {
+    let sb = Sandbox::new();
+    let batch = batch_on_disk(&sb);
+    reads_pipeline(&sb);
+    let server = sb.serve(&["--allow-launch"]);
+    let mut mcp = Mcp::connect(&server.url(), "tester");
+    for (tool, args) in [
+        ("list_folder", json!({ "location": batch })),
+        (
+            "table_from_folder",
+            json!({ "pipeline": "reads", "location": format!("{batch}/reads/") }),
+        ),
+    ] {
+        let r = mcp.call_raw(tool, args);
+        assert_eq!(r["isError"], true, "{tool}: {r:#}");
+        let said = text_of(&r);
+        assert!(said.contains("only s3:// folders"), "{tool}: {said}");
+    }
 }
 
 #[test]

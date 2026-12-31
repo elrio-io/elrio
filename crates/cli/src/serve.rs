@@ -734,6 +734,17 @@ fn same_path(template: &str, path: &str) -> bool {
             .all(|(t, p)| t == p || (t.starts_with('{') && !p.is_empty()))
 }
 
+/// Whether a `Host` header names this machine. A website can point its own
+/// name at 127.0.0.1, and a browser then lets its pages read the answers,
+/// but it still sends the website's name.
+fn names_this_machine(host: &str) -> bool {
+    let name = match host.rsplit_once(':') {
+        Some((n, port)) if port.chars().all(|c| c.is_ascii_digit()) => n,
+        _ => host,
+    };
+    matches!(name, "localhost" | "127.0.0.1" | "[::1]")
+}
+
 /// Whether a launch request may go ahead (ARCHITECTURE.md §15).
 fn check_launch(app: &App, path: &str, headers: &HeaderMap) -> Result<(), Fail> {
     if path == "/api/v1/pipelines" {
@@ -777,11 +788,7 @@ fn check_launch(app: &App, path: &str, headers: &HeaderMap) -> Result<(), Fail> 
             s.address.clone()
         }
         None => {
-            let name = match host.rsplit_once(':') {
-                Some((n, port)) if port.chars().all(|c| c.is_ascii_digit()) => n,
-                _ => host,
-            };
-            if !matches!(name, "localhost" | "127.0.0.1" | "[::1]") {
+            if !names_this_machine(host) {
                 return Err(Fail::Forbidden(format!(
                     "a launch must be sent to this machine (localhost), not {host:?}"
                 )));
@@ -2050,23 +2057,63 @@ struct FolderQuery {
     location: String,
 }
 
-/// An S3 folder's names and sizes. Never this machine's disk.
+/// Whether folders on this machine may be listed, and its files chosen, in
+/// the launch form. With logins, its disk is not the disk of whoever asks.
+/// Without `--allow-launch` the pages only show what elrio has.
+fn local_files(app: &App) -> bool {
+    app.sign_in.is_none() && app.launching.is_some()
+}
+
+/// Lists a folder for the launch form, in S3 or on this machine
+/// ([`local_files`]), at most `max` files and folders.
+async fn list_for_launch(
+    app: &App,
+    caller: &Caller,
+    headers: &HeaderMap,
+    location: &str,
+    max: usize,
+) -> Result<cas::Folder, Fail> {
+    let s3 = browsable(app, caller).await?;
+    if location.starts_with("s3://") {
+        return s3
+            .list_async(location, max)
+            .await
+            .map_err(|e| Fail::Bad(format!("cannot list {location}: {e}")));
+    }
+    if app.sign_in.is_some() {
+        return Err(Fail::Bad(format!(
+            "only s3:// folders can be listed on this server, not {location}"
+        )));
+    }
+    if !local_files(app) {
+        return Err(Fail::Bad(format!(
+            "only s3:// folders can be listed, not {location}: to choose files on this computer, start elrio serve with --allow-launch"
+        )));
+    }
+    let text = |name| headers.get(name).map(|v| v.to_str().unwrap_or("?"));
+    let host = text(header::HOST).unwrap_or_default();
+    let origin = text(header::ORIGIN);
+    if !names_this_machine(host) || origin.is_some_and(|o| o != format!("http://{host}")) {
+        return Err(Fail::Forbidden(
+            "this computer's folders are listed only for elrio's own pages on it (localhost)"
+                .into(),
+        ));
+    }
+    let location = location.to_owned();
+    tokio::task::spawn_blocking(move || crate::this_machine::list(&location, max))
+        .await
+        .map_err(|e| Fail::Internal(e.to_string()))?
+        .map_err(Fail::Bad)
+}
+
+/// A folder's names and sizes.
 async fn folders(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
     Query(q): Query<FolderQuery>,
 ) -> Result<Response, Fail> {
-    let s3 = browsable(&app, &caller).await?;
-    if !q.location.starts_with("s3://") {
-        return Err(Fail::Bad(format!(
-            "only s3:// folders can be listed, not {}",
-            q.location
-        )));
-    }
-    let listing = s3
-        .list_async(&q.location, 1000)
-        .await
-        .map_err(|e| Fail::Bad(format!("cannot list {}: {e}", q.location)))?;
+    let listing = list_for_launch(&app, &caller, &headers, &q.location, 1000).await?;
     Ok(Json(listing).into_response())
 }
 
@@ -2138,9 +2185,10 @@ async fn launch_args(
                 "--{key} {location}: only s3:// files can be used on this server, not files on its own disk"
             )));
         }
+        let location = crate::this_machine::from_home(location);
         match (&o.samplesheet, &o.input) {
-            (Some(t), _) => launch.tables.insert(t.clone(), location.clone()),
-            (None, Some(i)) => launch.inputs.insert(i.clone(), location.clone()),
+            (Some(t), _) => launch.tables.insert(t.clone(), location),
+            (None, Some(i)) => launch.inputs.insert(i.clone(), location),
             (None, None) => None,
         };
     }
@@ -2199,20 +2247,15 @@ struct FromFolderQuery {
     location: String,
 }
 
-/// A samplesheet's columns, with rows paired from an S3 folder's FASTQ
-/// files by their names.
+/// A samplesheet's columns, with rows paired from a folder's FASTQ files by
+/// their names.
 async fn table_from_folder(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
     Query(q): Query<FromFolderQuery>,
 ) -> Result<Response, Fail> {
-    let s3 = browsable(&app, &caller).await?;
-    if !q.location.starts_with("s3://") {
-        return Err(Fail::Bad(format!(
-            "only s3:// folders can be listed, not {}",
-            q.location
-        )));
-    }
+    caller.may(&[Action::StartRun])?;
     let target = catalogue_target(&app, &q.pipeline).await?;
     let options = crate::launch::options_for(&target.spec)
         .map_err(|e| Fail::Bad(format!("{}: {e}", q.pipeline)))?;
@@ -2252,10 +2295,7 @@ async fn table_from_folder(
     }
     let file_columns = spec_table.map_or(0, |t| t.files.len());
     // Every file: a table built from some of them would leave samples out.
-    let listing = s3
-        .list_async(&q.location, usize::MAX)
-        .await
-        .map_err(|e| Fail::Bad(format!("cannot list {}: {e}", q.location)))?;
+    let listing = list_for_launch(&app, &caller, &headers, &q.location, usize::MAX).await?;
     let files: Vec<String> = listing.files.iter().map(|f| f.location.clone()).collect();
     let (rows, unpaired) = engine::sheets::pair(&files, file_columns);
     Ok(Json(engine::sheets::BuiltTable {
@@ -2973,6 +3013,7 @@ async fn permissions(State(app): State<Shared>, Extension(caller): Extension<Cal
     p.can = caller.can(app.launching.is_some());
     p.account = caller.person().cloned();
     p.invites = app.cognito.is_some();
+    p.local_files = local_files(&app);
     p.adds_versions = app.allow_catalogue && app.launching.is_some();
     Json(p).into_response()
 }

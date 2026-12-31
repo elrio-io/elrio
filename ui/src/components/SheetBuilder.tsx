@@ -1,11 +1,11 @@
-// Builds a table from an S3 folder of FASTQ files, for a table whose
+// Builds a table from a folder of FASTQ files, for a table whose
 // pipeline allows it (ARCHITECTURE.md §15): elrio pairs the files into
 // rows, and the person edits keys, removes rows and fills in the other
 // columns the pipeline reads, one row at a time or for every row at once.
 import { useEffect, useRef, useState } from "react";
 import { tableFromFolder, type BuiltTable } from "../api/client";
 import { Problem } from "./common";
-import { browseFrom, S3Browser } from "./S3Browser";
+import { browseFrom, FolderBrowser, isPlace } from "./FolderBrowser";
 import { Banner } from "./ui/Banner";
 import { Button } from "./ui/Button";
 import { cellInputClass, inputClass } from "./ui/Field";
@@ -92,11 +92,14 @@ function SetAll({ column, choices, onSet }: { column: string; choices: string[];
 export function SheetBuilder({
   pipeline,
   option,
+  local,
   sheet,
   onChange,
 }: {
   pipeline: string;
   option: string;
+  /** Whether the folder may be on the computer elrio runs on. */
+  local: boolean;
   sheet: Sheet | undefined;
   onChange: (s: Sheet | undefined) => void;
 }) {
@@ -116,7 +119,7 @@ export function SheetBuilder({
   }, []);
 
   const browse = () => {
-    const from = browseFrom(folder, true);
+    const from = browseFrom(folder, { folders: true, local });
     setError("problem" in from ? new Error(from.problem) : undefined);
     setBrowsing("start" in from ? from.start : undefined);
   };
@@ -124,8 +127,9 @@ export function SheetBuilder({
   const find = async () => {
     setError(undefined);
     const location = folder.trim().endsWith("/") ? folder.trim() : `${folder.trim()}/`;
-    if (!location.startsWith("s3://")) {
-      setError(new Error("Give an s3:// folder, such as s3://lab-data/2026-11-10/"));
+    if (!isPlace(location, local)) {
+      const s3 = "s3://lab-data/2026-11-10/";
+      setError(new Error(local ? `Give a folder's whole path, such as ~/data/, or its address in S3, such as ${s3}` : `Give an s3:// folder, such as ${s3}`));
       return;
     }
     setBusy(true);
@@ -224,7 +228,7 @@ export function SheetBuilder({
           type="text"
           value={folder}
           onChange={(e) => setFolder(e.target.value)}
-          placeholder="s3://lab-data/2026-11-10/"
+          placeholder={local ? "~/data/2026-11-10/ or s3://lab-data/2026-11-10/" : "s3://lab-data/2026-11-10/"}
           className={`${inputClass} flex-1`}
         />
         <Button onClick={browse}>Browse</Button>
@@ -234,7 +238,7 @@ export function SheetBuilder({
       </div>
       {error && <Problem error={error} />}
       {browsing && (
-        <S3Browser
+        <FolderBrowser
           key={browsing}
           start={browsing}
           onFolder={(l) => {

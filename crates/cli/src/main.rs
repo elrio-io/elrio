@@ -26,6 +26,7 @@ mod serve;
 mod serve_ui;
 mod sign_in;
 mod store;
+mod this_machine;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
