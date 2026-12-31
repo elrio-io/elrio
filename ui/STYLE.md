@@ -68,9 +68,10 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 | Block | What it is |
 |---|---|
 | `AppShell` | The sidebar (Runs, Pipelines) and the page beside it; a menu button on a phone |
-| `PageHeader` | Breadcrumbs, the title with a short description beside it, a status badge, actions or steps on the right, a line of facts, and the page's tabs; it stays in view as the page scrolls, and names the browser's tab |
+| `PageHeader` | Breadcrumbs, the title with a short description beside it, a status badge, actions or steps on the right, a line of facts or a few lines about the thing, and the page's tabs; it stays in view as the page scrolls, unless it has those lines, and names the browser's tab |
 | `AddButton` | The button in a page's header that opens a form for adding something, with `useAdding`; the page opens on what is there already |
 | `Button` | `primary` (one per page), `secondary`, or a link styled as a button |
+| `Menu` | The things less often done on a page, behind one "⋯" button |
 | `Badge` | A state in words with its dot, such as "Failed" |
 | `Card` | A titled box, with optional actions in its header |
 | `Banner` | A message across a page, by tone, such as failures |
@@ -81,7 +82,7 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 | `Facts` | What is known about one thing, a label and its value to a line |
 | `Applied` | The filters in use, each taken off with a press, and "Clear all" |
 | `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; where there is no room for columns, as on a phone, each row is a block with its labels, and a column's `narrow` says which heads it. A column with `sort` has a button for a header, which orders the rows. A `wide` one, with many columns, needs more room before it shows them |
-| `StepRows` | One row per step with its state, a progress bar, counts and time; a row opens to show what is inside it |
+| `StepRows` | One row per step with its state, a progress bar, counts and time; a row leads to more about the step |
 | `ProgressBar` | A thin bar of done, running and failed parts |
 | `Field` | A label, a hint, the input, and its problems |
 | `Split` | A main column and a side panel beside it, stacking on a phone |

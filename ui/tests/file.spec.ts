@@ -1,12 +1,11 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import { fixture } from "./fixture";
+import { fixture, openStep } from "./fixture";
 
 test("a_result_is_traced_back_to_its_source", async ({ page }) => {
   await page.goto(`/runs/${fixture().runs.ok}`);
-  // A step's results are inside its row: open it first.
-  await page.locator('[data-step="count"] > button[aria-expanded]').click();
-  await page.locator('[data-step="count"] a', { hasText: "counts.txt" }).click();
+  const count = await openStep(page, "count");
+  await count.locator("a", { hasText: "counts.txt" }).click();
   await expect(page).toHaveURL(/\/files\/[0-9a-f]{64}\?run=toy-draft-1&step=count$/);
   await expect(page.locator(`[data-made-by="${fixture().runs.ok}"]`)).toHaveText(fixture().numbers.ok ?? "");
   const chain: string[] = [];
@@ -29,9 +28,8 @@ test("a_result_is_traced_back_to_its_source", async ({ page }) => {
 
 test("a_downloaded_result_matches_the_stored_file", async ({ page }) => {
   await page.goto(`/runs/${fixture().runs.ok}`);
-  // A step's results are inside its row: open it first.
-  await page.locator('[data-step="count"] > button[aria-expanded]').click();
-  await page.locator('[data-step="count"] a', { hasText: "counts.txt" }).click();
+  const count = await openStep(page, "count");
+  await count.locator("a", { hasText: "counts.txt" }).click();
   const digest = new URL(page.url()).pathname.split("/").at(-1) ?? "";
   // The file's start is shown in the page.
   await expect(page.locator('[data-field="text"]')).toContainText(/\d+ \d+ \d+/);
@@ -43,8 +41,8 @@ test("a_downloaded_result_matches_the_stored_file", async ({ page }) => {
 
 test("a_file_that_only_unwanted_runs_made_says_so_at_the_top", async ({ page }) => {
   await page.goto(`/runs/${fixture().runs.ok}`);
-  await page.locator('[data-step="count"] > button[aria-expanded]').click();
-  const file = (await page.locator('[data-step="count"] a', { hasText: "counts.txt" }).getAttribute("href")) ?? "";
+  const count = await openStep(page, "count");
+  const file = (await count.locator("a", { hasText: "counts.txt" }).getAttribute("href")) ?? "";
   // Several runs of the fixture made these same bytes, so their verdicts are
   // made up here: rejected all, or all but the last.
   let spared = 0;

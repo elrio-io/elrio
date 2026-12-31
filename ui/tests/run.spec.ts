@@ -1,11 +1,10 @@
-// A run's page (ARCHITECTURE.md §15): the header,
-// the failure banner, one row per step, and a step's samples or details
-// when it is opened. Real-size runs of 96 samples come from the fixture.
+// A run's page (ARCHITECTURE.md §15): what it is and how it went, the
+// failure banner, one row per step, and each step's tasks or details on the
+// Steps tab. Real-size runs of 96 samples come from the fixture.
 import { expect, test } from "@playwright/test";
-import { fixture, noBrowserErrors, runAt, startRun } from "./fixture";
+import { editDetails, fixture, noBrowserErrors, openStep, runAt, runMenu, startRun } from "./fixture";
 
 const row = (name: string) => `[data-step="${name}"]`;
-const open = (name: string) => `${row(name)} > button[aria-expanded]`;
 
 test("steps_change_state_on_an_open_page", async ({ page }) => {
   test.setTimeout(90_000);
@@ -41,9 +40,12 @@ test("a_run_is_stopped_from_its_page", async ({ page }) => {
   await page.getByRole("button", { name: "Stop the run" }).click();
   await done;
   await expect(state).toHaveText("Cancelled");
-  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Stopped by someone in the web UI");
+  await expect(page.locator('[data-field="run-stop"]')).toHaveText("by someone in the web UI");
   await expect(page.locator(row("repeat"))).toContainText("cancelled");
+  await expect(page.locator('[data-field="run-tasks"]')).toHaveText("1: 0 done, 1 cancelled");
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
+  await page.getByRole("link", { name: "History" }).click();
+  await expect(page.locator("[data-deed]").first()).toContainText("Asked it to stop");
   expect(errors).toEqual([]);
 });
 
@@ -58,7 +60,7 @@ test("a_run_that_does_not_stop_says_so", async ({ page }) => {
   });
   await page.goto(`/runs/${run}`);
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Stopping");
-  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Asked to stop by agent claude-code, approved by a person");
+  await expect(page.locator('[data-field="run-stop"]')).toHaveText("by agent claude-code, approved by a person");
   await expect(page.locator('[data-field="still-stopping"]')).toContainText("older version of elrio");
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   release();
@@ -68,11 +70,11 @@ test("a_run_that_does_not_stop_says_so", async ({ page }) => {
 test("a_finished_run_and_a_server_that_only_reads_offer_no_stop", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto(`/runs/${runAt("ok")}`);
-  await expect(page.getByRole("button", { name: "Edit details" })).toBeVisible();
+  // Nothing on the page shows that it has heard what this server allows.
+  // "Edit details", which only that answer brings, says when to look.
+  await editDetails(page);
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   const { run, done, release } = await startRun("held");
-  // Nothing on the page shows that it has heard what this server allows.
-  // One more button, which only that answer brings, says when to look.
   await page.route("**/api/v1/permissions", async (route) => {
     const response = await route.fetch();
     const answer = await response.json();
@@ -80,7 +82,7 @@ test("a_finished_run_and_a_server_that_only_reads_offer_no_stop", async ({ page 
   });
   await page.goto(`${fixture().url_no_launch}/runs/${run}`);
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Running");
-  await expect(page.getByRole("button", { name: "Edit details" })).toBeVisible();
+  await editDetails(page);
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   release();
   await done;
@@ -124,7 +126,7 @@ test("a_run_of_96_rows_shows_each_step_as_one_row", async ({ page }) => {
   // In the order they ran.
   const order = await page.locator("[data-step]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-step")));
   expect(order).toEqual(["trim", "quant", "merge"]);
-  await expect(page.getByText("3 steps · 193 tasks")).toBeVisible();
+  await expect(page.locator('[data-field="run-tasks"]')).toHaveText("193, all done");
   expect(errors).toEqual([]);
 });
 
@@ -132,6 +134,7 @@ test("a_failed_run_lists_each_failed_task_with_its_reason", async ({ page }) => 
   const run = fixture().runs.wide_failed;
   await page.goto(`/runs/${run}`);
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Failed");
+  await expect(page.locator('[data-field="run-tasks"]')).toHaveText("193: 189 done, 3 failed, 1 not run");
   const banner = page.locator('[data-field="failures"]');
   await expect(banner).toContainText("3 tasks failed in quant, so merge did not run");
   const rows = banner.locator("[data-failed]");
@@ -146,38 +149,118 @@ test("a_failed_run_lists_each_failed_task_with_its_reason", async ({ page }) => 
   await expect(page.locator(row("merge"))).toContainText("not run");
 });
 
-test("opening_a_step_lists_its_tasks_and_filters_by_state", async ({ page }) => {
+test("the_steps_tab_lists_a_steps_tasks_and_filters_them_by_state", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(`/runs/${fixture().runs.wide_failed}`);
-  // The step with failures is open already.
-  await expect(page.locator(open("quant"))).toHaveAttribute("aria-expanded", "true");
-  const samples = page.locator(`${row("quant")} [data-task]`);
-  await expect(samples).toHaveCount(96);
-  const box = page.locator(`${row("quant")} [role="rowgroup"]`).nth(1);
-  expect(await box.evaluate((el) => el.scrollHeight > el.clientHeight + 10)).toBe(true);
-  await page.locator(row("quant")).getByRole("button", { name: "Failed 3" }).click();
-  await expect(samples).toHaveCount(3);
-  await expect(samples.first()).toContainText("exited with code 3");
-  await page.locator(row("quant")).getByRole("button", { name: "Done 93" }).click();
-  await expect(samples).toHaveCount(93);
-  // Another step opens in its place.
-  await page.locator(open("trim")).click();
-  await expect(page.locator(open("trim"))).toHaveAttribute("aria-expanded", "true");
-  await expect(page.locator(`${row("trim")} [data-task]`)).toHaveCount(96);
-  await expect(page.locator(open("quant"))).toHaveAttribute("aria-expanded", "false");
-  // A step that did not run cannot be opened.
-  await expect(page.locator(open("merge"))).toBeDisabled();
+  const errors = noBrowserErrors(page);
+  await page.goto(`/runs/${runAt("wide_failed")}?tab=steps`);
+  // The step with failures is chosen already, and they come first.
+  const details = page.locator('[data-field="step-details"]');
+  await expect(details).toHaveAttribute("data-chosen", "quant");
+  const tasks = details.locator("[data-task]");
+  await expect(tasks).toHaveCount(96);
+  await expect(tasks.first()).toContainText("SRX1603405_heart_rep2");
+  await expect(tasks.first()).toContainText("exited with code 3");
+  expect(await details.evaluate((el) => el.scrollHeight > el.clientHeight + 10)).toBe(true);
+  await details.getByRole("button", { name: "Failed 3" }).click();
+  await expect(tasks).toHaveCount(3);
+  await details.getByRole("button", { name: "Done 93" }).click();
+  await expect(tasks).toHaveCount(93);
+  await expect(details.locator('[data-field="step-tasks"]')).toHaveText("93 done · 3 failed, one per row");
+  // Another step takes its place, with every task, and has an address.
+  await page.locator('[data-node="steps.trim"]').click();
+  await expect(page).toHaveURL(/\?tab=steps&step=trim$/);
+  await expect(details).toHaveAttribute("data-chosen", "trim");
+  await expect(tasks).toHaveCount(96);
+  // One that did not run says why, and has no tasks to list.
+  await page.locator('[data-node="steps.merge"]').click();
+  await expect(details.locator('[data-field="step-tasks"]')).toHaveText("not run: quant failed");
+  await expect(tasks).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("a_runs_graph_shows_how_each_step_went", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`/runs/${runAt("wide_failed")}?tab=steps`);
+  const node = (step: string) => page.locator(`[data-node="steps.${step}"]`);
+  await expect(node("trim")).toHaveAttribute("data-tone", "ok");
+  await expect(node("trim")).toContainText("96 of 96 done");
+  await expect(node("quant")).toHaveAttribute("data-tone", "bad");
+  await expect(node("quant")).toContainText("93 done · 3 failed");
+  await expect(node("merge")).toHaveAttribute("data-tone", "wait");
+  // On a phone the same is a list.
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(node("quant")).toBeHidden();
+  await expect(page.locator('[data-step-item="quant"]')).toContainText("93 done · 3 failed");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("a_runs_facts_have_labels_and_leave_out_what_it_does_not_have", async ({ page }) => {
+  const labels = () => page.locator('[data-field="run-facts"] dt').allTextContents();
+  await page.goto(`/runs/${runAt("fanout")}`);
+  await expect(page.locator('[data-field="run-analysis"]')).toHaveText("Batch 3 quantification");
+  expect(await labels()).toEqual(["Pipeline", "Project", "Analysis", "Started", "Took", "Tasks"]);
+  await page.goto(`/runs/${runAt("wide_ok")}`);
+  await expect(page.locator('[data-field="run-started"]')).toHaveText(/^\d+ \w+ \d{4}, \d\d:\d\d, by a person$/);
+  expect(await labels()).toEqual(["Pipeline", "Started", "Took", "Tasks"]);
+  await page.locator('[data-field="run-pipeline"]').getByRole("link").click();
+  await expect(page).toHaveURL(/\/pipelines\/wide\/1\.0$/);
+});
+
+test("each_part_of_a_runs_page_has_its_own_address", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  const part = (name: string) => page.getByRole("navigation", { name: "Parts of this run" }).getByRole("link", { name });
+  await page.goto(`/runs/${runAt("wide_ok")}`);
+  await expect(part("Overview")).toHaveAttribute("aria-current", "page");
+  await part("Inputs").click();
+  await expect(page).toHaveURL(/\/runs\/wide-\d+\?tab=inputs$/);
+  await expect(page.locator("[data-step]")).toHaveCount(0);
+  await expect(page.locator('[data-field="samplesheets"]')).toContainText(".csv");
+  await expect(page.locator('[data-field="source"]')).toContainText("The folder /");
+  await expect(page.locator('[data-field="run-id"]')).toHaveText(fixture().runs.wide_ok ?? "");
+  await part("History").click();
+  await expect(page.locator("[data-deed]")).toHaveText([/a person\s*Started the run$/]);
+  await page.goBack();
+  await expect(page.locator('[data-field="went-in"]')).toBeVisible();
+  // A row of the overview leads to its step, also from the run ID's address.
+  await page.goto(`/runs/${fixture().runs.wide_ok}?tab=steps&step=merge`);
+  await expect(page).toHaveURL(/\/runs\/wide-\d+\?tab=steps&step=merge$/);
+  await expect(page.locator('[data-field="step-details"]')).toHaveAttribute("data-chosen", "merge");
+  expect(errors).toEqual([]);
+});
+
+test("a_runs_address_is_copied_or_shown", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto(`/runs/${runAt("wide_ok")}?tab=inputs`);
+  const copy = page.getByRole("button", { name: "Copy the run's address" });
+  await runMenu(page);
+  // The menu closes with Escape, and gives the focus back.
+  await page.keyboard.press("Escape");
+  await expect(copy).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "More" })).toBeFocused();
+  await runMenu(page);
+  await copy.click();
+  await expect(page.getByText("Copied the run's address.")).toBeVisible();
+  const address = `${new URL(page.url()).origin}/runs/${runAt("wide_ok")}`;
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(address);
+  // Over plain http:// on another computer, a browser has no clipboard.
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await runMenu(page);
+  await copy.click();
+  await expect(page.getByText(`It is ${address}`)).toBeVisible();
 });
 
 test("fanned_out_steps_are_grouped", async ({ page }) => {
   await page.goto(`/runs/${fixture().runs.fanout}`);
   await expect(page.locator(row("count"))).toContainText("3 of 3 done");
-  await page.locator(open("count")).click();
-  for (const sample of ["alpha", "beta", "gamma"]) {
-    await expect(page.locator(`${row("count")} [data-task="${sample}"]`)).toContainText("succeeded");
-  }
   // A step run once has no list of tasks.
   await expect(page.locator(row("report"))).toContainText("once");
+  const count = await openStep(page, "count");
+  for (const sample of ["alpha", "beta", "gamma"]) {
+    await expect(count.locator(`[data-task="${sample}"]`)).toContainText("succeeded");
+  }
+  await page.locator('[data-step-item="report"]').getByRole("button").click();
+  await expect(page.locator('[data-field="step-details"][data-chosen="report"]')).toBeVisible();
+  await expect(page.locator("[data-task]")).toHaveCount(0);
 });
 
 test("a_failed_step_shows_why", async ({ page }) => {
@@ -187,8 +270,9 @@ test("a_failed_step_shows_why", async ({ page }) => {
   await expect(banner).toContainText("count failed");
   await expect(banner).toContainText("exited with code 3");
   await expect(banner).not.toContainText("a step failed");
-  // The failed step is open already, with its details.
-  const count = page.locator(row("count"));
+  // The failed step is chosen already, with its details.
+  await page.getByRole("link", { name: "Steps", exact: true }).click();
+  const count = page.locator('[data-field="step-details"]');
   await expect(count.locator('[data-field="state"]')).toHaveText("failed");
   await expect(count.locator('[data-field="reason"]')).toHaveText("exited with code 3");
   await expect(count.locator('[data-field="stderr"]')).toContainText("could not read the counts");
@@ -223,9 +307,9 @@ test("a_running_steps_memory_is_shown_against_its_request", async ({ page }) => 
       body: `event: reading\ndata: ${JSON.stringify(reading)}\n\n`,
     });
   });
-  await page.goto(`/runs/${run}`);
-  // The running step is open already.
-  const repeat = page.locator(row("repeat"));
+  await page.goto(`/runs/${run}?tab=steps`);
+  // The running step is chosen already.
+  const repeat = page.locator('[data-field="step-details"][data-chosen="repeat"]');
   await expect(repeat.locator('[data-field="state"]')).toHaveText("running");
   await expect(repeat.locator('[data-field="memory"]')).toHaveText("memory 600 MB of 1,000 MB");
   // The page asks again and again, so an answer may be on its way.
@@ -266,9 +350,9 @@ test("a_running_steps_memory_leaves_out_file_cache", async ({ page }) => {
       body: `event: reading\ndata: ${JSON.stringify(reading)}\n\n`,
     });
   });
-  await page.goto(`/runs/${run}`);
-  // The running step is open already.
-  const repeat = page.locator(row("repeat"));
+  await page.goto(`/runs/${run}?tab=steps`);
+  // The running step is chosen already.
+  const repeat = page.locator('[data-field="step-details"][data-chosen="repeat"]');
   await expect(repeat.locator('[data-field="state"]')).toHaveText("running");
   await expect(repeat.locator('[data-field="memory"]')).toHaveText("memory 210 MB of 2,000 MB (1,950 MB with file cache)");
   // The page asks again and again, so an answer may be on its way.
@@ -280,9 +364,9 @@ test("a_running_steps_memory_leaves_out_file_cache", async ({ page }) => {
 test("a_running_step_without_a_reading_says_so", async ({ page }) => {
   test.setTimeout(90_000);
   const { run, done, release } = await startRun("held");
-  await page.goto(`/runs/${run}`);
+  await page.goto(`/runs/${run}?tab=steps`);
   // Never "?": a figure, the peak, or what the step asked for.
-  await expect(page.locator(`${row("repeat")} [data-field="memory"]`)).toHaveText(
+  await expect(page.locator('[data-chosen="repeat"] [data-field="memory"]')).toHaveText(
     /^(memory \d+ MB of 100 MB|peak memory \d+ MB of 100 MB|memory not measured yet \(asked for 100 MB\))$/,
     { timeout: 20_000 },
   );
@@ -370,17 +454,17 @@ test("a_run_that_goes_on_without_an_input_says_what_is_left", async ({ page }) =
 test("a_reused_step_says_where_it_came_from", async ({ page }) => {
   const { reused, ok } = fixture().runs;
   await page.goto(`/runs/${reused}`);
-  await page.locator(open("repeat")).click();
-  const repeat = page.locator(row("repeat"));
+  // In the order they run in, though none ran here.
+  await expect(page.locator(row("repeat"))).toBeVisible();
+  const order = await page.locator("[data-step][data-tone]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-step")));
+  expect(order).toEqual(["repeat", "transform", "count"]);
+  const repeat = await openStep(page, "repeat");
   await expect(repeat).toContainText("reused");
   // By the name that the run has everywhere else.
   const number = fixture().numbers.ok ?? "";
   await expect(repeat).toContainText(`from ${number}`);
-  await expect(page.locator('[data-field="reuse-from"]')).toHaveText(`Reuses steps from ${number}`);
+  await expect(page.locator('[data-field="reuse-from"]')).toHaveText(`steps from ${number}`);
   await expect(page.getByText(ok)).toHaveCount(0);
-  // In the order they run in, though none ran here.
-  const order = await page.locator('[data-step][data-tone]').evaluateAll((rows) => rows.map((r) => r.getAttribute("data-step")));
-  expect(order).toEqual(["repeat", "transform", "count"]);
 });
 
 test("a_run_that_no_worker_machine_can_start_for_says_why", async ({ page }) => {
@@ -419,8 +503,7 @@ test("steps_that_have_not_started_are_listed_from_the_start", async ({ page }) =
   // Polled: the page loads once more when it moves on to the run's number.
   await expect.poll(names).toEqual(["repeat", "transform", "count"]);
   await expect(page.locator(row("count"))).toContainText("not started yet");
-  await expect(page.locator(open("count"))).toBeDisabled();
-  await expect(page.getByText("3 steps · 3 tasks")).toBeVisible();
+  await expect(page.locator('[data-field="run-tasks"]')).toHaveText("3: 0 done");
   // The list of runs counts them too.
   await page.goto("/");
   const listed = page.locator("[data-run]").first();
@@ -429,6 +512,28 @@ test("steps_that_have_not_started_are_listed_from_the_start", async ({ page }) =
   await done;
   await expect(listed).toContainText("Succeeded");
   expect(errors).toEqual([]);
+});
+
+test("the_step_that_is_open_stays_while_the_run_goes_on", async ({ page }) => {
+  let later = false;
+  await page.route(/\/api\/v1\/runs\/[^/?]+$/, async (route) => {
+    const res = await route.fetch();
+    const view = await res.json();
+    view.state = "running";
+    view.steps.merge.state = later ? "committed" : "running";
+    if (later) Object.values(view.steps as Record<string, { group: string; state: string }>).find((s) => s.group === "trim")!.state = "failed";
+    await route.fulfill({ response: res, json: view });
+  });
+  await page.goto(`/runs/${runAt("wide_ok")}?tab=steps`);
+  const details = page.locator('[data-field="step-details"]');
+  await expect(details).toHaveAttribute("data-chosen", "merge");
+  // Nobody pressed anything, so a failure elsewhere doesn't take its place.
+  later = true;
+  await expect(page.locator('[data-node="steps.trim"]')).toContainText("1 failed", { timeout: 40_000 });
+  await expect(details).toHaveAttribute("data-chosen", "merge");
+  // Whoever opens the page now sees the failure first.
+  await page.reload();
+  await expect(details).toHaveAttribute("data-chosen", "trim");
 });
 
 test("a_step_says_how_many_of_its_rows_are_still_to_come", async ({ page }) => {
@@ -447,10 +552,9 @@ test("a_step_says_how_many_of_its_rows_are_still_to_come", async ({ page }) => {
   await page.goto(`/runs/${fixture().runs.wide_ok}`);
   await expect(page.locator(row("trim"))).toContainText("10 done · 2 running · 84 to start");
   await expect(page.locator(`${row("trim")} [role="progressbar"]`)).toHaveAttribute("aria-valuemax", "96");
-  await expect(page.locator(row("trim"))).toContainText("trim: 12 tasks, and 84 more to start");
   await expect(page.locator(row("quant"))).toContainText("not started yet");
   await expect(page.locator(row("quant"))).toContainText("once per row");
-  await expect(page.getByText("3 steps · 193 tasks")).toBeVisible();
+  await expect(page.locator('[data-field="run-tasks"]')).toHaveText("193: 10 done");
   // One that was stopped does not promise that they will.
   state = "cancelled";
   await page.reload();
@@ -475,7 +579,7 @@ test("editing_details_keeps_what_somebody_else_changed_meanwhile", async ({ page
   test.setTimeout(60_000);
   const { run, done, release } = await startRun("held");
   await page.goto(`/runs/${run}`);
-  await page.getByRole("button", { name: "Edit details" }).click();
+  await editDetails(page);
   await expect(page.getByLabel("Title")).toHaveValue("");
   const named = await request.post(`${fixture().url}/api/v1/runs/${run}/title`, { data: { title: "Named by Sam", by: { type: "operator" } } });
   expect(named.ok()).toBe(true);

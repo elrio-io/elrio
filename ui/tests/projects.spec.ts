@@ -2,7 +2,7 @@
 // from its pipeline, title and optional project in the list, a page per project, and run pages at the
 // run's number.
 import { expect, test } from "@playwright/test";
-import { fixture, noBrowserErrors, startRun } from "./fixture";
+import { editDetails, fixture, noBrowserErrors, runMenu, startRun } from "./fixture";
 
 const row = (run: string) => `[data-run="${run}"]`;
 
@@ -100,7 +100,7 @@ test("a_runs_title_is_changed_from_its_page", async ({ page }) => {
   await done;
   await page.goto(`/runs/${run}`);
   await expect(page).toHaveURL(/\/runs\/[a-z][a-z0-9]*-(draft-)?\d+$/);
-  await page.getByRole("button", { name: "Edit details" }).click();
+  await editDetails(page);
   await page.getByLabel("Title").fill("Checked by hand");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   // It is the heading, with the pipeline's name below it.
@@ -119,14 +119,14 @@ test("a_run_is_filed_in_a_project_from_its_page", async ({ page }) => {
   await expect(page).toHaveURL(/\/runs\/[a-z][a-z0-9]*-(draft-)?\d+$/);
   const address = page.url();
   await expect(page.locator('[data-field="run-project"]')).toHaveCount(0);
-  await page.getByRole("button", { name: "Edit details" }).click();
+  await editDetails(page);
   await page.getByLabel("Project").selectOption("ATLAS");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator('[data-field="run-project"]')).toHaveText("Tumour atlas");
   // Its number, and so its address, stay the same.
   expect(page.url()).toBe(address);
   // Taken out again, so the other tests see ATLAS as the fixture left it.
-  await page.getByRole("button", { name: "Edit details" }).click();
+  await editDetails(page);
   await page.getByLabel("Project").selectOption("");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator('[data-field="run-project"]')).toHaveCount(0);
@@ -141,6 +141,7 @@ test("nothing_can_be_added_or_changed_without_allow_launch", async ({ page }) =>
   await expect(page.getByRole("button", { name: "Add a project" })).toHaveCount(0);
   await page.goto(`${f.url_no_launch}/runs/fanout-draft-1`);
   await expect(page.locator('[data-field="run-title"]')).toHaveText("Batch 3");
+  await runMenu(page);
   await expect(page.getByRole("button", { name: "Edit details" })).toHaveCount(0);
 });
 

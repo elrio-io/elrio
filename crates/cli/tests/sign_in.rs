@@ -1793,6 +1793,8 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     for path in [
         "/api/v1/runs/COUNT-1",
         "/api/v1/runs/COUNT-1/events",
+        "/api/v1/runs/COUNT-1/history",
+        "/api/v1/runs/COUNT-1/graph",
         "/api/v1/analyses/1",
         "/api/v1/projects/ATLAS/members",
     ] {
@@ -1832,6 +1834,59 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = get(&server, Some(&lee), "/api/v1/runs/COUNT-1").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_runs_history_says_who_did_what_and_names_no_project_its_reader_does_not_see() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    run_in(&sb, Some("ATLAS"));
+    sb.ok(&["analyses", "add", "Batch 3"]);
+    let server = sb.serve_with_logins(&sign_in);
+    let priya = log_in(&server, "priya@example.com").await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let done = async |login: &str, what: &str, body: Value| {
+        let path = format!("/api/v1/runs/COUNT-1/{what}");
+        let (status, answer) = post(&server, Some(login), &path, &body).await;
+        assert_eq!(status, StatusCode::OK, "{what}: {answer}");
+    };
+    done(&priya, "analysis", json!({ "analysis": 1 })).await;
+    done(&sam, "title", json!({ "title": "Plate 3" })).await;
+    let reject = json!({ "type": "rejected", "reason": "wrong annotation" });
+    done(&sam, "sign-off", json!({ "verdict": reject })).await;
+    done(
+        &priya,
+        "sign-off",
+        json!({ "verdict": { "type": "accepted" } }),
+    )
+    .await;
+    let history = async |login: &str| {
+        let (status, h) = get(&server, Some(login), "/api/v1/runs/COUNT-1/history").await;
+        assert_eq!(status, StatusCode::OK, "{h}");
+        let mut deeds = h["deeds"].as_array().unwrap().clone();
+        for d in &mut deeds {
+            let d = d.as_object_mut().unwrap();
+            assert!(d.remove("ts_ms").unwrap().as_i64() > Some(0));
+            d.remove("seq");
+        }
+        deeds
+    };
+    let by = |n: u32| json!({ "type": "account", "account": n });
+    let person = json!({ "type": "operator" });
+    let mut all = vec![
+        // The rejection stays, though the later verdict is the one that counts.
+        json!({ "type": "signed_off", "verdict": { "type": "accepted" }, "by": by(1) }),
+        json!({ "type": "signed_off", "verdict": reject, "by": by(2) }),
+        json!({ "type": "titled", "title": "Plate 3", "by": by(2) }),
+        json!({ "type": "filed", "analysis": 1, "by": by(1) }),
+        json!({ "type": "filed", "project": "ATLAS", "by": person }),
+        json!({ "type": "started", "by": person }),
+    ];
+    assert_eq!(history(&priya).await, all);
+    // Lee sees the run now, but not ATLAS, where it was before.
+    all[4] = json!({ "type": "filed", "hidden": true, "by": person });
+    let lee = log_in(&server, "lee@example.com").await;
+    assert_eq!(history(&lee).await, all);
 }
 
 #[tokio::test]

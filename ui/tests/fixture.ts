@@ -164,3 +164,27 @@ export async function signIn(page: Page, path: string, email: string) {
   // meant to answer itself then really removed an account.
   await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
 }
+
+/** Opens the menu of a run's page, which has what is less often used. */
+export async function runMenu(page: Page) {
+  await page.getByRole("button", { name: "More" }).click();
+  await expect(page.getByRole("button", { name: "Copy the run's address" })).toBeVisible();
+}
+
+export async function editDetails(page: Page) {
+  // It is there once the page knows what this server allows.
+  const edit = page.getByRole("button", { name: "Edit details" });
+  await expect(async () => {
+    if (!(await edit.isVisible())) await page.getByRole("button", { name: "More" }).click();
+    await expect(edit).toBeVisible({ timeout: 1_000 });
+  }).toPass();
+  await edit.click();
+}
+
+/** A step of a run, on the run's Steps tab: what is beside the graph. */
+export async function openStep(page: Page, step: string) {
+  await page.locator(`[data-step="${step}"] > a`).click();
+  const details = page.locator(`[data-field="step-details"][data-chosen="${step}"]`);
+  await expect(details).toBeVisible();
+  return details;
+}

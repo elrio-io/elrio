@@ -487,6 +487,8 @@ fn handler(id: &str) -> Option<MethodRouter<Shared>> {
         "run_counts" => get(run_counts),
         "run_choices" => get(run_choices),
         "run" => get(run),
+        "run_history" => get(run_history),
+        "run_graph" => get(run_graph),
         "events" => get(events),
         "log" => get(log_once),
         "sample_log" => get(log_sample),
@@ -1187,6 +1189,45 @@ async fn run(
             crate::machine::no_workers(app.engine.log().run_version(run).await?.as_deref());
     }
     Ok(Json(v).into_response())
+}
+
+async fn run_history(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Path(run): Path<String>,
+) -> Result<Response, Fail> {
+    use engine::deeds::{RunHistory, What};
+    let run = visible_run(&app, &caller, &run).await?;
+    let events = app
+        .engine
+        .log()
+        .run_events_of(run, engine::deeds::KINDS)
+        .await?;
+    let seen = seeing(&app, &caller).await?;
+    let deeds = engine::deeds::deeds(events, |p| seen.project(Some(p)));
+    let others: Vec<RunId> = deeds
+        .iter()
+        .filter_map(|d| match &d.what {
+            What::SignedOff {
+                verdict: core_types::event::Verdict::Superseded { by_run },
+            } => Some(*by_run),
+            _ => None,
+        })
+        .collect();
+    let numbers = numbers_seen(&app, &caller, &others).await?;
+    Ok(Json(RunHistory { deeds, numbers }).into_response())
+}
+
+async fn run_graph(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Path(run): Path<String>,
+) -> Result<Response, Fail> {
+    let run = visible_run(&app, &caller, &run).await?;
+    let Some(v) = load_run(&app.engine, run).await? else {
+        return Err(Fail::NotFound(format!("run {run} not found")));
+    };
+    Ok(Json(app.engine.run_graph(&v)).into_response())
 }
 
 /// The numbers of `runs`, without those of runs the caller does not see.

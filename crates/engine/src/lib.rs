@@ -11,6 +11,7 @@ pub mod cloud;
 pub mod compare;
 pub mod dag;
 pub mod db;
+pub mod deeds;
 pub mod determinism;
 pub mod eventlog;
 pub mod failure;

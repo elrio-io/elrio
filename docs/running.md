@@ -46,9 +46,12 @@ elrio serve --allow-launch
 
 Open http://127.0.0.1:8080. If another program uses that port, choose one with
 `--listen 127.0.0.1:8090`, or set `ELRIO_PORT=8090` where your agent's app starts elrio.
-You can see every run, open any step, and read its log. A run's page lists all
-of its steps from the start, with how many tasks each has, so you can see how much is
-left. Pages update by themselves, within about two seconds.
+You can see every run, open any step, and read its log. A run's page says at the top what
+the run is, how it went and who signed it off. Below that it has five tabs: Overview lists
+all of its steps from the start, with how many tasks each has, so you can see how much is
+left. Steps draws them as a graph, colored by how each went, with the tasks of the one you
+choose. Results, Inputs and History have the rest. Pages update by themselves, within
+about two seconds.
 
 The list of runs starts with the newest 50, and a button below them shows more. Search it
 by name or title, or narrow it by status, pipeline and version, project, sign-off, who
@@ -58,9 +61,10 @@ chose, so you can bookmark a list or send it to a colleague. Press Started or To
 the table to order it. The runs of a project and of an analysis have the same filters.
 
 The page of a run that succeeded starts with its results: the files that no later step
-read, such as a table of genes or a plot. "Every file" adds the ones in between, such
-as trimmed reads. Further down it lists what went into the run: its inputs, and each
-step's settings and software.
+read, such as a table of genes or a plot. Its Results tab adds the
+files in between, such as trimmed reads, and searches them by name or step. The Inputs tab
+has what went into the run: its samplesheet and inputs, each step's settings and software,
+and where the pipeline came from.
 
 A step's page has its log. You can search it, go to the first line that reports an
 error, wrap long lines, and copy or download the whole of it. Below are charts of the
@@ -220,7 +224,11 @@ COUNT-1    succeeded …  3/3 done  count  "First try"
 You can do all of this later, and in the browser too. Often you only see afterwards
 that three runs belong together.
 
-Agents can't sign off. A signed-off run says that a person stands behind the result.
+Agents can't sign off. A signed-off run says that a person stands behind the result. In the
+browser, press Sign off on the page of a run that is in an analysis. You can accept it,
+reject it with or without a reason, or take a sign-off back. A run that failed can't be
+accepted. The run's History tab keeps every sign-off with who gave it and when, also those
+that were replaced, beside who started, moved, renamed or stopped the run.
 
 ## Share a server
 

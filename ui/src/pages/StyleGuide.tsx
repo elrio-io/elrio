@@ -13,6 +13,7 @@ import { Card } from "../components/ui/Card";
 import { Chips } from "../components/ui/Chips";
 import { cellInputClass, Field, inputClass } from "../components/ui/Field";
 import { Facts } from "../components/ui/Facts";
+import { Menu } from "../components/ui/Menu";
 import { PageHeader } from "../components/ui/PageHeader";
 import { Picker } from "../components/ui/Picker";
 import { ProgressBar } from "../components/ui/ProgressBar";
@@ -41,7 +42,6 @@ const samples = Array.from({ length: 24 }, (_, i) => `SRX16034${String(i).padSta
 export function StyleGuide() {
   const adding = useAdding();
   const [filter, setFilter] = useState<"all" | "failed" | "done">("all");
-  const [open, setOpen] = useState<string | null>("salmon");
   const [picked, setPicked] = useState("failed");
   const rows = samples
     .map((s, i) => ({ sample: s, state: i === 5 ? "failed" : "done" }))
@@ -90,6 +90,7 @@ export function StyleGuide() {
         <div className="flex flex-wrap items-center gap-3">
           <AddButton adding={adding}>Add a project</AddButton>
           {adding.open ? <Button onClick={adding.stop}>Cancel</Button> : <span className="text-muted">Opens the form for adding one.</span>}
+          <Menu items={[{ label: "Edit details", onChoose: () => {} }]} />
         </div>
       </Section>
 
@@ -222,9 +223,9 @@ export function StyleGuide() {
           <StepRows
             label="Steps"
             rows={[
-              { name: "trimgalore", note: "once per row", tone: "ok", total: 24, done: 24, count: "24 of 24 done", time: "2m 10s", canOpen: true, open: open === "trimgalore", onToggle: () => setOpen(open === "trimgalore" ? null : "trimgalore"), children: <p className="text-muted">A step's tasks go here.</p> },
-              { name: "salmon", note: "once per row", tone: "bad", total: 24, done: 18, running: 5, failed: 1, count: "18 done · 5 running · 1 failed", time: "14m 02s", canOpen: true, open: open === "salmon", onToggle: () => setOpen(open === "salmon" ? null : "salmon"), children: <p className="text-muted">Opening a row shows what is inside it.</p> },
-              { name: "merge_counts", note: "once", tone: "wait", total: 1, done: 0, count: "not run: salmon failed", time: "–", canOpen: false },
+              { name: "trimgalore", note: "once per row", tone: "ok", total: 24, done: 24, count: "24 of 24 done", time: "2m 10s", to: "/style" },
+              { name: "salmon", note: "once per row", tone: "bad", total: 24, done: 18, running: 5, failed: 1, count: "18 done · 5 running · 1 failed", time: "14m 02s", to: "/style" },
+              { name: "merge_counts", note: "once", tone: "wait", total: 1, done: 0, count: "not run: salmon failed", time: "–", to: "/style" },
             ]}
           />
         </Card>

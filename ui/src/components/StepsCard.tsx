@@ -1,11 +1,12 @@
-// A pipeline's steps: its graph, and beside it what the chosen step reads,
-// makes and runs. One step is always chosen.
-import { useState } from "react";
+// The steps of a pipeline or of a run: the graph, and the chosen step beside
+// it. One step is always chosen.
+import { useState, type ReactNode } from "react";
 import type { GraphNode, PipelineGraph as Graph } from "../api/client";
 import { cx } from "../lib/cx";
+import { TONE_TEXT } from "../lib/format";
 import { after, inOrder, inputSource, resources } from "../lib/pipeline";
 import { Mono } from "./common";
-import { PipelineGraph } from "./PipelineGraph";
+import { PipelineGraph, type StepLook } from "./PipelineGraph";
 import { Card } from "./ui/Card";
 import { Facts } from "./ui/Facts";
 
@@ -97,49 +98,99 @@ function Details({ graph, step }: { graph: Graph; step: GraphNode }) {
 }
 
 /** The steps as a list, for the keyboard, for screen readers and for a
- * phone, where a wide graph is hard to read. */
-function List({ graph, chosen, onChoose }: { graph: Graph; chosen: string; onChoose: (step: string) => void }) {
+ * phone, where a wide graph is hard to read. It is all there is where no
+ * graph is known. */
+function List({
+  steps,
+  chosen,
+  onChoose,
+  alone,
+}: {
+  steps: { name: string; about: ReactNode }[];
+  chosen: string;
+  onChoose: (step: string) => void;
+  alone: boolean;
+}) {
   return (
-    <ol aria-label="Steps in order" className="grid gap-1 p-4 md:sr-only md:focus-within:not-sr-only md:focus-within:p-4">
-      {inOrder(graph).map((s) => {
-        const runsAfter = after(graph, s);
-        return (
-          <li key={s.id} data-step-item={s.name}>
-            <button type="button" onClick={() => onChoose(s.name)} aria-pressed={chosen === s.name} className={cx("text-left", chosen === s.name && "font-semibold")}>
-              <span className="font-mono text-link">{s.name}</span>
-              {s.for_each && <span> · once per row of {s.for_each}</span>}
-              {runsAfter && <span className="text-muted"> · after {runsAfter}</span>}
-            </button>
-          </li>
-        );
-      })}
+    <ol aria-label="Steps in order" className={cx("grid gap-1 p-4", !alone && "md:sr-only md:focus-within:not-sr-only md:focus-within:p-4")}>
+      {steps.map((s) => (
+        <li key={s.name} data-step-item={s.name}>
+          <button type="button" onClick={() => onChoose(s.name)} aria-pressed={chosen === s.name} className={cx("text-left", chosen === s.name && "font-semibold")}>
+            <span className="font-mono text-link">{s.name}</span>
+            {s.about}
+          </button>
+        </li>
+      ))}
     </ol>
   );
 }
 
+/** A graph of steps with a list that chooses the same, and the details of
+ * the chosen one beside it. */
+export function StepsBox({
+  graph,
+  order,
+  looks,
+  chosen,
+  onChoose,
+  children,
+}: {
+  graph: Graph | undefined;
+  /** The steps to list where there is no graph. */
+  order: string[];
+  /** How each step went, on a run's page. */
+  looks?: Record<string, StepLook>;
+  chosen: string;
+  onChoose: (step: string) => void;
+  children: ReactNode;
+}) {
+  const known = !!graph && graph.nodes.length > 0;
+  const nodes = known ? inOrder(graph) : [];
+  const about = (name: string) => {
+    const s = nodes.find((n) => n.name === name);
+    const runsAfter = s && graph ? after(graph, s) : "";
+    return (
+      <>
+        {looks?.[name] && <span className={TONE_TEXT[looks[name].tone]}> · {looks[name].words}</span>}
+        {s?.for_each && <span> · once per row of {s.for_each}</span>}
+        {runsAfter && <span className="text-muted"> · after {runsAfter}</span>}
+      </>
+    );
+  };
+  const names = known ? nodes.map((n) => n.name) : order;
+  return (
+    <Card title="Steps" flush>
+      <div className="grid lg:grid-cols-5">
+        <div className="min-w-0 border-b border-line lg:col-span-3 lg:border-r lg:border-b-0">
+          <List steps={names.map((name) => ({ name, about: about(name) }))} chosen={chosen} onChoose={onChoose} alone={!known} />
+          {known && <PipelineGraph graph={graph} looks={looks} selected={chosen} onSelect={onChoose} />}
+        </div>
+        <div
+          data-field="step-details"
+          data-chosen={chosen}
+          role="group"
+          tabIndex={0}
+          aria-label="The chosen step"
+          className="min-w-0 p-4 lg:col-span-2 lg:max-h-box-tall lg:overflow-y-auto"
+        >
+          {children}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+/** A pipeline's steps, apart from any run. */
 export function StepsCard({ graph }: { graph: Graph }) {
   const [asked, setAsked] = useState<string>();
   const ordered = inOrder(graph);
   const step = ordered.find((s) => s.name === asked) ?? ordered[0];
   if (!step) return null;
   return (
-    <Card title="Steps" flush>
-      <div className="grid lg:grid-cols-5">
-        <div className="min-w-0 border-b border-line lg:col-span-3 lg:border-r lg:border-b-0">
-          <List graph={graph} chosen={step.name} onChoose={setAsked} />
-          <PipelineGraph graph={graph} selected={step.name} onSelect={setAsked} />
-        </div>
-        <div
-          data-field="step-details"
-          role="group"
-          tabIndex={0}
-          aria-label="The chosen step"
-          aria-live="polite"
-          className="min-w-0 p-4 lg:col-span-2 lg:max-h-box-tall lg:overflow-y-auto"
-        >
-          <Details graph={graph} step={step} />
-        </div>
+    <StepsBox graph={graph} order={[]} chosen={step.name} onChoose={setAsked}>
+      <div aria-live="polite">
+        <Details graph={graph} step={step} />
       </div>
-    </Card>
+    </StepsBox>
   );
 }
