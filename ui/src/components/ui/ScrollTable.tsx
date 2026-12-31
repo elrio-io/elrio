@@ -14,6 +14,12 @@ export interface Column<T> {
    * `whole` gets its full width. The others stand two to a line, each under
    * its label. */
   narrow?: "title" | "whole";
+  /** Its header is a button that orders the rows by it. */
+  sort?: {
+    /** Which way the rows are ordered by it now, if they are. */
+    now?: "ascending" | "descending";
+    onSort: () => void;
+  };
   cell: (row: T) => ReactNode;
 }
 
@@ -73,8 +79,15 @@ export function ScrollTable<T>({
       <div role="rowgroup">
         <div role="row" className={cx("hidden gap-3 border-b border-line bg-subtle px-4 py-1.5 text-xs text-muted", room.head)}>
           {columns.map((c) => (
-            <span key={c.key} role="columnheader" className={cellClass(c)}>
-              {c.label}
+            <span key={c.key} role="columnheader" aria-sort={c.sort?.now} className={cellClass(c)}>
+              {c.sort ? (
+                <button type="button" onClick={c.sort.onSort} className={cx("hover:text-ink hover:underline", c.sort.now && "font-semibold text-ink-2")}>
+                  {c.label}
+                  {c.sort.now && <span aria-hidden="true">{c.sort.now === "descending" ? " ↓" : " ↑"}</span>}
+                </button>
+              ) : (
+                c.label
+              )}
             </span>
           ))}
         </div>

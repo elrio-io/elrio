@@ -32,6 +32,7 @@ pub mod queue;
 pub mod requests;
 pub mod resolve;
 pub mod run;
+pub mod run_filter;
 pub mod run_list;
 pub mod session;
 pub mod sheets;

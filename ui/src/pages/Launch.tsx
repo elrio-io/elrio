@@ -352,7 +352,7 @@ export function Launch() {
   // that opened empty, because its run could not be read, is not one that was
   // filled in from that run.
   const from = run ? `${run}${like.data ? "" : " unread"}` : "";
-  const draftKey = ["elrio:start", permissions.data.account?.number ?? "", name, version, from, search.get("analysis") ?? ""].join(":");
+  const draftKey = ["elrio:start", permissions.data.account?.number ?? "", name, version, from, search.get("analysis") ?? "", ...(search.get("project") ? [search.get("project")] : [])].join(":");
   return (
     <LaunchForm
       key={`${draftKey}:${round}`}
@@ -390,7 +390,7 @@ function LaunchForm({
     values: like?.values ?? {},
     sheets: {},
     kept: like?.kept ?? {},
-    project: like ? (like.run.project ?? "") : lastProject(),
+    project: like ? (like.run.project ?? "") : (search.get("project") ?? lastProject()),
     analysis: search.get("analysis") ?? (like?.run.analysis != null ? String(like.run.analysis) : ""),
     title: like?.run.title ?? "",
   }));

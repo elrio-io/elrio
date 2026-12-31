@@ -640,6 +640,57 @@ fn the_api_lists_runs_newest_first() {
 }
 
 #[test]
+fn the_api_narrows_the_list_of_runs_and_orders_it() {
+    let sb = Sandbox::new("toy");
+    let added = sb.elrio(&["projects", "add", "Tumour atlas", "--key", "ATLAS"]);
+    assert!(added.status.success());
+    let first = sb.run_with(&["--project", "ATLAS", "--title", "Batch 3 & more"]);
+    let second = sb.run();
+    let server = sb.serve();
+    let started = server.get("/api/v1/runs").json()[0]["started_ms"].clone();
+    for (asked, want) in [
+        ("", vec![&second, &first]),
+        ("order=oldest", vec![&first, &second]),
+        ("project=ATLAS", vec![&first]),
+        ("project=-", vec![&second]),
+        ("pipeline=toy", vec![&second, &first]),
+        (
+            "pipeline=toy&version=draft&search=batch%203%20%26",
+            vec![&first],
+        ),
+        ("pipeline=toy&version=1.0", vec![]),
+        ("search=toy-draft-2", vec![&second]),
+        ("sign_off=none&state=succeeded", vec![&second, &first]),
+        ("sign_off=accepted", vec![]),
+        ("started_by=operator", vec![&second, &first]),
+        ("started_by=web_page", vec![]),
+        (&format!("started_from={started}"), vec![&second]),
+        (&format!("started_until={started}"), vec![&first]),
+    ] {
+        let runs = server.get(&format!("/api/v1/runs?{asked}")).json();
+        let runs = runs.as_array().unwrap();
+        let ids: Vec<&str> = runs.iter().map(|r| r["run_id"].as_str().unwrap()).collect();
+        assert_eq!(ids, want, "{asked}");
+        // The counts are of the same runs.
+        let counts = server.get(&format!("/api/v1/runs/counts?{asked}")).json();
+        assert_eq!(counts["total"], want.len(), "{asked}");
+    }
+    let choices = server.get("/api/v1/runs/choices").json();
+    assert_eq!(choices["pipelines"][0]["name"], "toy");
+    assert_eq!(choices["started_by"][0]["key"], "operator");
+    for (wrong, why) in [
+        ("order=best", "newest, oldest"),
+        ("sign_off=maybe", "accepted, rejected"),
+        ("version=1.0", "give the pipeline too"),
+    ] {
+        let answer = server.get(&format!("/api/v1/runs?{wrong}"));
+        assert_eq!(answer.status, 400, "{wrong}");
+        let said = answer.json()["error"].to_string();
+        assert!(said.contains(why), "{wrong}: {said}");
+    }
+}
+
+#[test]
 fn the_api_lists_projects_and_finds_a_run_by_its_number() {
     let sb = Sandbox::new("toy");
     assert!(

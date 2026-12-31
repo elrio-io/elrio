@@ -48,8 +48,14 @@ Open http://127.0.0.1:8080. If another program uses that port, choose one with
 `--listen 127.0.0.1:8090`, or set `ELRIO_PORT=8090` where your agent's app starts elrio.
 You can see every run, open any step, and read its log. A run's page lists all
 of its steps from the start, with how many tasks each has, so you can see how much is
-left. The list of runs starts with the newest 50. A button below them shows
-older ones, and the filters, such as Failed, look through every run. Pages update by themselves, within about two seconds.
+left. Pages update by themselves, within about two seconds.
+
+The list of runs starts with the newest 50, and a button below them shows more. Search it
+by name or title, or narrow it by status, pipeline and version, project, sign-off, who
+started the run, and date. They look through every run, and several work together: last
+month's failed runs of one pipeline take three of them. The page's address holds what you
+chose, so you can bookmark a list or send it to a colleague. Press Started or Took above
+the table to order it. The runs of a project and of an analysis have the same filters.
 
 The page of a run that succeeded starts with its results: the files that no later step
 read, such as a table of genes or a plot. "Every file" adds the ones in between, such
@@ -82,7 +88,7 @@ Without `--allow-launch` the pages only show things. That is the default so that
 can leave the pages open, or show them to others, without worrying that somebody
 starts a run.
 
-To start a run, open a pipeline and press Start a run. The form names the columns that
+To start a run, press New run, above the list of runs or on a pipeline's page. The form names the columns that
 the pipeline's samplesheet needs, and the values each may have. Inputs you choose there have
 to be in S3. Browse looks through a bucket once you have typed its address, such as
 `s3://lab-data/`, because elrio doesn't ask S3 which buckets you have. The next time, it

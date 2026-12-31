@@ -150,7 +150,7 @@ test("the_list_counts_steps_waiting_for_a_machine", async ({ page }) => {
     ),
   );
   await page.goto("/");
-  await expect(page.locator("[data-run]").first()).toContainText("1 of 9 tasks · 3 running · 5 waiting for a machine");
+  await expect(page.locator("[data-run]").first()).toContainText("1 of 9 tasks, 3 running, 5 waiting for a machine");
 });
 
 test("a_page_opened_while_the_server_is_silent_says_so", async ({ page }) => {

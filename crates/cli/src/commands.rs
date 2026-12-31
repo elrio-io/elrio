@@ -208,8 +208,7 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
                 let filter = engine::view::RunFilter {
                     project: project.clone(),
                     analysis,
-                    seen: None,
-                    state: None,
+                    ..Default::default()
                 };
                 runs(&cli, limit, &filter).await
             }

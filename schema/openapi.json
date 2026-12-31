@@ -4870,6 +4870,29 @@
         ],
         "type": "object"
       },
+      "RunChoices": {
+        "description": "What a list of runs can be narrowed to.",
+        "properties": {
+          "pipelines": {
+            "description": "The pipelines that were run, by name.",
+            "items": {
+              "$ref": "#/components/schemas/RunPipeline"
+            },
+            "type": "array"
+          },
+          "started_by": {
+            "items": {
+              "$ref": "#/components/schemas/RunStarter"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pipelines",
+          "started_by"
+        ],
+        "type": "object"
+      },
       "RunCounts": {
         "description": "How many runs stand at each state.",
         "properties": {
@@ -5030,6 +5053,42 @@
         "description": "A run's number from its pipeline, such as RNASEQ-14 or RNASEQ-DRAFT-7.",
         "pattern": "^[A-Z][A-Z0-9]{1,9}-((DRAFT|TEST)-)?[1-9][0-9]*$",
         "type": "string"
+      },
+      "RunPipeline": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "versions": {
+            "description": "The versions that were run, the one run last first; `draft` for files\nthat were not a version in the catalogue.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "versions"
+        ],
+        "type": "object"
+      },
+      "RunStarter": {
+        "properties": {
+          "actor": {
+            "$ref": "#/components/schemas/Actor",
+            "description": "Who it is. An agent stands for whoever it acted for."
+          },
+          "key": {
+            "description": "What to ask the list of runs for, such as `account:2`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "actor"
+        ],
+        "type": "object"
       },
       "RunState": {
         "description": "Where a run stands.",
@@ -9416,7 +9475,7 @@
         "operationId": "runs",
         "parameters": [
           {
-            "description": "Only runs that started before this run (its number or run id)",
+            "description": "Only runs that come after this one in the list (its number or run id)",
             "in": "query",
             "name": "before",
             "required": false,
@@ -9425,7 +9484,7 @@
             }
           },
           {
-            "description": "Only runs now in this project, by its key, such as ATLAS",
+            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project",
             "in": "query",
             "name": "project",
             "required": false,
@@ -9443,9 +9502,81 @@
             }
           },
           {
+            "description": "Only runs of this pipeline, by its name, such as rnaseq",
+            "in": "query",
+            "name": "pipeline",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs of this version of the pipeline, or `draft` for files that were not a version",
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs signed off so: accepted, rejected, superseded, or none",
+            "in": "query",
+            "name": "sign_off",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs that this one started, by a key from /api/v1/runs/choices, such as account:2",
+            "in": "query",
+            "name": "started_by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs that started at this time or later, in milliseconds since the Unix epoch",
+            "in": "query",
+            "name": "started_from",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only runs that started before this time, in milliseconds since the Unix epoch",
+            "in": "query",
+            "name": "started_until",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only runs with this in their name, title or run id, in any case",
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Only runs that stand here now: running, succeeded, failed, cancelled or lost",
             "in": "query",
             "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Which comes first: newest (when absent), oldest, longest or shortest, by how long each took",
+            "in": "query",
+            "name": "order",
             "required": false,
             "schema": {
               "type": "string"
@@ -9476,7 +9607,7 @@
             "description": "OK"
           }
         },
-        "summary": "Runs, newest first, a page at a time"
+        "summary": "Runs, a page at a time, newest first unless asked otherwise"
       },
       "post": {
         "operationId": "launch",
@@ -9566,12 +9697,12 @@
         "summary": "Starts a previewed launch, unless its files changed since; one an agent asks for waits for a person. Needs `elrio serve --allow-launch`"
       }
     },
-    "/api/v1/runs/counts": {
+    "/api/v1/runs/choices": {
       "get": {
-        "operationId": "run_counts",
+        "operationId": "run_choices",
         "parameters": [
           {
-            "description": "Only runs now in this project, by its key, such as ATLAS",
+            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project",
             "in": "query",
             "name": "project",
             "required": false,
@@ -9586,6 +9717,107 @@
             "required": false,
             "schema": {
               "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunChoices"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "The pipelines, versions and people that the list of runs can be narrowed to"
+      }
+    },
+    "/api/v1/runs/counts": {
+      "get": {
+        "operationId": "run_counts",
+        "parameters": [
+          {
+            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs now in this analysis, by its number, such as 12",
+            "in": "query",
+            "name": "analysis",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only runs of this pipeline, by its name, such as rnaseq",
+            "in": "query",
+            "name": "pipeline",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs of this version of the pipeline, or `draft` for files that were not a version",
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs signed off so: accepted, rejected, superseded, or none",
+            "in": "query",
+            "name": "sign_off",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs that this one started, by a key from /api/v1/runs/choices, such as account:2",
+            "in": "query",
+            "name": "started_by",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs that started at this time or later, in milliseconds since the Unix epoch",
+            "in": "query",
+            "name": "started_from",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only runs that started before this time, in milliseconds since the Unix epoch",
+            "in": "query",
+            "name": "started_until",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only runs with this in their name, title or run id, in any case",
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],

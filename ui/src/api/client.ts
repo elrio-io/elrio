@@ -32,6 +32,7 @@ import type {
   Provenance,
   Readings,
   RunChanged,
+  RunChoices,
   RunCounts,
   RunStopping,
   RunSummary,
@@ -134,23 +135,42 @@ export function stepName(step: string, key?: string): string {
   return key === undefined ? step : `${step}[${key}]`;
 }
 
-export function listRuns(
-  opts: { before?: string; limit?: number; project?: string; analysis?: number; state?: RunSummary["state"] } = {},
-  signal?: AbortSignal,
-) {
-  const q = new URLSearchParams();
-  if (opts.before) q.set("before", opts.before);
-  if (opts.limit) q.set("limit", String(opts.limit));
-  if (opts.project) q.set("project", opts.project);
-  if (opts.analysis) q.set("analysis", String(opts.analysis));
-  if (opts.state) q.set("state", opts.state);
-  const qs = q.toString();
-  return getJson<RunSummary[]>(`/runs${qs ? `?${qs}` : ""}`, signal);
+/** Which runs, and in what order. Nothing given is every run, newest first. */
+export interface RunQuery {
+  search?: string;
+  state?: RunSummary["state"];
+  pipeline?: string;
+  version?: string;
+  /** A project's key, or `-` for runs in none. */
+  project?: string;
+  analysis?: number;
+  sign_off?: string;
+  started_by?: string;
+  /** Milliseconds since the Unix epoch: from this one, and before that one. */
+  started_from?: number;
+  started_until?: number;
+  order?: "newest" | "oldest" | "longest" | "shortest";
 }
 
-/** How many runs there are, in a project when it is given, and at each state. */
-export function countRuns(project?: string, signal?: AbortSignal) {
-  return getJson<RunCounts>(`/runs/counts${project ? `?project=${encodeURIComponent(project)}` : ""}`, signal);
+function runQuery(q: RunQuery & { before?: string; limit?: number }): string {
+  const out = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== "") out.set(k, String(v));
+  const s = out.toString();
+  return s && `?${s}`;
+}
+
+export function listRuns(q: RunQuery & { before?: string; limit?: number } = {}, signal?: AbortSignal) {
+  return getJson<RunSummary[]>(`/runs${runQuery(q)}`, signal);
+}
+
+/** How many of these runs there are, and at each state, whatever `q.state` says. */
+export function countRuns(q: RunQuery = {}, signal?: AbortSignal) {
+  return getJson<RunCounts>(`/runs/counts${runQuery(q)}`, signal);
+}
+
+/** The pipelines, versions and people that the runs here can be narrowed to. */
+export function runChoices(q: Pick<RunQuery, "project" | "analysis"> = {}, signal?: AbortSignal) {
+  return getJson<RunChoices>(`/runs/choices${runQuery(q)}`, signal);
 }
 
 export function getRun(run: string, signal?: AbortSignal) {

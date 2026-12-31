@@ -356,7 +356,7 @@ test("steps_that_have_not_started_are_listed_from_the_start", async ({ page }) =
   // The list of runs counts them too.
   await page.goto("/");
   const listed = page.locator("[data-run]").first();
-  await expect(listed).toContainText("0 of 3 tasks · 1 running");
+  await expect(listed).toContainText("0 of 3 tasks, 1 running");
   release();
   await done;
   await expect(listed).toContainText("3 of 3 tasks");

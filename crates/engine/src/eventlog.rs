@@ -20,7 +20,7 @@ use core_types::project::{AnalysisNumber, PipelineCode, ProjectKey, RunKind, Run
 use core_types::reuse::Actor;
 use tokio_postgres::Row;
 
-use crate::view::RunState;
+use crate::run_filter::{RunChoices, RunFilter, RunPipeline, RunStarter};
 
 /// Where to file a run (ARCHITECTURE.md §18).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -64,28 +64,6 @@ fn db(e: DbError) -> EventLogError {
 #[derive(Debug, Clone)]
 pub struct EventLog {
     client: Db,
-}
-
-/// What [`run_state`] reads: how each run ended, whether it was recorded as
-/// lost, and when its orchestrator was last seen.
-const STATE_JOINS: &str = "\
-    LEFT JOIN (SELECT DISTINCT ON (run_id) run_id, payload->>'status' AS status \
-      FROM elrio_events WHERE kind = 'run_finished' ORDER BY run_id, seq DESC) f \
-      ON f.run_id = s.run_id \
-    LEFT JOIN (SELECT DISTINCT run_id FROM elrio_events WHERE kind = 'run_lost') l \
-      ON l.run_id = s.run_id \
-    LEFT JOIN elrio_runs r ON r.run_id = s.run_id";
-
-/// Where the run that started with entry `s` stands, as `RunFold::settle`
-/// says it in Rust. `lost_after` is the parameter for how many seconds of
-/// silence mean that it is lost.
-fn run_state(lost_after: &str) -> String {
-    format!(
-        "CASE WHEN f.status IS NOT NULL THEN f.status \
-         WHEN l.run_id IS NOT NULL OR r.last_seen IS NULL \
-           OR extract(epoch FROM now() - r.last_seen)::float8 > {lost_after}::float8 THEN 'lost' \
-         ELSE 'running' END"
-    )
 }
 
 impl EventLog {
@@ -1013,76 +991,24 @@ impl EventLog {
         limit: i64,
         project: Option<&ProjectKey>,
     ) -> Result<Vec<RunId>> {
-        self.run_ids_in(before, limit, project, None).await
-    }
-
-    /// As [`Self::run_ids`], and only those now in `analysis` when it is
-    /// given.
-    pub async fn run_ids_in(
-        &self,
-        before: Option<RunId>,
-        limit: i64,
-        project: Option<&ProjectKey>,
-        analysis: Option<AnalysisNumber>,
-    ) -> Result<Vec<RunId>> {
-        self.run_ids_seen(before, limit, project, analysis, None, None)
-            .await
-    }
-
-    /// As [`Self::run_ids_in`], and only runs in no project or in one of
-    /// `seen`, when it is given (ARCHITECTURE.md §18), and only those that
-    /// stand at `state`, when it is given.
-    pub async fn run_ids_seen(
-        &self,
-        before: Option<RunId>,
-        limit: i64,
-        project: Option<&ProjectKey>,
-        analysis: Option<AnalysisNumber>,
-        seen: Option<&[ProjectKey]>,
-        state: Option<RunState>,
-    ) -> Result<Vec<RunId>> {
-        let seen: Option<Vec<&str>> = seen.map(|s| s.iter().map(ProjectKey::as_str).collect());
-        // Where each run stands is worked out only when it is asked for.
-        let (joins, at_state) = match state {
-            Some(_) => (STATE_JOINS, format!("AND {} = $6", run_state("$7"))),
-            None => ("", "AND $6::text IS NULL AND $7::float8 IS NULL".to_owned()),
+        let filter = RunFilter {
+            project: project.cloned(),
+            ..RunFilter::default()
         };
-        let lost_after = state.and_then(|_| self.lost_after_s());
-        let rows = self
-            .client
-            .query(
-                &format!(
-                    "SELECT s.run_id FROM elrio_events s \
-                 LEFT JOIN elrio_run_places p ON p.run_id = s.run_id {joins} \
-                 WHERE s.kind = 'run_started' {at_state} \
-                 AND ($1::text IS NULL OR s.seq < (SELECT min(seq) FROM elrio_events \
-                   WHERE run_id = $1 AND kind = 'run_started')) \
-                 AND ($3::text IS NULL OR p.project = $3) \
-                 AND ($4::bigint IS NULL OR p.analysis = $4) \
-                 AND ($5::text[] IS NULL OR p.project IS NULL OR p.project = ANY($5)) \
-                 ORDER BY s.seq DESC LIMIT $2"
-                ),
-                &[
-                    &before.map(|r| r.to_string()),
-                    &limit,
-                    &project.map(ProjectKey::as_str),
-                    &analysis.map(crate::analyses::number_i64),
-                    &seen,
-                    &state.map(RunState::name),
-                    &lost_after,
-                ],
-            )
-            .await
-            .map_err(db)?;
-        rows.iter()
-            .map(|r| {
-                let s: String = r.get(0);
-                s.parse().map_err(|_| EventLogError::Corrupt {
-                    seq: -1,
-                    message: format!("bad run id {s}"),
-                })
-            })
-            .collect()
+        self.run_ids_where(before, limit, &filter).await
+    }
+
+    /// The runs that `filter` names, in its order: at most `limit`, only
+    /// those that come after `before` when it is given.
+    pub async fn run_ids_where(
+        &self,
+        before: Option<RunId>,
+        limit: i64,
+        filter: &RunFilter,
+    ) -> Result<Vec<RunId>> {
+        let q = filter.list(before, limit, self.lost_after_s());
+        let rows = self.client.query(&q.sql, &q.values()).await.map_err(db)?;
+        rows.iter().map(|r| parse_run_id(r.get(0))).collect()
     }
 
     /// How long an orchestrator may be silent before its run is lost, or
@@ -1093,38 +1019,36 @@ impl EventLog {
         (self.client.reachable_for() > after).then_some(after.as_secs_f64())
     }
 
-    /// How many runs stand at each state, of those [`Self::run_ids_seen`]
-    /// lists with the same project, analysis and `seen`.
-    pub async fn count_runs(
-        &self,
-        project: Option<&ProjectKey>,
-        analysis: Option<AnalysisNumber>,
-        seen: Option<&[ProjectKey]>,
-    ) -> Result<BTreeMap<String, i64>> {
-        let seen: Option<Vec<&str>> = seen.map(|s| s.iter().map(ProjectKey::as_str).collect());
-        let rows = self
-            .client
-            .query(
-                &format!(
-                    "SELECT {}, count(*) FROM elrio_events s \
-                     LEFT JOIN elrio_run_places p ON p.run_id = s.run_id {STATE_JOINS} \
-                     WHERE s.kind = 'run_started' \
-                     AND ($1::text IS NULL OR p.project = $1) \
-                     AND ($2::bigint IS NULL OR p.analysis = $2) \
-                     AND ($3::text[] IS NULL OR p.project IS NULL OR p.project = ANY($3)) \
-                     GROUP BY 1",
-                    run_state("$4")
-                ),
-                &[
-                    &project.map(ProjectKey::as_str),
-                    &analysis.map(crate::analyses::number_i64),
-                    &seen,
-                    &self.lost_after_s(),
-                ],
-            )
-            .await
-            .map_err(db)?;
+    /// How many runs stand at each state, of those that `filter` names at
+    /// any state.
+    pub async fn count_runs(&self, filter: &RunFilter) -> Result<BTreeMap<String, i64>> {
+        let q = filter.count(self.lost_after_s());
+        let rows = self.client.query(&q.sql, &q.values()).await.map_err(db)?;
         Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    /// The pipelines, versions and starters of the runs that `filter` names.
+    pub async fn run_choices(&self, filter: &RunFilter) -> Result<RunChoices> {
+        let mut out = RunChoices::default();
+        let q = filter.pipelines();
+        for r in self.client.query(&q.sql, &q.values()).await.map_err(db)? {
+            let (name, version): (String, String) = (r.get(0), r.get(1));
+            match out.pipelines.last_mut() {
+                Some(p) if p.name == name => p.versions.push(version),
+                _ => out.pipelines.push(RunPipeline {
+                    name,
+                    versions: vec![version],
+                }),
+            }
+        }
+        let q = filter.starters();
+        for r in self.client.query(&q.sql, &q.values()).await.map_err(db)? {
+            out.started_by.push(RunStarter {
+                key: r.get(0),
+                actor: serde_json::from_value(r.get(1))?,
+            });
+        }
+        Ok(out)
     }
 
     /// Records that the orchestrator of `run_id` is alive. Not an event:

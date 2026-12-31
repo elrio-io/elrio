@@ -31,7 +31,7 @@ async function build(page: Page, folder: string) {
 test("a_launch_form_has_a_step_for_each_kind_of_input", async ({ page }) => {
   const errors = noBrowserErrors(page);
   await page.goto("/pipelines/fanout/1.0");
-  await page.getByRole("link", { name: "Start a run" }).click();
+  await page.getByRole("link", { name: "New run" }).click();
   await expect(page).toHaveURL(/\/pipelines\/fanout\/1\.0\/start$/);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Start fanout 1.0");
   // Polled: the steps appear once the pipeline has loaded.
@@ -279,7 +279,7 @@ test("a_person_whose_role_starts_no_runs_is_told_at_once", async ({ page }) => {
     await page.goto(`${f.url_logins}${path}`);
     await expect(page.getByText("Loading…")).toHaveCount(0);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Start a run" }), path).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "New run" }), path).toHaveCount(0);
   }
 });
 

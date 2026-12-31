@@ -99,6 +99,12 @@ export function day(ms: number | null | undefined): string {
   return new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+/** A day from an address, such as 2026-12-31, as "31 Dec 2026". */
+export function dayOnly(iso: string): string {
+  if (!iso) return "";
+  return new Date(`${iso}T12:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+
 const STATE_WORDS: Record<StepState, string> = {
   pending: "waiting",
   ready: "ready",
