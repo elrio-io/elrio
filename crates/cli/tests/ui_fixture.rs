@@ -769,10 +769,10 @@ fn serve_the_ui_fixture() {
         catalogue.join("fanout-csv/pipeline.json"),
     )
     .unwrap();
-    let path = catalogue.join("fanout-csv/pipeline.json");
-    let mut spec: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let file = catalogue.join("fanout-csv/pipeline.json");
+    let mut spec: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     spec["steps"]["report"]["inputs"]["sheet"] = json!({ "from": "tables.samples" });
-    std::fs::write(&path, serde_json::to_vec_pretty(&spec).unwrap()).unwrap();
+    std::fs::write(&file, serde_json::to_vec_pretty(&spec).unwrap()).unwrap();
     // count 1.0: a step whose image is built from a pixi lock, not built
     // yet (ARCHITECTURE.md §6.7).
     copy_dir(
