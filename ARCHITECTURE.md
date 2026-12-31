@@ -1925,7 +1925,12 @@ names that start with a dot, and with `~` standing for the home folder of
 whoever runs `elrio serve`. These two also need a local `Host` and no foreign
 `Origin`, unlike other `GET`s. A website can point its own name at 127.0.0.1,
 and a browser then lets its pages read the answers, but the `Host` it sends is
-still the website's name. `elrio mcp` lists only S3 folders: the person at
+still the website's name. A `Sec-Fetch-Site` other than `same-origin` or
+`none` is refused as well: a link or an embedded object on another site's page
+sends no `Origin`, and tells that page whether the folder exists. A listing
+counts links that lead nowhere and names that aren't UTF-8 in `not_listed`,
+and a table is refused if one of them looks like a FASTQ file, because it
+would leave out a sample. `elrio mcp` lists only S3 folders: the person at
 the computer can see its files, and hasn't said that an agent may.
 
 **The launch form** (`/pipelines/<name>/<version>/start`) accepts `s3://`

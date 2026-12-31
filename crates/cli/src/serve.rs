@@ -2065,19 +2065,24 @@ fn local_files(app: &App) -> bool {
 }
 
 /// Lists a folder for the launch form, in S3 or on this machine
-/// ([`local_files`]), at most `max` files and folders.
+/// ([`local_files`]), at most `max` files and folders. With the names in it
+/// that can't be used.
 async fn list_for_launch(
     app: &App,
     caller: &Caller,
     headers: &HeaderMap,
     location: &str,
     max: usize,
-) -> Result<cas::Folder, Fail> {
+) -> Result<crate::this_machine::Listed, Fail> {
     let s3 = browsable(app, caller).await?;
     if location.starts_with("s3://") {
         return s3
             .list_async(location, max)
             .await
+            .map(|folder| crate::this_machine::Listed {
+                folder,
+                unusable: Vec::new(),
+            })
             .map_err(|e| Fail::Bad(format!("cannot list {location}: {e}")));
     }
     if app.sign_in.is_some() {
@@ -2093,7 +2098,14 @@ async fn list_for_launch(
     let text = |name| headers.get(name).map(|v| v.to_str().unwrap_or("?"));
     let host = text(header::HOST).unwrap_or_default();
     let origin = text(header::ORIGIN);
-    if !names_this_machine(host) || origin.is_some_and(|o| o != format!("http://{host}")) {
+    // A page of another site can't read the answer to a link or an embedded
+    // object, but learns whether it worked, and so whether a folder exists.
+    // Those carry no `Origin`; browsers mark them with this header.
+    let site = text(HeaderName::from_static("sec-fetch-site"));
+    if !names_this_machine(host)
+        || origin.is_some_and(|o| o != format!("http://{host}"))
+        || site.is_some_and(|s| !matches!(s, "same-origin" | "none"))
+    {
         return Err(Fail::Forbidden(
             "this computer's folders are listed only for elrio's own pages on it (localhost)"
                 .into(),
@@ -2114,7 +2126,7 @@ async fn folders(
     Query(q): Query<FolderQuery>,
 ) -> Result<Response, Fail> {
     let listing = list_for_launch(&app, &caller, &headers, &q.location, 1000).await?;
-    Ok(Json(listing).into_response())
+    Ok(Json(listing.folder).into_response())
 }
 
 /// A pipeline in the catalogue, by `name` or `name@version`. Anything else
@@ -2296,6 +2308,23 @@ async fn table_from_folder(
     let file_columns = spec_table.map_or(0, |t| t.files.len());
     // Every file: a table built from some of them would leave samples out.
     let listing = list_for_launch(&app, &caller, &headers, &q.location, usize::MAX).await?;
+    let lost: Vec<&str> = (listing.unusable.iter().map(String::as_str))
+        .filter(|n| engine::sheets::is_fastq(n))
+        .collect();
+    if !lost.is_empty() {
+        let more = lost.len().saturating_sub(5);
+        return Err(Fail::Bad(format!(
+            "these files in {} can't be read, so the table would leave samples out: {}{}. Each is a link to a file that isn't there, such as one on a disk that isn't connected, or has a name or size that elrio can't read. Fix or remove them, then build the rows again",
+            q.location,
+            lost.iter().take(5).copied().collect::<Vec<_>>().join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            },
+        )));
+    }
+    let listing = listing.folder;
     let files: Vec<String> = listing.files.iter().map(|f| f.location.clone()).collect();
     let (rows, unpaired) = engine::sheets::pair(&files, file_columns);
     Ok(Json(engine::sheets::BuiltTable {

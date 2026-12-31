@@ -636,6 +636,8 @@ fn a_folder_on_this_machine_is_listed_when_programs_may_start_runs() {
         "location": format!("{batch}/"),
         "folders": [format!("{batch}/linked/"), format!("{batch}/reads/")],
         "files": [{ "name": "samples.csv", "location": format!("{batch}/samples.csv"), "size": 12 }],
+        // The link that leads nowhere.
+        "not_listed": 1,
     });
     // With and without the slash at the end.
     for location in [batch.clone(), format!("{batch}/")] {
@@ -717,6 +719,42 @@ fn a_table_is_built_from_a_folder_on_this_machine() {
 }
 
 #[test]
+fn a_table_is_not_built_without_a_file_that_cannot_be_read() {
+    let sb = Sandbox::new();
+    let batch = batch_on_disk(&sb);
+    reads_pipeline(&sb);
+    let server = sb.serve(&["--allow-launch"]);
+    let reads = PathBuf::from(&batch).join("reads");
+    let build = || {
+        server.get(&format!(
+            "/api/v1/tables/from-folder?pipeline=reads&location={}/reads",
+            asked(&batch)
+        ))
+    };
+    // What holds no reads makes no row anyway.
+    std::os::unix::fs::symlink("/mnt/away/notes.txt", reads.join("notes.txt")).unwrap();
+    assert_eq!(build().status, 200);
+    // A sample on a disk that isn't connected.
+    let link = reads.join("S3_1.fastq.gz");
+    std::os::unix::fs::symlink("/mnt/away/S3_1.fastq.gz", &link).unwrap();
+    let a = build();
+    assert_eq!(a.status, 400);
+    assert!(a.error().contains("S3_1.fastq.gz"), "{}", a.error());
+    std::fs::remove_file(link).unwrap();
+    assert_eq!(build().status, 200);
+    // A name that JSON can't carry. macOS refuses to make one.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"S4\xff_1.fastq.gz");
+        std::fs::write(reads.join(name), "@r").unwrap();
+        let a = build();
+        assert_eq!(a.status, 400);
+        assert!(a.error().contains("S4"), "{}", a.error());
+    }
+}
+
+#[test]
 fn this_machines_folders_are_closed_to_other_sites_and_without_launching() {
     let sb = Sandbox::new();
     let batch = asked(&batch_on_disk(&sb));
@@ -732,12 +770,18 @@ fn this_machines_folders_are_closed_to_other_sites_and_without_launching() {
         for header in [
             ("Host", "evil.example.com:8080"),
             ("Origin", "https://evil.example.com"),
+            // A link or an embedded object on another site's page sends no
+            // Origin, and tells that page whether the folder exists.
+            ("Sec-Fetch-Site", "cross-site"),
+            ("Sec-Fetch-Site", "same-site"),
         ] {
             let a = server.send("GET", path, &[header], "");
             assert_eq!(a.status, 403, "{path} {header:?}");
             assert!(!String::from_utf8_lossy(&a.body).contains("S1_1"));
         }
         assert_eq!(server.get(path).status, 200, "{path}");
+        let own = server.send("GET", path, &[("Sec-Fetch-Site", "same-origin")], "");
+        assert_eq!(own.status, 200, "{path}");
     }
     let server = sb.serve(&[]);
     assert_eq!(

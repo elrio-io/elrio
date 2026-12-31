@@ -10,7 +10,8 @@ pub fn from_home(location: &str) -> String {
     let rest = match location {
         "~" => "",
         l => match l.strip_prefix("~/") {
-            Some(rest) => rest,
+            // Without a second slash, which would start at the top folder.
+            Some(rest) => rest.trim_start_matches('/'),
             None => return location.to_owned(),
         },
     };
@@ -21,10 +22,19 @@ pub fn from_home(location: &str) -> String {
     }
 }
 
+/// A folder, and the names in it that can't be used as files: links that lead
+/// nowhere, files whose size can't be read, and names that aren't UTF-8,
+/// which JSON can't carry. `folder.not_listed` counts them too.
+#[derive(Debug)]
+pub struct Listed {
+    pub folder: Folder,
+    pub unusable: Vec<String>,
+}
+
 /// Lists a folder: its sub-folders and files, at most `max` of each, and how
 /// many it left out. Names that start with a dot are not shown, as in a file
 /// browser. Blocks on the disk.
-pub fn list(location: &str, max: usize) -> Result<Folder, String> {
+pub fn list(location: &str, max: usize) -> Result<Listed, String> {
     let location = from_home(location);
     let dir = Path::new(&location);
     if !dir.is_absolute() {
@@ -43,53 +53,58 @@ pub fn list(location: &str, max: usize) -> Result<Folder, String> {
         Some(d) => format!("{d}/"),
         None => return Err(format!("{} is not a readable name", dir.display())),
     };
-    let (mut folders, mut names, mut not_listed) = (Vec::new(), Vec::new(), 0);
+    let (mut folders, mut names, mut unusable) = (Vec::new(), Vec::new(), Vec::new());
     for entry in std::fs::read_dir(&dir).map_err(cannot)? {
         let entry = entry.map_err(cannot)?;
         let name = entry.file_name();
         if name.as_encoded_bytes().starts_with(b".") {
             continue;
         }
-        // A link counts as what it leads to; one that leads nowhere, and
-        // what is neither a file nor a folder, can't be an input.
+        // A link counts as what it leads to. What is neither a file nor a
+        // folder, such as a socket, can't be an input.
         let kind = match entry.file_type() {
             Ok(t) if t.is_symlink() => std::fs::metadata(entry.path()).map(|m| m.file_type()),
             t => t,
         };
-        let Ok(kind) = kind else { continue };
+        let Ok(kind) = kind else {
+            unusable.push(name.to_string_lossy().into_owned());
+            continue;
+        };
         if !kind.is_dir() && !kind.is_file() {
             continue;
         }
         match name.into_string() {
             Ok(name) if kind.is_dir() => folders.push(format!("{base}{name}/")),
             Ok(name) => names.push(name),
-            // The API is JSON, which can't carry such a name.
-            Err(_) => not_listed += 1,
+            Err(name) => unusable.push(name.to_string_lossy().into_owned()),
         }
     }
     folders.sort_unstable();
     names.sort_unstable();
-    not_listed += folders.len().saturating_sub(max) + names.len().saturating_sub(max);
+    let left_out = folders.len().saturating_sub(max) + names.len().saturating_sub(max);
     folders.truncate(max);
     names.truncate(max);
-    let files = names
-        .into_iter()
-        .filter_map(|name| {
-            let location = format!("{base}{name}");
-            // One deleted since then is left out.
-            let size = std::fs::metadata(&location).ok()?.len();
-            Some(FolderFile {
+    let mut files = Vec::new();
+    for name in names {
+        let location = format!("{base}{name}");
+        match std::fs::metadata(&location) {
+            Ok(m) => files.push(FolderFile {
                 name,
                 location,
-                size,
-            })
-        })
-        .collect();
-    Ok(Folder {
-        location: base,
-        folders,
-        files,
-        not_listed,
+                size: m.len(),
+            }),
+            Err(_) => unusable.push(name),
+        }
+    }
+    unusable.sort_unstable();
+    Ok(Listed {
+        folder: Folder {
+            location: base,
+            folders,
+            files,
+            not_listed: left_out + unusable.len(),
+        },
+        unusable,
     })
 }
 
@@ -105,10 +120,16 @@ mod tests {
             std::fs::create_dir(dir.path().join(format!("d{n}"))).unwrap();
         }
         let at = dir.path().display().to_string();
-        let f = list(&at, 3).unwrap();
+        let f = list(&at, 3).unwrap().folder;
         assert_eq!((f.folders.len(), f.files.len(), f.not_listed), (3, 3, 4));
         assert_eq!(f.files[0].name, "f0");
-        assert_eq!(list(&at, usize::MAX).unwrap().not_listed, 0);
+        assert_eq!(list(&at, usize::MAX).unwrap().folder.not_listed, 0);
+    }
+
+    #[test]
+    fn a_doubled_slash_after_the_home_folder_stays_in_it() {
+        assert_eq!(from_home("~//data/x"), from_home("~/data/x"));
+        assert_ne!(from_home("~//data/x"), "/data/x");
     }
 
     #[test]
@@ -117,10 +138,10 @@ mod tests {
         std::fs::create_dir(dir.path().join("a")).unwrap();
         let at = dir.path().display();
         assert_eq!(
-            list(&format!("{at}//"), 10).unwrap().folders,
+            list(&format!("{at}//"), 10).unwrap().folder.folders,
             [format!("{at}/a/")]
         );
-        let top = list("/", 1000).unwrap();
+        let top = list("/", 1000).unwrap().folder;
         assert_eq!(top.location, "/");
         assert!(top.folders.contains(&"/tmp/".to_owned()), "{top:?}");
     }
