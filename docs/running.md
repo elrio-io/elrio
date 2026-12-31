@@ -99,7 +99,8 @@ To learn about a pipeline first, open it on the Pipelines page. Its page shows w
 needs, who added the version and from which folder or git tag, and what each step reads,
 makes and runs. Runs, Versions and Images have tabs of their own. If elrio still has to
 build an image for a step, the Images tab says so and has a Build images button. A run
-waits for its images, so building them earlier lets the run start at once.
+waits for its images, so building them earlier lets the run start at once. The tab also
+links to the builds of every pipeline, with their logs.
 
 The form takes files from the computer that elrio runs on. Type a path, such as
 `~/batch-3/samples.csv`, or press Browse, which starts in your home folder. Nothing is
@@ -222,7 +223,10 @@ COUNT-1    succeeded …  3/3 done  count  "First try"
 ```
 
 You can do all of this later, and in the browser too. Often you only see afterwards
-that three runs belong together.
+that three runs belong together. In the browser, open Projects and then the project. Its
+Analyses tab lists each analysis with the run that was accepted, so you see which result
+to use without opening every run. Runs and analyses that you put in no project are under
+No project, the last row of the list.
 
 Agents can't sign off. A signed-off run says that a person stands behind the result. In the
 browser, press Sign off on the page of a run that is in an analysis. You can accept it,
@@ -292,15 +296,16 @@ stricter than your laptop:
 | Launch | Also start and stop runs, name them, group them and sign them off |
 | Admin | Everything, including accounts, projects and pipeline versions |
 
-Admins add people on the Accounts page. Only the people an admin has added can get in,
+Admins add people under Settings, on the Accounts page. Only the people an admin has added can get in,
 even if the whole company uses the same sign-in, unless an admin opens it to the
 company's directory.
 
 A project's runs, logs and files are visible only to its members and to admins. To
 everyone else they don't seem to exist. A run in no project is visible to everybody
 who can sign in. If you take someone off a project, remove their account or cancel
-their key, any live log they have open stops within a few seconds. An admin can also list a project's S3 folders, so that only its
-members can browse them.
+their key, any live log they have open stops within a few seconds. Admins change this in the project's
+Members and folders tab. They can also list the project's S3 folders there, so that only
+its members can browse them.
 
 ### Connect your terminal or your agent
 

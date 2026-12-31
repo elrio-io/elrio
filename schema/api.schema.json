@@ -205,6 +205,9 @@
     "run_history": {
       "$ref": "#/$defs/RunHistory"
     },
+    "run_places": {
+      "$ref": "#/$defs/RunPlaces"
+    },
     "run_stopping": {
       "$ref": "#/$defs/RunStopping"
     },
@@ -241,6 +244,7 @@
     "runs",
     "run_counts",
     "run_choices",
+    "run_places",
     "run",
     "projects",
     "entry",
@@ -3861,6 +3865,28 @@
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
     },
+    "NamedRun": {
+      "description": "A run, by its number where it has one.",
+      "type": "object",
+      "properties": {
+        "number": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunNumber"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        }
+      },
+      "required": [
+        "run_id"
+      ]
+    },
     "NewAccount": {
       "type": "object",
       "properties": {
@@ -5661,6 +5687,73 @@
       "required": [
         "name",
         "versions"
+      ]
+    },
+    "RunPlace": {
+      "type": "object",
+      "properties": {
+        "accepted": {
+          "description": "Those accepted now, newest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/NamedRun"
+          }
+        },
+        "analysis": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnalysisNumber"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_ms": {
+          "description": "When the last of them started, in milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectKey"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "running": {
+          "description": "How many of them are running now.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "runs": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "runs",
+        "running",
+        "last_ms"
+      ]
+    },
+    "RunPlaces": {
+      "description": "Where runs are filed: how many are in each analysis, in each project\noutside its analyses, and in neither, and which were accepted.",
+      "type": "object",
+      "properties": {
+        "places": {
+          "description": "Only places with a run in them, the one a run started in last first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunPlace"
+          }
+        }
+      },
+      "required": [
+        "places"
       ]
     },
     "RunStarter": {

@@ -232,7 +232,7 @@ export function RunList({
     return (
       <Card>
         <p className="text-muted">
-          No runs {project ? "in this project " : analysis ? "in this analysis " : pipeline ? "of this pipeline " : ""}yet.
+          No runs {project === "-" ? "outside projects " : project ? "in this project " : analysis ? "in this analysis " : pipeline ? "of this pipeline " : ""}yet.
           {analysis ? " Add one from its own page, or with elrio runs file." : ""}
         </p>
       </Card>

@@ -20,7 +20,9 @@ use core_types::project::{AnalysisNumber, PipelineCode, ProjectKey, RunKind, Run
 use core_types::reuse::Actor;
 use tokio_postgres::Row;
 
-use crate::run_filter::{RunChoices, RunFilter, RunPipeline, RunStarter, RunVersion};
+use crate::run_filter::{
+    NamedRun, RunChoices, RunFilter, RunPipeline, RunPlace, RunPlaces, RunStarter, RunVersion,
+};
 
 /// Where to file a run (ARCHITECTURE.md §18).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1041,6 +1043,56 @@ impl EventLog {
         let q = filter.count(self.lost_after_s());
         let rows = self.client.query(&q.sql, &q.values()).await.map_err(db)?;
         Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+    }
+
+    /// Where the runs that `filter` names are filed.
+    pub async fn run_filings(&self, filter: &RunFilter) -> Result<RunPlaces> {
+        let q = filter.places(self.lost_after_s());
+        let rows = self.client.query(&q.sql, &q.values()).await.map_err(db)?;
+        let corrupt = |message: String| EventLogError::Corrupt { seq: -1, message };
+        let mut places = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let project: Option<String> = r.get(0);
+            let analysis: Option<i64> = r.get(1);
+            let accepted: Vec<String> = r.get(5);
+            let accepted: Vec<RunId> = accepted
+                .into_iter()
+                .map(parse_run_id)
+                .collect::<Result<_>>()?;
+            let bad = || corrupt(format!("bad analysis number {analysis:?}"));
+            places.push(RunPlace {
+                project: project
+                    .map(|k| {
+                        k.parse()
+                            .map_err(|_| corrupt(format!("bad project key {k}")))
+                    })
+                    .transpose()?,
+                analysis: analysis
+                    .map(|n| {
+                        let n = u64::try_from(n).ok();
+                        n.and_then(AnalysisNumber::new).ok_or_else(bad)
+                    })
+                    .transpose()?,
+                runs: r.get(2),
+                running: r.get(3),
+                last_ms: r.get(4),
+                accepted: accepted
+                    .into_iter()
+                    .map(|run_id| NamedRun {
+                        run_id,
+                        number: None,
+                    })
+                    .collect(),
+            });
+        }
+        let mut named: Vec<&mut NamedRun> =
+            places.iter_mut().flat_map(|p| &mut p.accepted).collect();
+        let ids: Vec<RunId> = named.iter().map(|r| r.run_id).collect();
+        let mut numbers = self.run_numbers(&ids).await?;
+        for run in &mut named {
+            run.number = numbers.remove(&run.run_id);
+        }
+        Ok(RunPlaces { places })
     }
 
     /// The pipelines, versions and starters of the runs that `filter` names.

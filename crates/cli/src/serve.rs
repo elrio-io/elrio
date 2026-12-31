@@ -486,6 +486,7 @@ fn handler(id: &str) -> Option<MethodRouter<Shared>> {
         "runs" => get(runs),
         "run_counts" => get(run_counts),
         "run_choices" => get(run_choices),
+        "run_places" => get(run_places),
         "run" => get(run),
         "run_history" => get(run_history),
         "run_graph" => get(run_graph),
@@ -910,6 +911,15 @@ async fn run_choices(
 ) -> Result<Response, Fail> {
     let filter = run_filter(&app, &caller, &q).await?;
     Ok(Json(app.engine.log().run_choices(&filter).await?).into_response())
+}
+
+async fn run_places(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Query(q): Query<RunsQuery>,
+) -> Result<Response, Fail> {
+    let filter = run_filter(&app, &caller, &q).await?;
+    Ok(Json(app.engine.log().run_filings(&filter).await?).into_response())
 }
 
 /// How many runs there are, and at each state: a page of the list cannot say.

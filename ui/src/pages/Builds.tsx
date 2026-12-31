@@ -29,7 +29,7 @@ export function Builds() {
   const names = accounts.data ?? [];
   return (
     <section className="grid gap-4">
-      <PageHeader title="Builds" facts={builds.data ? [`${all.filter(buildRunning).length} running`] : []} />
+      <PageHeader crumbs={[{ label: "Pipelines", to: "/pipelines" }, { label: "Builds" }]} title="Builds" facts={builds.data ? [`${all.filter(buildRunning).length} running`] : []} />
       <p className="max-w-prose text-ink-2">
         Each build turns a step's package list, its pixi.toml and pixi.lock, into a container image. A run never builds: it uses images
         built here.
@@ -90,7 +90,11 @@ export function Build() {
   return (
     <section className="grid gap-4">
       <PageHeader
-        crumbs={[{ to: "/builds", label: "Builds" }]}
+        crumbs={[
+          { label: "Pipelines", to: "/pipelines" },
+          b?.pipeline ? { label: b.pipeline, to: `/pipelines/${encodeURIComponent(b.pipeline)}?tab=images` } : { label: "Builds", to: "/builds" },
+          { label: "Build" },
+        ]}
         title={b ? `Image for ${what(b)}` : "Build"}
         badge={
           b && (

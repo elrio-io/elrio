@@ -6,9 +6,7 @@ import { fixture, noBrowserErrors } from "./fixture";
 test("the_builds_page_lists_builds_with_how_each_went", async ({ page }) => {
   const errors = noBrowserErrors(page);
   const f = fixture();
-  await page.goto("/");
-  await page.getByRole("link", { name: "Builds" }).click();
-  await expect(page).toHaveURL(/\/builds$/);
+  await page.goto("/builds");
   const ok = page.locator(`[data-build="${f.builds.ok}"]`);
   await expect(ok.locator('[data-field="build-state"]')).toHaveText("Built");
   await expect(ok).toContainText("toy");
@@ -27,6 +25,9 @@ test("the_builds_page_shows_a_builds_log", async ({ page }) => {
   await page.locator(`[data-build="${f.builds.failed}"]`).getByRole("link").first().click();
   await expect(page).toHaveURL(new RegExp(`/builds/${f.builds.failed}$`));
   await expect(page.getByRole("heading", { level: 1 })).toContainText("repeat");
+  // It belongs to its pipeline's images.
+  await expect(page.locator("nav:visible li a[aria-current]")).toHaveText(["Pipelines"]);
+  await expect(page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link", { name: "toy" })).toHaveAttribute("href", "/pipelines/toy?tab=images");
   await expect(page.locator('[data-field="build-state"]')).toHaveText("Failed");
   await expect(page.locator('[data-field="build-message"]')).toContainText("run `pixi lock`");
   await expect(page.locator('[data-field="build-host"]')).toHaveText("worker-1");

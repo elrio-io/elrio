@@ -9,6 +9,7 @@ import {
   fileAnalysis,
   getAnalysis,
   listProjects,
+  NO_PROJECT,
   projectAddress,
   renameAnalysis,
   runName,
@@ -17,7 +18,7 @@ import {
   type ProjectView,
 } from "../api/client";
 import { useFetch } from "../api/useFetch";
-import { Loading, Mono, Problem } from "../components/common";
+import { Loading, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
 import { NewRunButton, WhichPipeline } from "../components/NewRun";
 import { RunList } from "../components/RunList";
@@ -140,7 +141,11 @@ export function Analysis() {
   ];
   return (
     <section className="grid gap-4">
-      <PageHeader crumbs={[{ label: "Analyses", to: "/analyses" }, { label: <Mono>{a.number}</Mono> }]} title={a.name} facts={facts} actions={<NewRunButton adding={adding} />} />
+      <PageHeader crumbs={[
+          { label: "Projects", to: "/projects" },
+          { label: projectName ?? "No project", to: `${projectAddress(a.project ?? NO_PROJECT)}?tab=analyses` },
+          { label: `Analysis ${a.number}` },
+        ]} title={a.name} facts={facts} actions={<NewRunButton adding={adding} />} />
       <WhichPipeline adding={adding} into={`analysis=${a.number}`} newest={newest?.pipeline_version?.name ?? newest?.pipeline} />
       {(can("rename-analysis") || can("file-analysis")) && projects.data && (
         <Changes

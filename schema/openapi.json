@@ -3554,6 +3554,28 @@
         "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$",
         "type": "string"
       },
+      "NamedRun": {
+        "description": "A run, by its number where it has one.",
+        "properties": {
+          "number": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunNumber"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/RunId"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "type": "object"
+      },
       "NewAccount": {
         "properties": {
           "email": {
@@ -5353,6 +5375,73 @@
         "required": [
           "name",
           "versions"
+        ],
+        "type": "object"
+      },
+      "RunPlace": {
+        "properties": {
+          "accepted": {
+            "description": "Those accepted now, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/NamedRun"
+            },
+            "type": "array"
+          },
+          "analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnalysisNumber"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_ms": {
+            "description": "When the last of them started, in milliseconds since the Unix epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectKey"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "running": {
+            "description": "How many of them are running now.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "runs": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runs",
+          "running",
+          "last_ms"
+        ],
+        "type": "object"
+      },
+      "RunPlaces": {
+        "description": "Where runs are filed: how many are in each analysis, in each project\noutside its analyses, and in neither, and which were accepted.",
+        "properties": {
+          "places": {
+            "description": "Only places with a run in them, the one a run started in last first.",
+            "items": {
+              "$ref": "#/components/schemas/RunPlace"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "places"
         ],
         "type": "object"
       },
@@ -10222,6 +10311,44 @@
           }
         },
         "summary": "How many runs there are, and at each state"
+      }
+    },
+    "/api/v1/runs/places": {
+      "get": {
+        "operationId": "run_places",
+        "parameters": [
+          {
+            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only runs now in this analysis, by its number, such as 12",
+            "in": "query",
+            "name": "analysis",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunPlaces"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "How many runs each project and analysis holds, how many of them are running, when the last started, and which are accepted, of the runs the caller sees"
       }
     },
     "/api/v1/runs/{run}": {

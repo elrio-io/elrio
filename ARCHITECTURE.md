@@ -822,7 +822,8 @@ one `Wanted` per folder, with the steps that use it) and calls
   those pieces until the end event names the saved log, after which the
   orchestrator deletes them. `GET /api/v1/builds[/{build}]` serve the
   history (builds belong to no project, so anyone who may read sees all);
-  the `/builds` pages poll every 2 s while a build runs; `elrio mcp` has
+  the `/builds` pages, reached from a pipeline's Images tab, poll every 2 s
+  while a build runs; `elrio mcp` has
   `list_builds` and `read_build` (the last 200 lines by default).
 - **Launches that wait.** `elrio serve` resolves a launch with
   `commands::Builds::Start`: images not built yet (`built_already`) get
@@ -1871,6 +1872,7 @@ for anything missing and 400 for a malformed id.
 | `GET /api/v1/files/{digest}/view` | a picture or an HTML report, sealed off (§15.3); 415 for anything else |
 | `GET /api/v1/files/{digest}/provenance` | as `elrio provenance --json`, with the number and verdict of each run that made the file; `?recursive=true` |
 | `GET /api/v1/openapi.json` | the OpenAPI document |
+| `GET /api/v1/runs/places` | `RunPlaces`: for each project and analysis, and for none, how many runs it has and how many are running, when the last one started, and its accepted runs; only of the runs that the caller may see |
 | `GET /api/v1/projects` | `[ProjectView]`, as `elrio projects --json` (§18) |
 | `GET /api/v1/pipelines` | as `elrio pipelines --json` |
 | `GET /api/v1/pipelines/{name}/{version}` | `PipelineVersionView`: the version's listing and its `PipelineGraph`; `default` as the version picks the default |
@@ -2636,7 +2638,10 @@ changes what a run computes or reuses.
   the run page replaces an address with a run ID, or in capitals, by the
   lowercase number. Every enabled button, menu, `summary` and choice shows
   `cursor: pointer` (a base rule in `ui/src/index.css`). `/projects` lists
-  projects and `/projects/{key}` a project's runs. MCP adds `list_projects`;
+  projects, and `/projects/{key}` has the tabs Runs, Analyses (`?tab=analyses`)
+  and, with accounts, Members and folders (`?tab=members`). `/projects/-` is
+  what is in no project; `-` can't be a project's key. The counts and the
+  last run on these pages come from `GET /api/v1/runs/places`. MCP adds `list_projects`;
   `list_runs` takes `project`; `preview_launch` takes `project` and `title`;
   answers link to run pages by number.
 - **Changes through the API**, with `--allow-launch`,
@@ -2706,8 +2711,8 @@ changes what a run computes or reuses.
   /api/v1/analyses/{n}/project` (`AnalysisFiling`) and `POST
   /api/v1/runs/{run}/analysis` (`RunAnalysis`); `LaunchRequest` and
   `LaunchStart` take `analysis`. `RunView`, `RunSummary` and `RunChanged`
-  carry `analysis`. Pages: `/analyses` (list, and a form to add one) and
-  `/analyses/{n}`; "Edit details", in the menu of the run's page, sets the analysis, and hides
+  carry `analysis`. Pages: a project's Analyses tab (list, and a form to add one there),
+  `/analyses` (those of every project, kept for links to it) and `/analyses/{n}`; "Edit details", in the menu of the run's page, sets the analysis, and hides
   the project while the run is in one. MCP adds
   `list_analyses`, `get_analysis`, `add_analysis`, `rename_analysis`,
   `file_analysis` and `file_run_in_analysis`; `list_runs` and
