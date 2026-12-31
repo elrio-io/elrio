@@ -125,6 +125,14 @@ const STARTER: &str = "CASE s.payload->'started_by'->>'type' \
      WHEN 'prompt' THEN 'prompt:' || (s.payload->'started_by'->>'app') \
      ELSE s.payload->'started_by'->>'type' END";
 
+/// The starts of runs, for a query that asks each of them several things. The
+/// parts are taken out in one go, because PostgreSQL would otherwise unpack
+/// the whole event for each: with 200 files a run, that is most of the time.
+const STARTS: &str = "(SELECT e.seq, e.run_id, e.ts_ms, e.kind, jsonb_build_object( \
+     'pipeline_version', x.pipeline_version, 'pipeline', x.pipeline, 'started_by', x.started_by) AS payload \
+     FROM elrio_events e, jsonb_to_record(e.payload) \
+     AS x(pipeline_version jsonb, pipeline text, started_by jsonb) WHERE e.kind = 'run_started') s";
+
 type Value = Box<dyn ToSql + Sync + Send>;
 
 /// A query with its parameters, numbered as they are added.
@@ -286,7 +294,7 @@ impl RunFilter {
         let mut q = Query::default();
         let from = self.conditions(&mut q, false);
         q.sql = format!(
-            "SELECT {PIPELINE}, {VERSION} FROM elrio_events s {from} AND {PIPELINE} IS NOT NULL \
+            "SELECT {PIPELINE}, {VERSION} FROM {STARTS} {from} AND {PIPELINE} IS NOT NULL \
              GROUP BY 1, 2 ORDER BY 1, max(s.seq) DESC"
         );
         q
@@ -298,7 +306,7 @@ impl RunFilter {
         let from = self.conditions(&mut q, false);
         q.sql = format!(
             "SELECT DISTINCT {STARTER}, (s.payload->'started_by') - 'for_account' \
-             FROM elrio_events s {from} AND {STARTER} IS NOT NULL ORDER BY 1"
+             FROM {STARTS} {from} AND {STARTER} IS NOT NULL ORDER BY 1"
         );
         q
     }
