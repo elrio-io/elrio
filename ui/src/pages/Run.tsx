@@ -685,7 +685,11 @@ export function Run() {
   });
   const tally = (t: Tone) => ordered.filter((s) => toneOf(s.state) === t).length;
   const queued = ordered.filter((s) => s.state === "queued").length;
-  const others = tally("wait") - queued + shape.toCome;
+  // The steps that a failure stopped will not come, however long the run goes on.
+  const left = ordered.filter((s) => s.state === "skipped").length;
+  const toCome = going ? tally("wait") - queued - left + shape.toCome : 0;
+  const notRun = going ? left : tally("wait") - queued + shape.toCome;
+  const copying = v.inputs.copied + Object.keys(v.inputs.failed).length < v.inputs.total;
 
   return (
     <div className="grid gap-4">
@@ -790,7 +794,7 @@ export function Run() {
       {Object.entries(v.inputs.retrying).map(([source, r]) => (
         <Banner key={source} tone="warn" title={`Retrying input ${source}: try ${r.attempt} failed: ${sourceFailure(r.cause)}`} />
       ))}
-      {v.inputs.total > 0 && v.inputs.copied < v.inputs.total && v.state === "running" && (
+      {copying && v.state === "running" && (
         <Card label="Inputs">
           <ProgressBar
             total={v.inputs.total}
@@ -818,7 +822,8 @@ export function Run() {
             {tally("bad") > 0 && <span className="font-semibold text-bad-ink">{tally("bad")} failed</span>}
             {tally("warn") > 0 && <span className="font-semibold text-warn-ink">{tally("warn")} cancelled</span>}
             {queued > 0 && <span>{queued} waiting for a machine</span>}
-            {others > 0 && <span>{others} {going ? "to come" : "not run"}</span>}
+            {toCome > 0 && <span>{toCome} to come</span>}
+            {notRun > 0 && <span>{notRun} not run</span>}
           </p>
         }
       >

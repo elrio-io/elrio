@@ -327,6 +327,46 @@ test("a_run_that_missed_inputs_names_them_and_the_steps_that_failed", async ({ p
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
+test("a_run_that_goes_on_without_an_input_says_what_is_left", async ({ page }) => {
+  // Three samples: one is trimmed, and the reads of the others are gone.
+  const gone = { type: "gone", message: "no such object" };
+  let state = "running";
+  let failed: Record<string, unknown> = { "samples/b/reads/0": gone };
+  await page.route(/\/api\/v1\/runs\/[^/?]+$/, async (route) => {
+    const res = await route.fetch();
+    const view = await res.json();
+    const trims = Object.values(view.steps as Record<string, { group: string; name: string }>)
+      .filter((s) => s.group === "trim")
+      .slice(0, 3)
+      .map((s, i) => (i ? { ...s, attempts: [], state: "skipped", skipped: { type: "input_failed", source: "samples/b/reads/0" } } : s));
+    view.steps = Object.fromEntries(trims.map((s) => [s.name, s]));
+    view.planned = [
+      { name: "trim", per_row: true, tasks: 3 },
+      { name: "index", per_row: false, tasks: 1 },
+    ];
+    view.order = ["trim"];
+    view.state = state;
+    view.inputs = { ...view.inputs, total: 3, copied: 1, retrying: {}, failed };
+    await route.fulfill({ response: res, json: view });
+  });
+  await page.goto(`/runs/${fixture().runs.wide_ok}`);
+  await expect(page.getByText("Copying inputs: 1 of 3")).toBeVisible();
+  await expect(page.locator(row("trim"))).toContainText("1 done · 2 not run");
+  // Those that were left out are not still to come.
+  await expect(page.getByText("1 to come", { exact: true })).toBeVisible();
+  await expect(page.getByText("2 not run", { exact: true })).toBeVisible();
+  // Nothing is being copied once the last one has failed too.
+  failed = { ...failed, "samples/c/reads/0": gone };
+  await page.reload();
+  await expect(page.getByText("Input samples/c/reads/0 could not be copied")).toBeVisible();
+  await expect(page.getByText("Copying inputs")).toHaveCount(0);
+  // At the end, nothing is still to come.
+  state = "failed";
+  await page.reload();
+  await expect(page.getByText("3 not run", { exact: true })).toBeVisible();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
 test("a_reused_step_says_where_it_came_from", async ({ page }) => {
   const { reused, ok } = fixture().runs;
   await page.goto(`/runs/${reused}`);

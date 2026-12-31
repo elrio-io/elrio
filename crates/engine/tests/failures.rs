@@ -985,3 +985,50 @@ async fn a_failed_input_that_no_step_reads_still_fails_the_run() {
         matches!(c, SourceFailure::Gone { .. })
     });
 }
+
+/// A step that a decision left out would not have read the input, so the
+/// decision is why it did not run.
+#[tokio::test]
+async fn a_decision_that_left_a_step_out_is_the_reason_even_if_its_input_failed() {
+    let env = Env::new().await;
+    std::fs::write(env.dir.path().join("genome.fa"), "seventeen bytes!\n").unwrap();
+    let gated = |value: &str| {
+        let mut step = upper("inputs.reads", None);
+        step["when"] = json!({ "decision": "choose", "equals": value });
+        step
+    };
+    let lock = env.lock(&json!({
+        "scheme": 1,
+        "inputs": {
+            "genome": { "path": "genome.fa" },
+            "reads": { "path": "s3://data/reads.fq" }
+        },
+        "steps": {
+            "choose": {
+                "kind": "decision",
+                "env": { "process": {} },
+                "command": { "argv": ["toytool", "decide", "{inputs.src}", "5", "{outputs.decision}"] },
+                "inputs": { "src": { "from": "inputs.genome" } },
+                "outputs": { "decision": { "path": "decision.json" } }
+            },
+            "big": gated("big"),
+            "small": gated("small")
+        }
+    }));
+    env.s3.delete(&ObjPath::from("reads.fq")).await.unwrap();
+    let events = env.run(&lock).await;
+    let left: std::collections::BTreeMap<_, _> = skipped(&events).into_iter().collect();
+    assert_eq!(
+        left["big"],
+        &SkipReason::InputFailed {
+            source: "reads".parse().unwrap()
+        }
+    );
+    assert_eq!(
+        left["small"],
+        &SkipReason::DecisionGate {
+            decision: "choose".parse().unwrap(),
+            recorded: "big".into()
+        }
+    );
+}

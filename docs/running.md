@@ -332,7 +332,8 @@ both, or [change the pipeline](writing-pipelines.md#combine-the-samples).
 In versions after 0.3.0, an input that can't be copied stops only the steps that need
 it, and a run's history can say so in a way that older versions can't read. Update
 every computer and server that shares your database. Until then, an older one can't
-show such a run, or a list of runs with it in.
+show or resume such a run, or show a list of runs with it in. It says `corrupt row` and
+``unknown variant `input_failed` ``. No data is damaged, and updating that elrio fixes it.
 
 ## Windows
 
