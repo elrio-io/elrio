@@ -1858,7 +1858,7 @@ for anything missing and 400 for a malformed id.
 | `GET /api/v1/runs?before=&limit=&state=` | `RunSummary[]`, newest first, paged, each with its counts of tasks; `state` lists only the runs that stand there now, such as `failed` |
 | `GET /api/v1/runs/counts` | `RunCounts`: how many runs there are and at each state, since a page of the list cannot say |
 | `GET /api/v1/runs/{run}` | `RunView`; `order` has its steps in the order the history first names them, and `numbers` the numbers of the other runs it names, of those the caller sees |
-| `GET /api/v1/runs/{run}/events` | Server-Sent Events: `entry` (id = `seq`, resumable with `Last-Event-ID`), `reading`, `waiting` (`StreamWaiting`: the steps that wait for a worker machine, each time that changes), and a comment every 15 s. A move to a project that the caller does not see, and a sign-off given there, are left out |
+| `GET /api/v1/runs/{run}/events` | Server-Sent Events: `entry` (id = `seq`, resumable with `Last-Event-ID`), `reading`, `waiting` (`StreamWaiting`: the steps that wait for a worker machine, each time that changes), and a comment every 15 s |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/log` | a log, streamed; `?attempt=&stream=&follow=` |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/readings` | an attempt's readings |
 | `GET /api/v1/files/{digest}` | the blob, streamed; a tree is listed, also one inside an output folder. The header `elrio-shown-as` gives the type that `/view` would send it as |
@@ -2707,7 +2707,9 @@ changes what a run computes or reuses.
   `parse_run(app, caller, run)` answers 404 "no run" for a run in a
   project the caller does not see, so every handler that names a run
   (the run, its events, logs, readings, title, filing, analysis and
-  sign-off) checks it. `GET /runs` filters in SQL (`run_ids_in` takes
+  sign-off) checks it. A run's stream leaves out a `run_filed` that names
+  a project they don't see, and a `run_signed_off` in an analysis that is in
+  one now. `GET /runs` filters in SQL (`run_ids_in` takes
   the projects seen), so pages stay full. `GET /projects` lists only
   projects seen; `GET /analyses` and `/analyses/{n}` only analyses in
   them (404 otherwise). `GET /requests` and answering one use `request_seen`:

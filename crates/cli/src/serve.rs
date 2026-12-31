@@ -1499,8 +1499,8 @@ async fn access_ends(app: Shared, headers: HeaderMap, run: RunId) {
 /// A run's stream: every history entry after the one named in
 /// `Last-Event-ID` (all of them without it), then each new entry and each
 /// new reading of a running step as it is recorded, until the run ends. What
-/// happened to the run in a project the caller does not see, which
-/// [`Elsewhere`] finds, is left out.
+/// names a project that the caller does not see is left out
+/// ([`is_elsewhere`]).
 async fn events(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
@@ -1517,14 +1517,11 @@ async fn events(
     if first.is_empty() {
         return Err(Fail::NotFound(format!("run {run} not found")));
     }
-    let elsewhere = Elsewhere {
-        seen: seeing(&app, &caller).await?,
-        now: false,
-    };
+    let seen = seeing(&app, &caller).await?;
     let ended = access_ends(app.clone(), headers, run);
     let (tx, rx) = futures::channel::mpsc::unbounded::<SseEvent>();
     tokio::spawn(async move {
-        if let Err(e) = stream_run(&app.engine, run, first, after, elsewhere, &tx).await {
+        if let Err(e) = stream_run(&app.engine, run, first, after, &seen, &tx).await {
             tracing::warn!(%run, error = %e, "a run's stream stopped");
         }
     });
@@ -1534,23 +1531,19 @@ async fn events(
         .into_response())
 }
 
-/// Follows whether a run is in a project that its reader does not see: it can
-/// have been in one before it came to where they see it. Entries of that
-/// time that name the project or its analysis are not for them.
-struct Elsewhere {
-    seen: Seeing,
-    now: bool,
-}
-
-impl Elsewhere {
-    /// Whether to leave this entry out. Takes each of the run's entries, in
-    /// order.
-    fn hides(&mut self, e: &Event) -> bool {
-        if let Event::RunFiled { project, .. } = e {
-            self.now = !self.seen.project(project.as_ref());
+/// Whether an entry of a run names a project that its reader does not see, or
+/// an analysis of one. A run can have been in one before it came to where they
+/// see it. An analysis counts by where it is now: moving it moves its runs, and
+/// adds no entry to them.
+async fn is_elsewhere(engine: &Engine, seen: &Seeing, e: &Event) -> Result<bool, EngineError> {
+    Ok(match e {
+        Event::RunFiled { project, .. } => !seen.project(project.as_ref()),
+        Event::RunSignedOff { analysis, .. } if !matches!(seen, Seeing::All) => {
+            let now = engine.log().analyses().get(*analysis).await?;
+            now.is_none_or(|a| !seen.project(a.project.as_ref()))
         }
-        self.now && matches!(e, Event::RunFiled { .. } | Event::RunSignedOff { .. })
-    }
+        _ => false,
+    })
 }
 
 /// Fills a run's stream until the run ends or the client goes away.
@@ -1559,7 +1552,7 @@ async fn stream_run(
     run: RunId,
     mut batch: Vec<LoggedEvent>,
     after: i64,
-    mut elsewhere: Elsewhere,
+    seen: &Seeing,
     tx: &futures::channel::mpsc::UnboundedSender<SseEvent>,
 ) -> Result<(), EngineError> {
     let mut fold = RunFold::new(run);
@@ -1569,7 +1562,7 @@ async fn stream_run(
     loop {
         for e in &batch {
             fold.apply(e)?;
-            if elsewhere.hides(&e.event) || e.seq <= after {
+            if e.seq <= after || is_elsewhere(engine, seen, &e.event).await? {
                 continue;
             }
             let msg = SseEvent::default()

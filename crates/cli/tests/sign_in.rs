@@ -1897,6 +1897,12 @@ async fn a_runs_entries_name_no_project_its_reader_does_not_see() {
     assert!(lees.contains(r#""analysis":2"#), "{lees}");
     assert_eq!(count(&lees, "run_signed_off"), 1, "{lees}");
     assert_eq!(count(&lees, "run_finished"), 1, "{lees}");
+    // Moving an analysis adds nothing to its runs' entries. Once Lee sees
+    // it, its sign-offs are for them too, or an open page would not update.
+    sb.ok(&["analyses", "file", "1", "--no-project"]);
+    let lees = entries("lee@example.com").await;
+    assert!(!lees.contains("ATLAS"), "{lees}");
+    assert_eq!(count(&lees, "run_signed_off"), 3, "{lees}");
 }
 
 #[tokio::test]
