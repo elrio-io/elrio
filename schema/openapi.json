@@ -5030,6 +5030,34 @@
           },
           {
             "additionalProperties": false,
+            "description": "These inputs could not be copied, and these steps failed as well, if\nany did. The cause of each is in its `SourceFailed` or `TaskFailed`.",
+            "properties": {
+              "failed": {
+                "items": {
+                  "$ref": "#/components/schemas/SourceId"
+                },
+                "type": "array"
+              },
+              "steps": {
+                "items": {
+                  "$ref": "#/components/schemas/StepId"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "inputs",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "failed",
+              "steps"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "elrio itself failed.",
             "properties": {
               "message": {
@@ -5807,6 +5835,24 @@
             "required": [
               "type",
               "upstream"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An input that it reads could not be copied.",
+            "properties": {
+              "source": {
+                "$ref": "#/components/schemas/SourceId"
+              },
+              "type": {
+                "const": "input_failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "source"
             ],
             "type": "object"
           }

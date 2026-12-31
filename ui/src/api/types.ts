@@ -497,6 +497,10 @@ export type SkipReason =
   | {
       type: "upstream_skipped";
       upstream: StepId;
+    }
+  | {
+      source: SourceId;
+      type: "input_failed";
     };
 /**
  * What ended a failed run.
@@ -510,6 +514,11 @@ export type RunFailure =
       cause: SourceFailure;
       source: SourceId;
       type: "source";
+    }
+  | {
+      failed: SourceId[];
+      steps: StepId[];
+      type: "inputs";
     }
   | {
       message: string;

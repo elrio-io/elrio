@@ -982,7 +982,8 @@ Pending ─► Ready ─┬─► Reused                           (terminal, su
                   ├─► Running ─┬─► Succeeded ─► Committed  (terminal, success)
                   │            ├─► Failed              (terminal)
                   │            └─► Cancelled           (terminal)
-                  └─► Skipped                          (decision gate false / upstream failed)
+                  └─► Skipped                          (decision gate false / upstream failed or
+                                                        skipped / an input could not be copied)
 ```
 
 ## 10. Event log and provenance
@@ -1120,8 +1121,9 @@ attempt's last reading then. It is not a state transition. The orchestrator
 appends every hand-back of an attempt just before that attempt's
 `AttemptLogged`, in the order they happened.
 For invariant 6: `RunFinished` carries `reason: Option<RunFailure>`
-(`Steps { failed }`, `Source { source, cause }` or `Engine { message }`;
-absent for succeeded and cancelled runs, and in histories written before
+(`Steps { failed }`, `Source { source, cause }` for one input that alone
+failed, `Inputs { failed, steps }` for several inputs, or for inputs and steps,
+or `Engine { message }`; absent for succeeded and cancelled runs, and in histories written before
 it). A failed input copy is `SourceFailed { source, attempts, cause }` and
 each retry before it `SourceRetried { source, attempt, cause, retry_in_ms }`,
 where `cause` is a `SourceFailure`: `Changed`, `Gone`, `Denied`, `Network`,
@@ -1669,9 +1671,17 @@ count is read from the queue, not from events. Before dispatching, the orchestra
 object imported by any earlier run costs one database read and no worker.
 Then it copies the import into the run's area (`copy_in`, §5.1). Each source
 gets a `SourceMirrored` event (`fetched: false` when the store had already
-imported it, `copied: true` once the run holds its copy). A source that fails
-to import or to copy fails the run; a copy that does not match is
-`CopyMismatch`, not retried.
+imported it, `copied: true` once the run holds its copy). A copy that does not
+match is `CopyMismatch`, not retried.
+
+**A source that fails to import or to copy stops only what needs it.** Each
+step that reads it is skipped with `SkipReason::InputFailed { source }`, once
+the steps before it are done, and what follows is `UpstreamSkipped`. If a
+decision gate is also false, the gate is the reason, because the step would
+not have run anyway. Everything else goes on, and the run ends
+`Failed`, even when no step reads the source. `RunReport.failed_inputs` has each
+cause. Only an error that is not about one input, such as elrio's own, still
+ends the run at once.
 
 **When a copy fails** (invariant 6), the cause is named (`SourceFailure`):
 an ETag/version or local digest mismatch is `Changed`, `NotFound` is
@@ -3037,6 +3047,12 @@ tag being a good hash.
 arrives for 60 s.** The S3 library's default limits ended any download longer
 than about 3 minutes, however well it was going. A copy that can never work
 takes about 2.5 minutes longer to fail.
+
+**An input that can't be copied stops only the steps that need it.** It once
+ended the whole run, and cancelled steps that did not use it, such as a
+40-minute index build. The cost is that a run which can no longer succeed goes on
+using machines until its other steps are done; `--resume` then reuses them
+(§14.4).
 
 **A step fails when any tool in a pipe fails.** elrio once checked only the
 last one, so a step could lose data and succeed. A script needs `|| true` where

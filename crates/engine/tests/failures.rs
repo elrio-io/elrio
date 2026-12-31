@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use core_types::event::{Event, FailureReason, RunFailure, RunStatus, SourceFailure};
+use core_types::event::{Event, FailureReason, RunFailure, RunStatus, SkipReason, SourceFailure};
 use core_types::exec::{CancellationToken, NoImages};
 use core_types::plan::Lockfile;
 use core_types::spec::Spec;
@@ -706,4 +706,329 @@ fn a_nearly_full_disk_counts_as_out_of_disk() {
         scratch_peak_bytes: None,
     };
     assert_eq!(name_cause(exited.clone(), &roomy), exited);
+}
+
+/// A step of `toytool` that turns `input` to upper case, once the file
+/// `hold` is there if one is given.
+fn upper(input: &str, hold: Option<&Path>) -> Value {
+    let mut argv = vec!["toytool".to_owned(), "case".into()];
+    if let Some(gate) = hold {
+        argv.extend(["--hold-until".into(), gate.display().to_string()]);
+    }
+    argv.extend(["upper", "{inputs.src}", "{outputs.out}"].map(String::from));
+    json!({
+        "env": { "process": {} },
+        "command": { "argv": argv },
+        "inputs": { "src": { "from": input } },
+        "outputs": { "out": { "path": "out.txt" } }
+    })
+}
+
+/// A run whose reads cannot be copied, beside a genome that can. Its first
+/// index step is still running when the copy fails, and another follows it.
+fn index_beside_reads(gate: &Path) -> Value {
+    json!({
+        "scheme": 1,
+        "inputs": {
+            "genome": { "path": "genome.fa" },
+            "reads": { "path": "s3://data/reads.fq" }
+        },
+        "steps": {
+            "align": upper("inputs.reads", None),
+            "index": upper("inputs.genome", Some(gate)),
+            "pack": upper("steps.index.outputs.out", None),
+            "report": upper("steps.align.outputs.out", None)
+        }
+    })
+}
+
+/// Runs `lock` on `engine`, and lets its held step go once its history says
+/// that an input could not be copied.
+async fn run_past_a_failed_copy(
+    engine: &Engine,
+    lock: &Lockfile,
+    gate: &Path,
+) -> engine::run::RunReport {
+    let run = tokio::spawn({
+        let (engine, lock) = (engine.clone(), lock.clone());
+        async move { engine.run(&lock, CancellationToken::new()).await }
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !run.is_finished() {
+        if let Some(id) = engine.log().latest_run().await.unwrap() {
+            let events = history(engine, id).await;
+            let holding = events
+                .iter()
+                .any(|e| matches!(e, Event::TaskStarted { step, .. } if step.as_str() == "index"));
+            if holding && failed_copy(&events).is_some() {
+                break;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the copy never failed while the other step ran"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    std::fs::write(gate, "").unwrap();
+    run.await
+        .unwrap()
+        .expect("a failed input is part of the run's report")
+}
+
+fn states(report: &engine::run::RunReport) -> Vec<(&str, &str)> {
+    report
+        .steps
+        .iter()
+        .map(|(name, s)| (name.as_str(), s.state))
+        .collect()
+}
+
+fn skipped(events: &[Event]) -> Vec<(&str, &SkipReason)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::TaskSkipped { step, reason } => Some((step.as_str(), reason)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a run of [`index_beside_reads`] must leave, wherever it ran.
+async fn only_align_and_report_were_skipped(engine: &Engine, report: &engine::run::RunReport) {
+    assert_eq!(report.status, RunStatus::Failed);
+    assert_eq!(
+        states(report),
+        [
+            ("align", "skipped"),
+            ("index", "committed"),
+            ("pack", "committed"),
+            ("report", "skipped"),
+        ]
+    );
+    let failed: Vec<_> = report.failed_inputs.iter().collect();
+    assert!(
+        matches!(failed[..], [(s, SourceFailure::Gone { .. })] if s.as_str() == "reads"),
+        "{failed:?}"
+    );
+    let events = history(engine, report.run_id).await;
+    assert_eq!(
+        skipped(&events),
+        [
+            (
+                "align",
+                &SkipReason::InputFailed {
+                    source: "reads".parse().unwrap()
+                }
+            ),
+            (
+                "report",
+                &SkipReason::UpstreamSkipped {
+                    upstream: "align".parse().unwrap()
+                }
+            ),
+        ]
+    );
+    ended_by_reads(&events, |c| matches!(c, SourceFailure::Gone { .. }));
+}
+
+#[tokio::test]
+async fn a_failed_input_stops_only_the_steps_that_need_it() {
+    let env = Env::new().await;
+    std::fs::write(env.dir.path().join("genome.fa"), "acgt\n").unwrap();
+    let gate = env.dir.path().join("go");
+    let lock = env.lock(&index_beside_reads(&gate));
+    env.s3.delete(&ObjPath::from("reads.fq")).await.unwrap();
+    let report = run_past_a_failed_copy(&env.engine, &lock, &gate).await;
+    only_align_and_report_were_skipped(&env.engine, &report).await;
+}
+
+#[tokio::test]
+async fn a_failed_input_stops_only_the_steps_that_need_it_on_workers_too() {
+    let env = Env::new().await;
+    std::fs::write(env.dir.path().join("genome.fa"), "acgt\n").unwrap();
+    let gate = env.dir.path().join("go");
+    let lock = env.lock(&index_beside_reads(&gate));
+    env.s3.delete(&ObjPath::from("reads.fq")).await.unwrap();
+    let name = format!("q-{}", ulid::Ulid::generate());
+    let w = worker(&env, &name, worker_cfg("w", Duration::from_secs(10), 3)).await;
+    let orch = orchestrator(&env, &name).await;
+    let report = run_past_a_failed_copy(&orch, &lock, &gate).await;
+    only_align_and_report_were_skipped(&orch, &report).await;
+    w.abort();
+}
+
+/// Resuming after the input is back runs what was skipped and nothing else.
+#[tokio::test]
+async fn a_run_resumed_once_its_input_is_back_keeps_what_finished() {
+    let env = Env::new().await;
+    std::fs::write(env.dir.path().join("genome.fa"), "acgt\n").unwrap();
+    let gate = env.dir.path().join("go");
+    let spec = index_beside_reads(&gate);
+    let lock = env.lock(&spec);
+    env.s3.delete(&ObjPath::from("reads.fq")).await.unwrap();
+    let first = run_past_a_failed_copy(&env.engine, &lock, &gate).await;
+    env.s3
+        .put(&ObjPath::from("reads.fq"), READS.to_vec().into())
+        .await
+        .unwrap();
+    let resume = core_types::reuse::ReusePlan {
+        from_run: first.run_id,
+        resume: true,
+        select: core_types::reuse::Selection::All,
+        proposed_by: core_types::reuse::Actor::Operator,
+        approved_by: None,
+    };
+    let second = env
+        .engine
+        .run_reusing(&env.lock(&spec), Some(resume), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(second.status, RunStatus::Succeeded);
+    assert_eq!(second.executed(), ["align", "report"]);
+}
+
+/// One sample's reads are gone: the other samples finish, and only what
+/// gathers all of them is left out. A step that fails by itself is named too.
+#[tokio::test]
+async fn a_run_names_every_input_and_step_that_failed() {
+    let env = Env::new().await;
+    for name in ["a.fq", "b.fq", "c.fq"] {
+        env.s3
+            .put(&ObjPath::from(name), name.as_bytes().to_vec().into())
+            .await
+            .unwrap();
+    }
+    std::fs::write(
+        env.dir.path().join("samples.csv"),
+        "sample,reads\na,s3://data/a.fq\nb,s3://data/b.fq\nc,s3://data/c.fq\n",
+    )
+    .unwrap();
+    let mut trim = upper("row.reads", None);
+    trim["for_each"] = json!("samples");
+    let mut broken = upper("inputs.reads", None);
+    broken["command"] = json!({ "argv": ["toytool", "fail", "3"] });
+    let lock = env.lock(&json!({
+        "scheme": 1,
+        "inputs": { "reads": { "path": "s3://data/reads.fq" } },
+        "tables": { "samples": { "path": "samples.csv", "key": "sample", "files": ["reads"] } },
+        "steps": {
+            "trim": trim,
+            "broken": broken,
+            "all": {
+                "env": { "process": {} },
+                "command": { "script": "toytool concat {outputs.out} t/*" },
+                "inputs": { "t": { "from": "steps.trim[*].outputs.out", "stage_as": "t/{key}" } },
+                "outputs": { "out": { "path": "all.txt" } }
+            }
+        }
+    }));
+    for gone in ["a.fq", "c.fq"] {
+        env.s3.delete(&ObjPath::from(gone)).await.unwrap();
+    }
+    let report = env
+        .engine
+        .run(&lock, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        states(&report),
+        [
+            ("all", "skipped"),
+            ("broken", "failed"),
+            ("trim[a]", "skipped"),
+            ("trim[b]", "committed"),
+            ("trim[c]", "skipped"),
+        ]
+    );
+    let events = history(&env.engine, report.run_id).await;
+    let (status, reason) = run_end(&events);
+    assert_eq!(*status, RunStatus::Failed);
+    let reason = reason.unwrap();
+    let Some(RunFailure::Inputs { failed, steps }) = Some(reason) else {
+        panic!("{reason:?}")
+    };
+    let failed: Vec<&str> = failed.iter().map(|s| s.as_str()).collect();
+    assert_eq!(failed, ["samples/a/reads/0", "samples/c/reads/0"]);
+    let steps: Vec<&str> = steps.iter().map(|s| s.as_str()).collect();
+    assert_eq!(steps, ["broken"]);
+    assert_eq!(
+        reason.to_string(),
+        "could not copy inputs: samples/a/reads/0, samples/c/reads/0; failed steps: broken"
+    );
+}
+
+/// Every input is part of the run's record, so one that no step reads still
+/// counts.
+#[tokio::test]
+async fn a_failed_input_that_no_step_reads_still_fails_the_run() {
+    let env = Env::new().await;
+    std::fs::write(env.dir.path().join("genome.fa"), "acgt\n").unwrap();
+    let lock = env.lock(&json!({
+        "scheme": 1,
+        "inputs": {
+            "genome": { "path": "genome.fa" },
+            "reads": { "path": "s3://data/reads.fq" }
+        },
+        "steps": { "index": upper("inputs.genome", None) }
+    }));
+    assert_eq!(lock.plan.sources.len(), 2, "the plan has both inputs");
+    env.s3.delete(&ObjPath::from("reads.fq")).await.unwrap();
+    let report = env
+        .engine
+        .run(&lock, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(states(&report), [("index", "committed")]);
+    assert_eq!(report.status, RunStatus::Failed);
+    ended_by_reads(&history(&env.engine, report.run_id).await, |c| {
+        matches!(c, SourceFailure::Gone { .. })
+    });
+}
+
+/// A step that a decision left out would not have read the input, so the
+/// decision is why it did not run.
+#[tokio::test]
+async fn a_decision_that_left_a_step_out_is_the_reason_even_if_its_input_failed() {
+    let env = Env::new().await;
+    std::fs::write(env.dir.path().join("genome.fa"), "seventeen bytes!\n").unwrap();
+    let gated = |value: &str| {
+        let mut step = upper("inputs.reads", None);
+        step["when"] = json!({ "decision": "choose", "equals": value });
+        step
+    };
+    let lock = env.lock(&json!({
+        "scheme": 1,
+        "inputs": {
+            "genome": { "path": "genome.fa" },
+            "reads": { "path": "s3://data/reads.fq" }
+        },
+        "steps": {
+            "choose": {
+                "kind": "decision",
+                "env": { "process": {} },
+                "command": { "argv": ["toytool", "decide", "{inputs.src}", "5", "{outputs.decision}"] },
+                "inputs": { "src": { "from": "inputs.genome" } },
+                "outputs": { "decision": { "path": "decision.json" } }
+            },
+            "big": gated("big"),
+            "small": gated("small")
+        }
+    }));
+    env.s3.delete(&ObjPath::from("reads.fq")).await.unwrap();
+    let events = env.run(&lock).await;
+    let left: std::collections::BTreeMap<_, _> = skipped(&events).into_iter().collect();
+    assert_eq!(
+        left["big"],
+        &SkipReason::InputFailed {
+            source: "reads".parse().unwrap()
+        }
+    );
+    assert_eq!(
+        left["small"],
+        &SkipReason::DecisionGate {
+            decision: "choose".parse().unwrap(),
+            recorded: "big".into()
+        }
+    );
 }

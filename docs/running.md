@@ -343,6 +343,12 @@ under `inputs`, no longer starts with a new samplesheet alone. Before, the steps
 read that input used the old one. elrio says which input it is. Give the new file for
 both, or [change the pipeline](writing-pipelines.md#combine-the-samples).
 
+In versions after 0.3.0, an input that can't be copied stops only the steps that need
+it, and a run's history can say so in a way that older versions can't read. Update
+every computer and server that shares your database. Until then, an older one can't
+show or resume such a run, or show a list of runs with it in. It says `corrupt row` and
+``unknown variant `input_failed` ``. No data is damaged, and updating that elrio fixes it.
+
 ## Windows
 
 elrio should work in WSL2, the Linux that comes with Windows, but nobody has tried it.
