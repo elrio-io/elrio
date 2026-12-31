@@ -112,3 +112,18 @@ test('nothing is published unless the tests and both builds passed, on main', ()
   assert.equal(published({ ref: 'refs/heads/work/x' }), false);
   assert.equal(published({ cancelled: true }), false);
 });
+
+test('the docs website gets the pages of a release that was published, and no other', () => {
+  assert.match(job('docs'), /^    needs: publish$/m);
+  const condition = job('docs').match(/^    if: \$\{\{ (.*) \}\}$/m)[1];
+  const updated = (result) => new Function('needs', 'cancelled', `return ${condition}`)({ publish: { result } }, () => false);
+  assert.equal(updated('success'), true);
+  for (const result of ['failure', 'skipped', 'cancelled']) assert.equal(updated(result), false, result);
+  assert.match(job('docs'), /^    uses: \.\/\.github\/workflows\/docs\.yml$/m);
+  assert.match(read('docs.yml'), /^  workflow_call:/m);
+});
+
+test('a pull request never publishes the docs website', () => {
+  const publish = read('docs.yml').match(/^  publish:\n[^]*/m)[0];
+  assert.match(publish, /^    if: github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/main'$/m);
+});
