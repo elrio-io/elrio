@@ -900,3 +900,24 @@ fn serve_refuses_a_local_folder_source() {
         stderr(&out)
     );
 }
+
+#[test]
+fn a_runs_graph_is_of_the_files_it_ran_with() {
+    let sb = Sandbox::new();
+    assert!(sb.add("./pipelines/count", "1.0").status.success());
+    sb.run("count");
+    // A run of the folder itself has one too, which later changes leave alone.
+    sb.run("./pipelines/count");
+    std::fs::remove_dir_all(sb.path("pipelines/count")).unwrap();
+    let server = sb.serve(&[]);
+    let (_, version) = server.get("/api/v1/pipelines/count/1.0");
+    let (_, runs) = server.get("/api/v1/runs");
+    let runs = runs.as_array().unwrap();
+    assert_eq!(runs.len(), 2);
+    for r in runs {
+        let run = r["run_id"].as_str().unwrap();
+        let (status, graph) = server.get(&format!("/api/v1/runs/{run}/graph"));
+        assert_eq!(status, 200, "{graph}");
+        assert_eq!(graph, version["graph"], "{}", r["number"]);
+    }
+}

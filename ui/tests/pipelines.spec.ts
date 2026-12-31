@@ -93,6 +93,8 @@ test("a_retired_version_starts_no_run", async ({ page }) => {
   await expect(page.getByRole("link", { name: "New run" })).toBeVisible();
   await page.goto("/pipelines/fanout/2.0");
   await expect(page.getByText("retired: no new run can use it")).toBeVisible();
+  // Nothing on the page shows that it knows what this server allows.
+  await page.waitForLoadState("networkidle");
   await expect(page.getByRole("link", { name: "New run" })).toHaveCount(0);
 });
 

@@ -206,3 +206,9 @@ export function StepDetail({
     </div>
   );
 }
+
+/** A step's time: the longest that one of its tasks ran. */
+export function groupTime(list: StepView[], now: number, readings: Record<string, Reading>): string {
+  const longest = Math.max(0, ...list.map((s) => ranMs(s, now, readings[s.name]) ?? 0));
+  return longest > 0 ? duration(longest) : "–";
+}

@@ -199,6 +199,12 @@
     "run_filing": {
       "$ref": "#/$defs/RunFiling"
     },
+    "run_graph": {
+      "$ref": "#/$defs/PipelineGraph"
+    },
+    "run_history": {
+      "$ref": "#/$defs/RunHistory"
+    },
     "run_stopping": {
       "$ref": "#/$defs/RunStopping"
     },
@@ -260,6 +266,8 @@
     "builds",
     "launch_view",
     "images_building",
+    "run_history",
+    "run_graph",
     "version_images",
     "build",
     "request_answer",
@@ -1163,6 +1171,145 @@
             "script"
           ]
         }
+      ]
+    },
+    "Deed": {
+      "type": "object",
+      "properties": {
+        "approved_by": {
+          "description": "Who agreed, when an agent asked.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "by": {
+          "description": "Who did it. Absent in older histories.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "description": "Its place in the run's history.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "ts_ms": {
+          "description": "Milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "started"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Filed in an analysis, in a project, or in neither.",
+          "type": "object",
+          "properties": {
+            "analysis": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AnalysisNumber"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "hidden": {
+              "description": "It went to a project that the caller does not see, so neither the\nproject nor the analysis is given.",
+              "type": "boolean"
+            },
+            "project": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ProjectKey"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "filed"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "Given a title, or none.",
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "titled"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "signed_off"
+            },
+            "verdict": {
+              "$ref": "#/$defs/Verdict"
+            }
+          },
+          "required": [
+            "type",
+            "verdict"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "stop_asked"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ],
+      "required": [
+        "seq",
+        "ts_ms"
       ]
     },
     "Digest": {
@@ -5441,6 +5588,31 @@
         }
       },
       "additionalProperties": false
+    },
+    "RunHistory": {
+      "description": "What people and agents did to a run, newest first\n(`GET /api/v1/runs/{run}/history`).",
+      "type": "object",
+      "properties": {
+        "deeds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Deed"
+          }
+        },
+        "numbers": {
+          "description": "The numbers of the other runs it names, of those the caller sees.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[0-9A-HJKMNP-TV-Z]{26}$": {
+              "$ref": "#/$defs/RunNumber"
+            }
+          }
+        }
+      },
+      "required": [
+        "deeds"
+      ]
     },
     "RunId": {
       "description": "Identifies one execution of a plan (a ULID).",

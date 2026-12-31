@@ -13,10 +13,12 @@ import type {
   FolderListing,
   LaunchPreview,
   ImagesBuilding,
+  RunHistory,
   VersionImages,
   LaunchView,
   LaunchProblems,
   LoggedEvent,
+  PipelineGraph,
   PipelineListing,
   Permissions,
   Account,
@@ -54,6 +56,7 @@ export type {
   BuiltTable,
   ImageWait,
   ImagesBuilding,
+  RunHistory,
   VersionImages,
   LaunchView,
   LaunchWaiting,
@@ -177,6 +180,16 @@ export function runChoices(q: Pick<RunQuery, "project" | "analysis" | "pipeline"
 
 export function getRun(run: string, signal?: AbortSignal) {
   return getJson<RunView>(`/runs/${encodeURIComponent(run)}`, signal);
+}
+
+/** What people and agents did to a run, newest first. */
+export function getRunHistory(run: string, signal?: AbortSignal) {
+  return getJson<RunHistory>(`/runs/${encodeURIComponent(run)}/history`, signal);
+}
+
+/** The graph of the steps of a run's pipeline; without nodes when elrio has no copy of it. */
+export function getRunGraph(run: string, signal?: AbortSignal) {
+  return getJson<PipelineGraph>(`/runs/${encodeURIComponent(run)}/graph`, signal);
 }
 
 /** Every project, by key, with how many runs it holds. */

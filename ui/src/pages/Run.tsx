@@ -1,10 +1,8 @@
-// A run, live (ARCHITECTURE.md §15): the header,
-// banners for failures and lost runs, and one row per step that opens to
-// list its tasks, or a step run once in full. Each task links to its own
-// page. It follows the run's stream and fetches the run again when the
-// history changes.
+// A run, live (ARCHITECTURE.md §15): what it is and how it went, and under
+// that its tabs, each with an address of its own. The page follows the run's
+// stream and fetches the run again when the history changes.
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   allowed,
   getPermissions,
@@ -20,6 +18,7 @@ import {
   runAddress,
   runKey,
   getAnalysis,
+  getPipeline,
   setRunAnalysis,
   runName,
   setRunTitle,
@@ -36,34 +35,30 @@ import {
 } from "../api/client";
 import { ApiError } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
-import { Results } from "../components/Results";
+import { FilesBetween, Results } from "../components/Results";
+import { RunHistory } from "../components/RunHistory";
+import { RunSteps } from "../components/RunSteps";
 import { StopRun } from "../components/StopRun";
 import { WentIn } from "../components/WentIn";
 import { WaitingLaunch } from "../components/WaitingLaunch";
 import { Loading, Mono, Problem } from "../components/common";
-import { peakMb, ranMs, StepDetail, stepTime, type Reading } from "../components/StepDetail";
+import { groupTime, stepTime, type Reading } from "../components/StepDetail";
 import { ErrorPage } from "../components/ErrorPage";
 import { NotUpdating } from "../components/NotUpdating";
 import { Badge } from "../components/ui/Badge";
 import { Banner } from "../components/ui/Banner";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
-import { Chips } from "../components/ui/Chips";
+import { Facts, type Fact } from "../components/ui/Facts";
 import { Field, inputClass } from "../components/ui/Field";
+import { Menu } from "../components/ui/Menu";
 import { PageHeader } from "../components/ui/PageHeader";
 import { ProgressBar } from "../components/ui/ProgressBar";
-import { ScrollTable } from "../components/ui/ScrollTable";
 import { StepRows, type StepRow } from "../components/ui/StepRows";
-import { agreedBy, bytes, duration, failure, pipelineName, runFailure, sourceFailure, stateWord, toneOf, verdictWords, when, who, type Tone } from "../lib/format";
-import { allSkipped, builtSheet, missedInput, shapeOf, toneOfAll, type RunShape } from "../lib/run";
-
-const TONE_TEXT: Record<Tone, string> = {
-  ok: "text-ok-ink",
-  bad: "font-semibold text-bad-ink",
-  run: "text-run-ink",
-  warn: "text-warn-ink",
-  wait: "text-muted",
-};
+import { Tabs } from "../components/ui/Tabs";
+import { agreedBy, bytes, day, duration, failure, pipelineName, runFailure, sourceFailure, toneOf, toneOfVerdict, VERDICT, when, who, type Tone } from "../lib/format";
+import { pipelineAddress, Source } from "../lib/pipeline";
+import { builtSheet, countWords, missedInput, shapeOf, toneOfAll, type RunShape } from "../lib/run";
 
 /** A task's page: one step, for one row or once. */
 const taskPath = (run: string, s: StepView) => `/runs/${run}/steps/${stepPath(s.name)}`;
@@ -88,35 +83,16 @@ function failureTitle(failed: StepView[], skipped: string[]): string {
   return skipped.length ? `${head}, so ${skipped.join(", ")} did not run` : head;
 }
 
-/** "93 done · 3 failed", "96 of 96 done", "not run: quant failed". `total` is
- * how many tasks the step has in all, when that is known, and more of them may
- * start while the run's `state` is running. */
-function countWords(list: StepView[], total: number | undefined, state: RunView["state"], why?: string): string {
-  const going = state === "running";
-  const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
-  const [ok, bad, run, cut] = [n("ok"), n("bad"), n("run"), n("warn")];
-  const queued = list.filter((s) => s.state === "queued").length;
-  // In a run that succeeded, only a step whose `where` kept no row has no task.
-  if (list.length === 0) return going ? "not started yet" : state === "succeeded" ? "no rows to run for" : "did not start";
-  if (allSkipped(list)) return why ? `not run: ${why}` : "not run";
-  if (total === 1) return stateWord(list[0]?.state ?? "pending");
-  const toCome = (total ?? list.length) - list.length;
-  const left = list.filter((s) => s.state === "skipped").length;
-  if (bad === 0 && run === 0 && queued === 0 && cut === 0 && left === 0 && total !== undefined) return `${ok} of ${total} done`;
-  const parts = [`${ok} done`];
-  if (run) parts.push(`${run} running`);
-  if (queued) parts.push(`${queued} waiting for a machine`);
-  if (bad) parts.push(`${bad} failed`);
-  if (cut) parts.push(`${cut} cancelled`);
-  if (left) parts.push(`${left} not run`);
-  if (toCome > 0) parts.push(going ? `${toCome} to start` : `${toCome} did not start`);
-  return parts.join(" · ");
-}
-
-/** A step's time: the longest that one of its tasks ran. */
-function groupTime(list: StepView[], now: number, readings: Record<string, Reading>): string {
-  const longest = Math.max(0, ...list.map((s) => ranMs(s, now, readings[s.name]) ?? 0));
-  return longest > 0 ? duration(longest) : "–";
+/** How many tasks it has, and how they went: "193, all done". */
+function tasksWords(shape: RunShape): string {
+  const tasks = shape.ordered.length + shape.toCome;
+  // How many rows a step runs for is not always known before it starts.
+  const more = [...shape.totals.values()].includes(undefined);
+  if (more && tasks === 0) return "Not known yet";
+  const n = (t: Tone) => shape.ordered.filter((s) => toneOf(s.state) === t).length;
+  const [ok, bad] = [n("ok"), n("bad")];
+  if (ok === tasks && !more) return `${tasks}, all done`;
+  return `${more ? "at least " : ""}${tasks}: ${[`${ok} done`, bad && `${bad} failed`].filter(Boolean).join(", ")}`;
 }
 
 function Header({
@@ -127,101 +103,92 @@ function Header({
   analysis,
   accounts,
   actions,
+  tabs,
 }: {
   v: RunView;
   now: number;
   shape: RunShape;
   /** What the person may do with the run. */
   actions: ReactNode;
+  tabs: ReactNode;
   project?: string;
   analysis?: string;
   accounts: Account[];
 }) {
   const pv = v.pipeline_version;
-  const steps = shape.order.length;
-  const tasks = shape.ordered.length + shape.toCome;
-  // How many rows a step runs for is not always known before it starts.
-  const more = [...shape.totals.values()].includes(undefined);
-  const nameOf = (r: string) => runName({ run_id: r, number: v.numbers?.[r] });
-  const name = pv?.name ?? v.pipeline ?? undefined;
+  const nameOf = (r: string) => ({ run_id: r, number: v.numbers?.[r] });
   const what = pv?.name || v.pipeline ? pipelineName(pv, v.pipeline) : undefined;
-  const facts: ReactNode[] = [];
-  // With a title of its own, which says more, the pipeline is a fact.
-  if (v.title && what) facts.push(<span data-field="run-pipeline">{what}</span>);
-  // Where it is filed, and what it is for (ARCHITECTURE.md §18).
-  if (v.analysis) {
-    facts.push(
-      <span>
-        Analysis{" "}
-        <Link to={analysisAddress(v.analysis)} data-field="run-analysis" className="text-link">
-          {analysis ?? v.analysis}
-        </Link>
-      </span>,
-    );
+  // What the run is, on the left; how it went, on the right. One that is
+  // empty, such as no project, is left out.
+  const is: Fact[] = [];
+  const went: Fact[] = [];
+  if (what) {
+    is.push({
+      label: "Pipeline",
+      field: "run-pipeline",
+      value:
+        pv?.name && pv.version ? (
+          <Link to={pipelineAddress(pv.name, pv.version)} className="text-link hover:underline">
+            {what}
+          </Link>
+        ) : (
+          what
+        ),
+    });
   }
+  // Where it is filed, and what it is for (ARCHITECTURE.md §18).
   if (v.project) {
-    facts.push(
-      <span>
-        In{" "}
-        <Link to={projectAddress(v.project)} data-field="run-project" className="text-link">
+    is.push({
+      label: "Project",
+      field: "run-project",
+      value: (
+        <Link to={projectAddress(v.project)} className="text-link hover:underline">
           {project ?? v.project}
         </Link>
-      </span>,
-    );
+      ),
+    });
   }
-  // Its verdict within its analysis (ARCHITECTURE.md §18).
-  if (v.verdict) {
-    const [first, ...rest] = verdictWords(v.verdict.verdict, nameOf).split(": ");
-    const by = who(v.verdict.by, accounts);
-    facts.push(
-      <span data-field="run-verdict" className="font-semibold text-ink">
-        {`${first}${by ? ` by ${by}` : ""}${rest.length ? `: ${rest.join(": ")}` : ""}`}
-      </span>,
-    );
+  if (v.analysis) {
+    is.push({
+      label: "Analysis",
+      field: "run-analysis",
+      value: (
+        <Link to={analysisAddress(v.analysis)} className="text-link hover:underline">
+          {analysis ?? v.analysis}
+        </Link>
+      ),
+    });
   }
+  if (v.reuse_from) {
+    is.push({
+      label: "Reuses",
+      field: "reuse-from",
+      value: (
+        <>
+          steps from{" "}
+          <Link to={runAddress(nameOf(v.reuse_from))} className="font-mono text-link underline">
+            {runName(nameOf(v.reuse_from))}
+          </Link>
+        </>
+      ),
+    });
+  }
+  const by = who(v.started_by, accounts);
+  went.push({
+    label: "Started",
+    field: "run-started",
+    value: `${day(v.started_ms)}${by ? `, by ${by}` : ""}${v.approved_by ? `, ${agreedBy(v.approved_by, accounts)}` : ""}`,
+  });
+  if (v.started_ms != null) went.push({ label: v.ended_ms ? "Took" : "Running for", value: duration((v.ended_ms ?? now) - v.started_ms) });
+  went.push({ label: "Tasks", field: "run-tasks", value: tasksWords(shape) });
   // Who stopped it, or asked for that (ARCHITECTURE.md §15).
   if (v.stop) {
     const agreed = agreedBy(v.stop.approved_by, accounts);
-    const asked = v.state === "cancelled" ? "Stopped" : "Asked to stop";
-    facts.push(
-      <span data-field="run-stop" className="font-semibold text-ink">
-        {`${asked} by ${who(v.stop.by, accounts)}${agreed ? `, ${agreed}` : ""}`}
-      </span>,
-    );
-  }
-  facts.push(
-    `${steps} ${steps === 1 ? "step" : "steps"}${more && tasks === 0 ? "" : ` · ${more ? "at least " : ""}${tasks} ${tasks === 1 ? "task" : "tasks"}`}`,
-    `Started ${when(v.started_ms)}${who(v.started_by, accounts) ? ` by ${who(v.started_by, accounts)}` : ""}${
-      v.approved_by ? `, ${agreedBy(v.approved_by, accounts)}` : ""
-    }`,
-  );
-  if (v.started_ms != null) facts.push(`${v.ended_ms ? "Took" : "Running for"} ${duration((v.ended_ms ?? now) - v.started_ms)}`);
-  for (const [sheet, location] of Object.entries(v.samplesheets ?? {})) {
-    const built = builtSheet(location);
-    facts.push(
-      built ? (
-        <>
-          Samplesheet{" "}
-          <Link to={fileAddress(built, { run: runKey(v) })} className="text-link">
-            built in the launch form
-          </Link>
-        </>
-      ) : (
-        <span title={location}>
-          Samplesheet <Mono>{location.slice(location.lastIndexOf("/") + 1) || sheet}</Mono>
-        </span>
-      ),
-    );
-  }
-  if (v.reuse_from) {
-    facts.push(
-      <span data-field="reuse-from">
-        Reuses steps from{" "}
-        <Link to={runAddress({ run_id: v.reuse_from, number: v.numbers?.[v.reuse_from] })} className="font-mono text-link">
-          {nameOf(v.reuse_from)}
-        </Link>
-      </span>,
-    );
+    went.push({
+      label: v.state === "cancelled" ? "Stopped" : "Asked to stop",
+      field: "run-stop",
+      value: `by ${who(v.stop.by, accounts)}${agreed ? `, ${agreed}` : ""}`,
+    });
   }
   const id = v.number ?? v.run_id;
   const title = v.title ? (
@@ -234,6 +201,9 @@ function Header({
     `Run ${id}`
   );
   const state = isStopping(v) ? "Stopping" : v.state.charAt(0).toUpperCase() + v.state.slice(1);
+  // Its verdict within its analysis (ARCHITECTURE.md §18).
+  const given = v.verdict?.verdict;
+  const signer = who(v.verdict?.by, accounts);
   return (
     <PageHeader
       crumbs={[
@@ -244,19 +214,54 @@ function Header({
       title={title}
       tab={[id, v.title ?? what].filter(Boolean).join(" · ")}
       badge={
-        <span data-field="run-state">
-          <Badge tone={toneOf(v.state)}>{state}</Badge>
+        <span className="flex flex-wrap gap-1">
+          <span data-field="run-state">
+            <Badge tone={toneOf(v.state)}>{state}</Badge>
+          </span>
+          {given && (
+            <span data-field="run-verdict-badge">
+              <Badge tone={toneOfVerdict(given)}>{VERDICT[given.type]}</Badge>
+            </span>
+          )}
         </span>
       }
-      actions={
-        <>
-          {name && pv?.version && (
-            <Button to={`/pipelines/${encodeURIComponent(name)}/${encodeURIComponent(pv.version)}`}>Graph of steps</Button>
+      actions={actions}
+      about={
+        <div data-field="run-facts" className="grid max-w-4xl gap-2 pt-1">
+          <div className="grid gap-x-8 gap-y-2 sm:grid-cols-2">
+            {is.length > 0 && <Facts facts={is} />}
+            <Facts facts={went} />
+          </div>
+          {given && (
+            <Facts
+              facts={[
+                {
+                  label: "Sign-off",
+                  field: "run-verdict",
+                  value: (
+                    <>
+                      {given.type === "superseded" ? (
+                        <>
+                          Superseded by{" "}
+                          <Link to={runAddress(nameOf(given.by_run))} className="font-mono text-link underline">
+                            {runName(nameOf(given.by_run))}
+                          </Link>
+                          {signer && `, said ${signer}`}
+                        </>
+                      ) : (
+                        `${VERDICT[given.type]}${signer ? ` by ${signer}` : ""}`
+                      )}
+                      , {day(v.verdict?.ts_ms)}
+                      {given.type === "rejected" && given.reason && `. “${given.reason}”`}
+                    </>
+                  ),
+                },
+              ]}
+            />
           )}
-          {actions}
-        </>
+        </div>
       }
-      facts={facts}
+      tabs={tabs}
     />
   );
 }
@@ -281,93 +286,6 @@ function WhatNext({ v, again }: { v: RunView; again: boolean }) {
         </>
       )}
     </p>
-  );
-}
-
-/** A step's tasks: state, time, memory and reason, filtered by state. */
-function StepTasks({
-  run,
-  group,
-  list,
-  toCome,
-  now,
-  readings,
-}: {
-  run: string;
-  group: string;
-  list: StepView[];
-  /** In words, how many more tasks it has. */
-  toCome?: string;
-  now: number;
-  readings: Record<string, Reading>;
-}) {
-  const [filter, setFilter] = useState<"all" | Tone>("all");
-  const count = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
-  const words: Record<Tone, string> = { bad: "Failed", run: "Running", ok: "Done", wait: "Waiting", warn: "Cancelled" };
-  const chips = [
-    { value: "all" as const, label: `All ${list.length}` },
-    ...(["bad", "run", "ok", "warn", "wait"] as const)
-      .filter((t) => count(t) > 0)
-      .map((t) => ({ value: t, label: `${words[t]} ${count(t)}` })),
-  ];
-  const shown = list.filter((s) => filter === "all" || toneOf(s.state) === filter);
-  return (
-    <div className="grid gap-2">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="font-semibold">
-          {group}: {list.length} {list.length === 1 ? "task" : "tasks"}
-          {toCome && <span className="font-normal text-muted">, and {toCome}</span>}
-        </span>
-        <Chips label={`Show tasks of ${group}`} options={chips} value={filter} onChange={setFilter} />
-      </div>
-      <div className="overflow-hidden rounded-md border border-line bg-surface">
-        <ScrollTable
-          label={`Tasks of ${group}`}
-          rows={shown}
-          rowKey={(s) => s.name}
-          rowProps={(s) => ({ "data-task": s.key ?? s.name })}
-          empty="No tasks in this state."
-          columns={[
-            {
-              key: "task",
-              label: "Task",
-              narrow: "title",
-              width: 2.4,
-              cell: (s) => (
-                <Link to={taskPath(run, s)} className="block truncate font-mono text-link">
-                  {s.key}
-                </Link>
-              ),
-            },
-            { key: "state", label: "State", width: 1.4, cell: (s) => <span className={TONE_TEXT[toneOf(s.state)]}>{stateWord(s.state)}</span> },
-            {
-              key: "time",
-              label: "Time",
-              width: 0.8,
-              align: "end",
-              cell: (s) => <span className="text-ink-2 tabular-nums">{stepTime(s, now, readings[s.name]) || "–"}</span>,
-            },
-            {
-              key: "peak",
-              label: "Peak memory",
-              width: 1,
-              align: "end",
-              cell: (s) => {
-                const m = peakMb(s);
-                return <span className="text-ink-2 tabular-nums">{m === undefined ? "–" : `${m.toLocaleString("en-GB")} MB`}</span>;
-              },
-            },
-            {
-              key: "reason",
-              label: "Reason",
-              narrow: "whole",
-              width: 2,
-              cell: (s) => <span className="block truncate text-ink-2">{s.failure ? failure(s.failure) : ""}</span>,
-            },
-          ]}
-        />
-      </div>
-    </div>
   );
 }
 
@@ -464,13 +382,22 @@ function EditDetails({
   );
 }
 
+const VERDICTS: { value: Verdict["type"]; label: string; about: string }[] = [
+  { value: "accepted", label: "Accepted", about: "These are the results to use." },
+  { value: "rejected", label: "Rejected", about: "These results are not to be used." },
+  { value: "superseded", label: "Superseded", about: "Another run's results are to be used." },
+  { value: "cleared", label: "No verdict", about: "Takes back a sign-off." },
+];
+
 /** A person's verdict on a run, within its analysis (ARCHITECTURE.md §18). */
 function SignOff({ v, onChanged, onClose }: { v: RunView; onChanged: () => void; onClose: () => void }) {
-  const [verdict, setVerdict] = useState<Verdict["type"]>("accepted");
-  // Rejecting it again keeps the reason, unless someone changes it.
+  // It opens at the verdict that stands, and rejecting the run again keeps
+  // the reason, unless someone changes it.
   const given = v.verdict?.verdict;
+  const succeeded = v.state === "succeeded";
+  const [verdict, setVerdict] = useState<Verdict["type"]>(given?.type ?? (succeeded ? "accepted" : "rejected"));
   const [reason, setReason] = useState((given?.type === "rejected" && given.reason) || "");
-  const [supersededBy, setSupersededBy] = useState("");
+  const [supersededBy, setSupersededBy] = useState(given?.type === "superseded" ? given.by_run : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
   // The other runs of its analysis, which may supersede it.
@@ -501,15 +428,19 @@ function SignOff({ v, onChanged, onClose }: { v: RunView; onChanged: () => void;
   return (
     <Card title="Sign off">
       <form onSubmit={(e) => void save(e)} className="grid gap-3">
-        <div className="flex flex-wrap items-end gap-3">
-          <Field id="run-verdict-input" label="Verdict" hint="Within its analysis. Only a run that succeeded can be accepted.">
-            <select id="run-verdict-input" className={inputClass} value={verdict} onChange={(e) => setVerdict(e.target.value as Verdict["type"])}>
-              <option value="accepted">Accepted: these are the results to use</option>
-              <option value="rejected">Rejected: these are not to be used</option>
-              <option value="superseded">Superseded by another run</option>
-              <option value="cleared">No verdict</option>
-            </select>
-          </Field>
+        <fieldset className="grid gap-1.5">
+          <legend className="mb-1.5 font-mono font-semibold">Verdict</legend>
+          {VERDICTS.filter((c) => (c.value === "accepted" ? succeeded : c.value !== "cleared" || given)).map((c) => (
+            <label key={c.value} className="flex items-baseline gap-2">
+              <input type="radio" name="verdict" value={c.value} checked={verdict === c.value} onChange={() => setVerdict(c.value)} />
+              <span>
+                <span className="font-semibold">{c.label}</span> <span className="text-ink-2">{c.about}</span>
+              </span>
+            </label>
+          ))}
+          {!succeeded && <p className="text-muted">Only a run that succeeded can be accepted.</p>}
+        </fieldset>
+        <div className="grid max-w-xl gap-3">
           {verdict === "rejected" && (
             <Field id="run-reason-input" label="Reason" hint="Optional, such as wrong annotation.">
               <input id="run-reason-input" className={inputClass} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
@@ -528,7 +459,7 @@ function SignOff({ v, onChanged, onClose }: { v: RunView; onChanged: () => void;
             </Field>
           )}
           {verdict === "accepted" && accepted.length > 0 && (
-            <p data-field="already-accepted" className="basis-full text-warn-ink">
+            <p data-field="already-accepted" className="text-warn-ink">
               {accepted.map(runName).join(", ")} {accepted.length === 1 ? "is" : "are"} already accepted in this analysis. Accept this one too only if both are to be used, such as one
               for each batch. Otherwise mark the old one as superseded.
             </p>
@@ -548,9 +479,74 @@ function SignOff({ v, onChanged, onClose }: { v: RunView; onChanged: () => void;
   );
 }
 
+/** A samplesheet that the run read: its name, or a link to the one that the
+ * launch form built. */
+function Samplesheets({ v }: { v: RunView }) {
+  const sheets = Object.entries(v.samplesheets ?? {});
+  if (sheets.length === 0) return null;
+  return (
+    <Card title={sheets.length === 1 ? "Samplesheet" : "Samplesheets"}>
+      <ul data-field="samplesheets" className="grid gap-1">
+        {sheets.map(([sheet, location]) => {
+          const built = builtSheet(location);
+          return (
+            <li key={sheet} className="wrap-anywhere">
+              {built ? (
+                <Link to={fileAddress(built, { run: runKey(v) })} className="text-link underline">
+                  Built in the launch form
+                </Link>
+              ) : (
+                <Mono>{location}</Mono>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
+  );
+}
+
+/** Which files the pipeline was, and the run's own ID. */
+function Origin({ v }: { v: RunView }) {
+  const pv = v.pipeline_version;
+  const version = useFetch(`pipeline:${pv?.name ?? ""}@${pv?.version ?? ""}`, (signal) =>
+    pv?.name && pv.version ? getPipeline(pv.name, pv.version, signal) : Promise.resolve(undefined),
+  );
+  return (
+    <Card title="Pipeline">
+      <Facts
+        facts={[
+          ...(v.pipeline || pv?.name
+            ? [
+                {
+                  label: "Version",
+                  value:
+                    pv?.name && pv.version ? (
+                      <Link to={pipelineAddress(pv.name, pv.version)} className="text-link underline">
+                        {pipelineName(pv, v.pipeline)}
+                      </Link>
+                    ) : (
+                      pipelineName(pv, v.pipeline)
+                    ),
+                },
+              ]
+            : []),
+          ...(version.data ? [{ label: "Source", field: "source", value: <Source source={version.data.source} /> }] : []),
+          { label: "Run ID", field: "run-id", value: <Mono>{v.run_id}</Mono> },
+        ]}
+      />
+    </Card>
+  );
+}
+
+const TABS = { overview: "Overview", steps: "Steps", results: "Results", inputs: "Inputs", history: "History" };
+type TabName = keyof typeof TABS;
+
 export function Run() {
   const { run = "" } = useParams();
   const navigate = useNavigate();
+  const [at] = useSearchParams();
+  const search = at.toString();
   const view = useFetch(`run:${run}`, (signal) => getRun(run, signal));
   const projects = useFetch("projects", (signal) => listProjects(signal));
   const analyses = useFetch("analyses", (signal) => listAnalyses(signal));
@@ -561,18 +557,21 @@ export function Run() {
   // number in lowercase.
   const number = view.data?.number;
   useEffect(() => {
-    if (number && run !== number.toLowerCase()) navigate(runAddress({ run_id: run, number }), { replace: true });
-  }, [number, run, navigate]);
+    if (number && run !== number.toLowerCase()) navigate(`${runAddress({ run_id: run, number })}${search && `?${search}`}`, { replace: true });
+  }, [number, run, search, navigate]);
   const [readings, setReadings] = useState<Record<string, Reading>>({});
   const [clock, setNow] = useState(Date.now());
   // A lost run's steps stopped when it was last seen.
   const now = view.data?.state === "lost" ? (view.data.lost?.last_seen_ms ?? clock) : clock;
-  // undefined: not chosen yet, so open the step that needs attention.
-  const [opened, setOpened] = useState<string | null>();
   const [panel, setPanel] = useState<"details" | "verdict" | "stop">();
+  /** Whether the run's address was copied, or why not. */
+  const [copied, setCopied] = useState<"yes" | "no">();
   const toggle = (which: typeof panel) => setPanel(panel === which ? undefined : which);
   // What is open belongs to one run: a link leads from one to another.
-  useEffect(() => setPanel(undefined), [view.data?.run_id]);
+  useEffect(() => {
+    setPanel(undefined);
+    setCopied(undefined);
+  }, [view.data?.run_id]);
   const reload = useRef(view.reload);
   reload.current = view.reload;
 
@@ -640,49 +639,49 @@ export function Run() {
     analyses.reload();
   };
 
-  // Open to begin with: the first step that failed, else one that runs.
+  const asked = at.get("tab") ?? "";
+  const tab: TabName = Object.hasOwn(TABS, asked) ? (asked as TabName) : "overview";
+  const address = (t: TabName, step?: string) =>
+    runAddress(v) + (t === "overview" ? "" : `?tab=${t}${step ? `&step=${encodeURIComponent(step)}` : ""}`);
+  // Shown to begin with: the first step that failed, else one that runs.
   const first = failed[0] ?? ordered.find((s) => s.state === "running");
-  const open = opened === undefined ? first?.group : opened;
   const failedGroups = [...new Set(failed.map((s) => s.group))];
+  /** Why none of a step's tasks ran. */
+  const why = (group: string) => {
+    const missed = [...new Set((groups.get(group) ?? []).map((s) => missedInput(v, s)))];
+    return missed.every((i) => i !== undefined)
+      ? `${missed.length === 1 ? `input ${missed[0]}` : `${missed.length} inputs`} could not be copied`
+      : failedGroups.length
+        ? `${failedGroups.join(", ")} failed`
+        : undefined;
+  };
+  const copyAddress = async () => {
+    try {
+      await navigator.clipboard.writeText(location.origin + runAddress(v));
+      setCopied("yes");
+    } catch {
+      // A browser lets a page copy only at https:// or on this computer.
+      setCopied("no");
+    }
+  };
 
   const rows: StepRow[] = order.map((group) => {
     const list = groups.get(group) ?? [];
     const many = shape.fanned.includes(group);
     const total = totals.get(group);
-    const toCome = (total ?? list.length) - list.length;
     const single = list[0];
-    const missed = [...new Set(list.map((s) => missedInput(v, s)))];
-    const why = missed.every((i) => i !== undefined)
-      ? `${missed.length === 1 ? `input ${missed[0]}` : `${missed.length} inputs`} could not be copied`
-      : failedGroups.length
-        ? `${failedGroups.join(", ")} failed`
-        : undefined;
     const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
     return {
       name: group,
+      to: address("steps", group),
       note: many ? "once per row" : "once",
       tone: toneOfAll(list),
       total: total ?? list.length,
       done: n("ok"),
       running: n("run"),
       failed: n("bad"),
-      count: countWords(list, total, v.state, why),
+      count: countWords(list, total, v.state, why(group)),
       time: many ? groupTime(list, now, readings) : single ? stepTime(single, now, readings[single.name]) || "–" : "–",
-      open: open === group,
-      canOpen: list.length > 0 && !allSkipped(list),
-      onToggle: () => setOpened(open === group ? null : group),
-      children: many ? (
-        <StepTasks
-          run={run}
-          group={group}
-          list={list}
-          toCome={toCome > 0 ? `${toCome} more ${going ? "to start" : "that did not start"}` : undefined}
-          now={now}
-          readings={readings}
-        />
-      ) : single ? (
-        <StepDetail run={run} numbers={v.numbers} s={single} reading={readings[single.name]} now={now} named={false} />
-      ) : null,
     };
   });
   const tally = (t: Tone) => ordered.filter((s) => toneOf(s.state) === t).length;
@@ -704,26 +703,36 @@ export function Run() {
         accounts={accounts.data ?? []}
         actions={
           <>
-            {canRunAgain && <Button to={againAddress(v)}>Run again</Button>}
-            {canEdit && (
-              <Button aria-expanded={panel === "details"} onClick={() => toggle("details")}>
-                Edit details
-              </Button>
-            )}
             {canSignOff && (
               <Button aria-expanded={panel === "verdict"} onClick={() => toggle("verdict")}>
                 Sign off
               </Button>
             )}
+            {canRunAgain && <Button to={againAddress(v)}>Run again</Button>}
             {canStop && (
               <Button aria-expanded={panel === "stop"} onClick={() => toggle("stop")}>
                 Stop this run
               </Button>
             )}
+            <Menu
+              items={[
+                ...(canEdit ? [{ label: "Edit details", onChoose: () => setPanel("details") }] : []),
+                { label: "Copy the run's address", onChoose: () => void copyAddress() },
+              ]}
+            />
           </>
         }
+        tabs={<Tabs label="Parts of this run" tabs={(Object.keys(TABS) as TabName[]).map((t) => ({ label: TABS[t], to: address(t), here: t === tab }))} />}
       />
       <NotUpdating late={view.late} />
+      <div role="status" className="empty:hidden">
+        {copied === "yes" && <p className="text-ink-2">Copied the run's address.</p>}
+        {copied === "no" && (
+          <p className="text-ink-2">
+            Your browser did not let elrio copy the address. It is <Mono>{location.origin + runAddress(v)}</Mono>
+          </p>
+        )}
+      </div>
       {canStop && panel === "stop" && (
         <StopRun run={run} name={v.number ?? "this run"} started onStopped={view.reload} onClose={() => setPanel(undefined)} />
       )}
@@ -738,100 +747,127 @@ export function Run() {
           onClose={() => setPanel(undefined)}
         />
       )}
-      {isStopping(v) && now - (v.stop?.ts_ms ?? now) > STOPS_WITHIN && (
-        <Banner tone="warn" title="This run has not stopped yet">
-          <p data-field="still-stopping" className="border-t border-warn-line px-4 py-2">
-            It was asked to stop {duration(now - (v.stop?.ts_ms ?? now))} ago. A run that started on an older version of elrio may not hear that, and then goes on to its end.
-          </p>
-        </Banner>
-      )}
-      {failed.length > 0 && (
-        <div data-field="failures">
-          <Banner tone="bad" title={failureTitle(failed, skipped)}>
-            <ul className="max-h-box overflow-y-auto">
-              {failed.map((s) => (
-                <li
-                  key={s.name}
-                  data-failed={s.name}
-                  className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-bad-line px-4 py-2 hover:bg-subtle"
-                >
-                  <Link to={taskPath(run, s)} className="font-mono text-link">
-                    {s.key ?? s.name}
-                  </Link>
-                  <span className="text-ink-2">{s.failure ? failure(s.failure) : "failed"}</span>
-                </li>
-              ))}
-            </ul>
-            {/* That a step failed is what the list above says. */}
-            {v.reason && v.reason.type !== "steps" && (
-              <p data-field="run-reason" className="border-t border-bad-line px-4 py-1.5 text-xs text-muted">
-                {runFailure(v.reason)}
+      {tab === "overview" && (
+        <>
+          {isStopping(v) && now - (v.stop?.ts_ms ?? now) > STOPS_WITHIN && (
+            <Banner tone="warn" title="This run has not stopped yet">
+              <p data-field="still-stopping" className="border-t border-warn-line px-4 py-2">
+                It was asked to stop {duration(now - (v.stop?.ts_ms ?? now))} ago. A run that started on an older version of elrio may not hear that, and then goes on to its end.
               </p>
-            )}
-          </Banner>
-        </div>
-      )}
-      {failed.length === 0 && v.reason && <Banner tone="bad" title={<span data-field="run-reason">{runFailure(v.reason)}</span>} />}
-      {v.state === "lost" && (
-        <Banner tone="bad" title="The run was lost">
-          <p data-field="lost" className="border-t border-bad-line px-4 py-2">
-            Its orchestrator stopped before it finished
-            {v.host && ` (on ${v.host}`}
-            {v.lost && `, last seen ${when(v.lost.last_seen_ms)}`}
-            {v.host && ")"}.
-          </p>
-        </Banner>
-      )}
-      {["failed", "cancelled", "lost"].includes(v.state) && <WhatNext v={v} again={canRunAgain} />}
-      {v.no_workers && (
-        <Banner tone="warn" title="Worker machines are not starting">
-          <p data-field="no-workers" className="border-t border-warn-line px-4 py-2">
-            {v.no_workers}
-          </p>
-        </Banner>
-      )}
-      {Object.entries(v.inputs.failed).map(([source, c]) => (
-        <Banner key={source} tone="bad" title={`Input ${source} could not be copied: ${sourceFailure(c)}`} />
-      ))}
-      {Object.entries(v.inputs.retrying).map(([source, r]) => (
-        <Banner key={source} tone="warn" title={`Retrying input ${source}: try ${r.attempt} failed: ${sourceFailure(r.cause)}`} />
-      ))}
-      {copying && v.state === "running" && (
-        <Card label="Inputs">
-          <ProgressBar
-            total={v.inputs.total}
-            done={v.inputs.copied}
-            label={`Copying inputs: ${v.inputs.copied} of ${v.inputs.total}, ${bytes(v.inputs.copied_bytes)}`}
-          />
-          {(v.inputs.waiting_for_worker ?? 0) > 0 && !v.no_workers && (
-            <p data-field="inputs-waiting" className="mt-2 text-ink-2">
-              {v.inputs.waiting_for_worker === 1 ? "1 copy is" : `${v.inputs.waiting_for_worker} copies are`} waiting for a worker. On AWS, a worker machine can take a
-              few minutes to start.
-            </p>
+            </Banner>
           )}
-        </Card>
+          {failed.length > 0 && (
+            <div data-field="failures">
+              <Banner tone="bad" title={failureTitle(failed, skipped)}>
+                <ul className="max-h-box overflow-y-auto">
+                  {failed.map((s) => (
+                    <li
+                      key={s.name}
+                      data-failed={s.name}
+                      className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-bad-line px-4 py-2 hover:bg-subtle"
+                    >
+                      <Link to={taskPath(run, s)} className="font-mono text-link">
+                        {s.key ?? s.name}
+                      </Link>
+                      <span className="text-ink-2">{s.failure ? failure(s.failure) : "failed"}</span>
+                    </li>
+                  ))}
+                </ul>
+                {/* That a step failed is what the list above says. */}
+                {v.reason && v.reason.type !== "steps" && (
+                  <p data-field="run-reason" className="border-t border-bad-line px-4 py-1.5 text-xs text-muted">
+                    {runFailure(v.reason)}
+                  </p>
+                )}
+              </Banner>
+            </div>
+          )}
+          {failed.length === 0 && v.reason && <Banner tone="bad" title={<span data-field="run-reason">{runFailure(v.reason)}</span>} />}
+          {v.state === "lost" && (
+            <Banner tone="bad" title="The run was lost">
+              <p data-field="lost" className="border-t border-bad-line px-4 py-2">
+                Its orchestrator stopped before it finished
+                {v.host && ` (on ${v.host}`}
+                {v.lost && `, last seen ${when(v.lost.last_seen_ms)}`}
+                {v.host && ")"}.
+              </p>
+            </Banner>
+          )}
+          {["failed", "cancelled", "lost"].includes(v.state) && <WhatNext v={v} again={canRunAgain} />}
+          {v.no_workers && (
+            <Banner tone="warn" title="Worker machines are not starting">
+              <p data-field="no-workers" className="border-t border-warn-line px-4 py-2">
+                {v.no_workers}
+              </p>
+            </Banner>
+          )}
+          {Object.entries(v.inputs.failed).map(([source, c]) => (
+            <Banner key={source} tone="bad" title={`Input ${source} could not be copied: ${sourceFailure(c)}`} />
+          ))}
+          {Object.entries(v.inputs.retrying).map(([source, r]) => (
+            <Banner key={source} tone="warn" title={`Retrying input ${source}: try ${r.attempt} failed: ${sourceFailure(r.cause)}`} />
+          ))}
+          {copying && v.state === "running" && (
+            <Card label="Inputs">
+              <ProgressBar
+                total={v.inputs.total}
+                done={v.inputs.copied}
+                label={`Copying inputs: ${v.inputs.copied} of ${v.inputs.total}, ${bytes(v.inputs.copied_bytes)}`}
+              />
+              {(v.inputs.waiting_for_worker ?? 0) > 0 && !v.no_workers && (
+                <p data-field="inputs-waiting" className="mt-2 text-ink-2">
+                  {v.inputs.waiting_for_worker === 1 ? "1 copy is" : `${v.inputs.waiting_for_worker} copies are`} waiting for a worker. On AWS, a worker machine can take a
+                  few minutes to start.
+                </p>
+              )}
+            </Card>
+          )}
+          {v.state === "succeeded" && <Results v={v} tasks={ordered} />}
+          <Card
+            title="Steps"
+            flush
+            actions={
+              <p className="flex flex-wrap gap-x-4 text-ink-2">
+                <span className="font-semibold text-ok-ink">{tally("ok")} done</span>
+                {tally("run") > 0 && <span className="font-semibold text-run-ink">{tally("run")} running</span>}
+                {tally("bad") > 0 && <span className="font-semibold text-bad-ink">{tally("bad")} failed</span>}
+                {tally("warn") > 0 && <span className="font-semibold text-warn-ink">{tally("warn")} cancelled</span>}
+                {queued > 0 && <span>{queued} waiting for a machine</span>}
+                {toCome > 0 && <span>{toCome} to come</span>}
+                {notRun > 0 && <span>{notRun} not run</span>}
+              </p>
+            }
+          >
+            <StepRows label="Steps" rows={rows} />
+          </Card>
+        </>
       )}
-
-      {/* Before the end, a file that no step has read yet may still be read. */}
-      {v.state === "succeeded" && <Results v={v} tasks={ordered} />}
-      <Card
-        title="Steps"
-        flush
-        actions={
-          <p className="flex flex-wrap gap-x-4 text-ink-2">
-            <span className="font-semibold text-ok-ink">{tally("ok")} done</span>
-            {tally("run") > 0 && <span className="font-semibold text-run-ink">{tally("run")} running</span>}
-            {tally("bad") > 0 && <span className="font-semibold text-bad-ink">{tally("bad")} failed</span>}
-            {tally("warn") > 0 && <span className="font-semibold text-warn-ink">{tally("warn")} cancelled</span>}
-            {queued > 0 && <span>{queued} waiting for a machine</span>}
-            {toCome > 0 && <span>{toCome} to come</span>}
-            {notRun > 0 && <span>{notRun} not run</span>}
-          </p>
-        }
-      >
-        <StepRows label="Steps" rows={rows} />
-      </Card>
-      <WentIn v={v} order={order} groups={groups} />
+      {tab === "steps" && (
+        <RunSteps
+          v={v}
+          run={run}
+          shape={shape}
+          why={why}
+          now={now}
+          readings={readings}
+          chosen={at.get("step") ?? first?.group}
+          onChoose={(step) => navigate(address("steps", step), { replace: true })}
+        />
+      )}
+      {tab === "results" && (
+        <>
+          <Results v={v} tasks={ordered} />
+          <FilesBetween v={v} tasks={ordered} />
+        </>
+      )}
+      {tab === "inputs" && (
+        <>
+          <Samplesheets v={v} />
+          <WentIn v={v} order={order} groups={groups} />
+          <Origin v={v} />
+        </>
+      )}
+      {tab === "history" && <RunHistory v={v} projects={projects.data ?? []} analyses={analyses.data ?? []} accounts={accounts.data ?? []} />}
     </div>
   );
 }

@@ -866,6 +866,145 @@
           }
         ]
       },
+      "Deed": {
+        "oneOf": [
+          {
+            "properties": {
+              "type": {
+                "const": "started",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Filed in an analysis, in a project, or in neither.",
+            "properties": {
+              "analysis": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AnalysisNumber"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "hidden": {
+                "description": "It went to a project that the caller does not see, so neither the\nproject nor the analysis is given.",
+                "type": "boolean"
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ProjectKey"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "filed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Given a title, or none.",
+            "properties": {
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "titled",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "signed_off",
+                "type": "string"
+              },
+              "verdict": {
+                "$ref": "#/components/schemas/Verdict"
+              }
+            },
+            "required": [
+              "type",
+              "verdict"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "stop_asked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "approved_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who agreed, when an agent asked."
+          },
+          "by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Actor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who did it. Absent in older histories."
+          },
+          "seq": {
+            "description": "Its place in the run's history.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "ts_ms": {
+            "description": "Milliseconds since the Unix epoch.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seq",
+          "ts_ms"
+        ],
+        "type": "object"
+      },
       "Digest": {
         "description": "BLAKE3 digest, lowercase hex.",
         "pattern": "^[0-9a-f]{64}$",
@@ -5141,6 +5280,31 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "RunHistory": {
+        "description": "What people and agents did to a run, newest first\n(`GET /api/v1/runs/{run}/history`).",
+        "properties": {
+          "deeds": {
+            "items": {
+              "$ref": "#/components/schemas/Deed"
+            },
+            "type": "array"
+          },
+          "numbers": {
+            "additionalProperties": false,
+            "description": "The numbers of the other runs it names, of those the caller sees.",
+            "patternProperties": {
+              "^[0-9A-HJKMNP-TV-Z]{26}$": {
+                "$ref": "#/components/schemas/RunNumber"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "deeds"
+        ],
         "type": "object"
       },
       "RunId": {
@@ -10254,6 +10418,104 @@
           }
         },
         "summary": "A run's history entries and readings, as they are recorded, and which steps wait for a worker machine, until it ends"
+      }
+    },
+    "/api/v1/runs/{run}/graph": {
+      "get": {
+        "operationId": "run_graph",
+        "parameters": [
+          {
+            "description": "A run: its number, such as RNASEQ-14, or its run id",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineGraph"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          }
+        },
+        "summary": "The graph of the steps of the pipeline that a run ran; without nodes when elrio has no copy of that pipeline"
+      }
+    },
+    "/api/v1/runs/{run}/history": {
+      "get": {
+        "operationId": "run_history",
+        "parameters": [
+          {
+            "description": "A run: its number, such as RNASEQ-14, or its run id",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunHistory"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          }
+        },
+        "summary": "What people and agents did to a run, newest first: who started, titled, moved, stopped it and signed it off, with the sign-offs that later ones replaced"
       }
     },
     "/api/v1/runs/{run}/project": {

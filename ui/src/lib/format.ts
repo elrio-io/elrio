@@ -125,6 +125,15 @@ export function stateWord(s: StepState): string {
 /** A state's tone, as the style guide's status tokens name it. */
 export type Tone = "ok" | "run" | "bad" | "warn" | "wait";
 
+/** The classes of words that say how something went. */
+export const TONE_TEXT: Record<Tone, string> = {
+  ok: "text-ok-ink",
+  bad: "font-semibold text-bad-ink",
+  run: "text-run-ink",
+  warn: "text-warn-ink",
+  wait: "text-muted",
+};
+
 /** The tone of a step's or a run's state. */
 export function toneOf(s: string): Tone {
   switch (s) {
@@ -144,6 +153,9 @@ export function toneOf(s: string): Tone {
       return "wait";
   }
 }
+
+/** A verdict in one word, for a badge; nothing for one taken back. */
+export const VERDICT: Record<Verdict["type"], string> = { accepted: "Accepted", rejected: "Rejected", superseded: "Superseded", cleared: "" };
 
 export function toneOfVerdict(v: Verdict): Tone {
   return v.type === "accepted" ? "ok" : v.type === "rejected" ? "bad" : "warn";

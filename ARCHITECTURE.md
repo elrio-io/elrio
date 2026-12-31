@@ -1861,6 +1861,8 @@ for anything missing and 400 for a malformed id.
 | `GET /api/v1/runs/counts` | `RunCounts`: how many runs there are and at each state, since a page of the list cannot say; the same filters, but for `state` |
 | `GET /api/v1/runs/choices` | `RunChoices`: the pipelines, versions and people that the runs the caller sees can be narrowed to, with how many runs each version has had and when the last started |
 | `GET /api/v1/runs/{run}` | `RunView`; `order` has its steps in the order the history first names them, and `numbers` the numbers of the other runs it names, of those the caller sees |
+| `GET /api/v1/runs/{run}/graph` | `PipelineGraph` of the files that the run ran with, from its own snapshot; no nodes for a spec file run directly, or when the snapshot is gone |
+| `GET /api/v1/runs/{run}/history` | `RunHistory`: what people and agents did to the run, newest first (below) |
 | `GET /api/v1/runs/{run}/events` | Server-Sent Events: `entry` (id = `seq`, resumable with `Last-Event-ID`), `reading`, `waiting` (`StreamWaiting`: the steps that wait for a worker machine, each time that changes), and a comment every 15 s |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/log` | a log, streamed; `?attempt=&stream=&follow=` |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/readings` | an attempt's readings |
@@ -2064,6 +2066,12 @@ out the runs of projects that the caller can't see, so the counts reveal nothing
 A build is shown without a version, because versions with the same `pixi.lock`
 share one image.
 
+**A run's page** (`/runs/<run>`) has the tabs Overview, Steps, Results, Inputs
+and History, in the same way, and `&step=` names the step chosen on Steps. That
+tab draws the graph of the files that the run ran with, which can differ from the
+catalogue's by now, and colors each step by its tasks (`StepsBox`, which a
+pipeline's page uses too).
+
 Live updates poll the history and readings once a second, as `elrio watch`
 does, reading only what is new. Logs and blobs are streamed, never held
 whole: a blob is read with `BlobStore::stream` (§5.1), so showing one that is
@@ -2113,6 +2121,13 @@ and when the snapshot is gone. The engine keeps the specs it has read. A page
 or the list of runs waits at most 1 second for one that is still in the store,
 without holding the list's lock, and shows what the history says meanwhile;
 the read goes on, and a later answer has the steps.
+
+**What people did to a run** (`engine::deeds`). `RunView` has only how things
+stand now, so a rejection that was later taken back is not in it.
+`GET /runs/{run}/history` reads the events that a person or an agent caused
+(started, filed, titled, signed off, asked to stop) and says who did each. A
+move to a project that the reader may not see says that it was one, and not
+which. No new event is recorded for it.
 
 **Waiting for a machine.** `TaskStarted` is appended when a step is given to
 the queue, so the history cannot tell a step that waits from one that runs. A
@@ -2317,7 +2332,7 @@ otherwise ignores them.
 
 **End results.** `OutputView.read_by_a_step` says whether another step of the
 run read an output, or a file inside it. The run's page lists the others first
-once the run has succeeded. The history has only the fingerprints of what a
+once the run has succeeded, and the rest on its Results tab. The history has only the fingerprints of what a
 step read, so two files with the same bytes, such as two empty lists of
 warnings, can't be told apart. An output counts as read only if nothing else
 could be meant, or if that is clear for the same output of another sample. A
@@ -2692,7 +2707,7 @@ changes what a run computes or reuses.
   /api/v1/runs/{run}/analysis` (`RunAnalysis`); `LaunchRequest` and
   `LaunchStart` take `analysis`. `RunView`, `RunSummary` and `RunChanged`
   carry `analysis`. Pages: `/analyses` (list, and a form to add one) and
-  `/analyses/{n}`; the run page's "Edit details" sets the analysis, and hides
+  `/analyses/{n}`; "Edit details", in the menu of the run's page, sets the analysis, and hides
   the project while the run is in one. MCP adds
   `list_analyses`, `get_analysis`, `add_analysis`, `rename_analysis`,
   `file_analysis` and `file_run_in_analysis`; `list_runs` and
@@ -2726,9 +2741,9 @@ changes what a run computes or reuses.
   --clear)` records `Operator`; `POST /api/v1/runs/{run}/sign-off`
   (`SignOff { verdict, by }`, answering `RunChanged`) records the caller, as
   other changes do, so without logins it is `Operator` or `WebPage`, and
-  with logins the person. The run page shows the verdict and, for those
-  with `sign-off`, Accept, Reject (with a reason or without), Superseded by and
-  Clear.
+  with logins the person. The run's page shows the verdict, who gave it and when, and
+  offers those with `sign-off` Accepted (only for a run that succeeded),
+  Rejected (with a reason or without), Superseded and No verdict.
 - **Who sees which project** (step 5).
   `ProjectEvent` gains `MemberAdded { key, account, by }` and
   `MemberRemoved { key, account, by }`, with the projection

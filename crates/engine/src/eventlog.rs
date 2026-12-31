@@ -899,6 +899,20 @@ impl EventLog {
         rows.iter().map(decode).collect()
     }
 
+    /// A run's events of these kinds, in order.
+    pub async fn run_events_of(&self, run_id: RunId, kinds: &[&str]) -> Result<Vec<LoggedEvent>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT seq, run_id, ts_ms, payload FROM elrio_events \
+                 WHERE run_id = $1 AND kind = ANY($2) ORDER BY seq",
+                &[&run_id.to_string(), &kinds],
+            )
+            .await
+            .map_err(db)?;
+        rows.iter().map(decode).collect()
+    }
+
     /// Events of one run after `after_seq`, in order.
     pub async fn run_events_since(
         &self,

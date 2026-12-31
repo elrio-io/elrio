@@ -48,6 +48,9 @@ export type Actor =
  *
  * This interface was referenced by `undefined`'s JSON-Schema definition
  * via the `patternProperty` "^[0-9A-HJKMNP-TV-Z]{26}$".
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[0-9A-HJKMNP-TV-Z]{26}$".
  */
 export type RunNumber = string;
 /**
@@ -723,6 +726,49 @@ export type StepState =
   | ("pending" | "ready" | "running" | "succeeded" | "committed" | "failed" | "skipped" | "cancelled")
   | "queued"
   | "reused";
+export type Deed = {
+  /**
+   * Who agreed, when an agent asked.
+   */
+  approved_by?: Actor | null;
+  /**
+   * Who did it. Absent in older histories.
+   */
+  by?: Actor | null;
+  /**
+   * Its place in the run's history.
+   */
+  seq: number;
+  /**
+   * Milliseconds since the Unix epoch.
+   */
+  ts_ms: number;
+} & Deed1;
+export type Deed1 =
+  | {
+      type: "started";
+    }
+  | {
+      analysis?: AnalysisNumber | null;
+      /**
+       * It went to a project that the caller does not see, so neither the
+       * project nor the analysis is given.
+       */
+      hidden?: boolean;
+      project?: ProjectKey | null;
+      type: "filed";
+    }
+  | {
+      title?: string | null;
+      type: "titled";
+    }
+  | {
+      type: "signed_off";
+      verdict: Verdict;
+    }
+  | {
+      type: "stop_asked";
+    };
 
 /**
  * Every shape the API answers with. Only its schema is used, to publish
@@ -807,6 +853,8 @@ export interface ApiTypes {
   run_choices: RunChoices;
   run_counts: RunCounts;
   run_filing: RunFiling;
+  run_graph: PipelineGraph;
+  run_history: RunHistory;
   run_stopping: RunStopping;
   run_title: RunTitle;
   runs: RunSummary[];
@@ -2711,6 +2759,19 @@ export interface RunCounts {
 export interface RunFiling {
   by?: Actor | null;
   project?: ProjectKey | null;
+}
+/**
+ * What people and agents did to a run, newest first
+ * (`GET /api/v1/runs/{run}/history`).
+ */
+export interface RunHistory {
+  deeds: Deed[];
+  /**
+   * The numbers of the other runs it names, of those the caller sees.
+   */
+  numbers?: {
+    [k: string]: RunNumber;
+  };
 }
 /**
  * A run that was asked to stop. It ends within moments, or within about

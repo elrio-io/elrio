@@ -15,10 +15,9 @@ import {
   runName,
   type RunQuery,
   type RunSummary,
-  type Verdict,
 } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
-import { agreedBy, day, dayOnly, duration, pipelineName, toneOf, toneOfVerdict, verdictWords, who } from "../lib/format";
+import { agreedBy, day, dayOnly, duration, pipelineName, toneOf, toneOfVerdict, VERDICT, verdictWords, who } from "../lib/format";
 import { SIGN_OFF, STARTED, STATE, useRunFilters, type FilterName } from "../lib/runFilters";
 import { Loading, Problem } from "./common";
 import { NotUpdating } from "./NotUpdating";
@@ -29,7 +28,6 @@ import { Card } from "./ui/Card";
 import { Picker } from "./ui/Picker";
 import { ScrollTable } from "./ui/ScrollTable";
 
-const VERDICT: Record<Verdict["type"], string> = { accepted: "Accepted", rejected: "Rejected", superseded: "Superseded", cleared: "" };
 const LABEL: Record<FilterName, string> = {
   search: "Search",
   status: "Status",

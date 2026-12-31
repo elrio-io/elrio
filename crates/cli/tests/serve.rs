@@ -1538,6 +1538,17 @@ fn a_folder_inside_a_folder_output_is_listed_too() {
 }
 
 #[test]
+fn a_run_of_a_file_alone_has_no_graph() {
+    let sb = Sandbox::new("toy");
+    let run = sb.run();
+    let server = sb.serve();
+    let graph = server.get(&format!("/api/v1/runs/{run}/graph"));
+    assert_eq!(graph.json(), json!({ "nodes": [], "edges": [] }));
+    let unknown = "/api/v1/runs/01ARZ3NDEKTSV4RRFFQ69G5FAV/graph";
+    assert_eq!(server.get(unknown).status, 404);
+}
+
+#[test]
 fn a_run_says_what_went_into_it() {
     let sb = Sandbox::new("toy");
     let run = sb.run();
