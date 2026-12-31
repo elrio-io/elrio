@@ -1966,7 +1966,8 @@ broke, the form says that its run may have started.
 **Descriptions.** `Spec`, `SpecInput` and `TableSpec` may each have a
 `description` for the people who start the pipeline. It is not part of the
 plan, so it changes no fingerprint. `core_types::spec::shown` puts it on one
-line without control characters, since a pipeline from git could otherwise
+line of at most 500 characters, without control characters or marks that turn
+the direction of text, since a pipeline from git could otherwise
 change what a terminal shows; `VersionListing` and `LaunchOption` carry that.
 
 **Tables built from a folder** (`engine::sheets`). A table opts in with

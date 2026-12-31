@@ -39,15 +39,24 @@ pub struct Spec {
     pub steps: BTreeMap<Name, SpecStep>,
 }
 
-/// A description as it is shown: on one line, and without control
-/// characters, which could change what a terminal shows. None if that
-/// leaves nothing.
+/// The most characters of a description that are shown.
+const SHOWN: usize = 500;
+
+/// A description as it is shown: on one line of at most [`SHOWN`]
+/// characters, and without control characters, which could change what a
+/// terminal shows, or marks that turn the direction of text, which could
+/// show its words in another order. None if that leaves nothing.
 pub fn shown(description: Option<&str>) -> Option<String> {
     let kept: String = description?
         .chars()
         .filter(|c| c.is_whitespace() || !c.is_control())
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .collect();
-    let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((cut, _)) = line.char_indices().nth(SHOWN) {
+        line.truncate(cut);
+        line.push('…');
+    }
     (!line.is_empty()).then_some(line)
 }
 
@@ -661,5 +670,17 @@ mod tests {
     fn spec_rejects_unknown_fields() {
         let v = json!({"scheme": 1, "steps": {}, "stpes": {}});
         assert!(serde_json::from_value::<Spec>(v).is_err());
+    }
+
+    #[test]
+    fn a_long_or_tricky_description_is_shown_short_and_in_order() {
+        assert_eq!(shown(Some(" \n\t")), None);
+        assert_eq!(shown(Some("a\u{202e}b \u{2066}c")).unwrap(), "ab c");
+        let long = "é".repeat(SHOWN + 1);
+        let s = shown(Some(&long)).unwrap();
+        assert_eq!(s.chars().count(), SHOWN + 1);
+        assert!(s.ends_with("é…"));
+        let fits = "é".repeat(SHOWN);
+        assert_eq!(shown(Some(&fits)).unwrap(), fits);
     }
 }
