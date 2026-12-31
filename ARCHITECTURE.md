@@ -2124,7 +2124,9 @@ files that were not a version), `sign_off`, `started_by`, `started_from` and
 `started_until` (milliseconds, the second not included), and `search`, which
 looks for the text as it is in a run's name, title and run id. A starter is
 named by a key such as `account:2` or `agent:claude-code`; an agent is one,
-whoever it acted for. Each filter but the analysis, the dates and the search may
+whoever it acted for. `run` (a run id) asks for runs that are known already,
+such as the ticked ones on other pages, to see where they are now and whether
+they still fit the other filters. Each filter but the analysis, the dates and the search may
 be given several times (`state=failed&state=lost`), and a run must have one of
 its values. `GET /runs/counts` counts, for each filter, how many runs each of its
 values would give with the *other* filters as they are, so that a page can show

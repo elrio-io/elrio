@@ -146,6 +146,8 @@ export function stepName(step: string, key?: string): string {
 /** Which runs, and in what order. Nothing given is every run, newest first;
  * of several values, a run must have one. */
 export interface RunQuery {
+  /** Only these, by their run ids. */
+  run?: string[];
   search?: string;
   state?: string[];
   pipeline?: string[];

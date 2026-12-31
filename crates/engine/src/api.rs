@@ -194,6 +194,12 @@ const FILTER: &[Param] = &[
         kind: "string",
         about: "Only runs that stand here now: running, succeeded, failed, cancelled or lost; given several times, at any of them",
     },
+    Param {
+        name: "run",
+        place: In::Query,
+        kind: "string",
+        about: "Only this run, by its run id, if it also fits the other filters; given several times, any of them",
+    },
 ];
 const LOG: &[Param] = &[
     ATTEMPT,
@@ -236,6 +242,7 @@ pub const ENDPOINTS: &[Endpoint] = &[
             FILTER[7],
             FILTER[8],
             FILTER[9],
+            FILTER[10],
             Param {
                 name: "order",
                 place: In::Query,

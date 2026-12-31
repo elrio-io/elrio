@@ -908,7 +908,15 @@ async fn run_filter(
             }
         }
     };
+    let runs = q
+        .all("run")
+        .map(|r| {
+            r.parse()
+                .map_err(|_| Fail::Bad(format!("{r} is not a run id")))
+        })
+        .collect::<Result<_, Fail>>()?;
     Ok(engine::view::RunFilter {
+        runs,
         projects,
         no_project: q.all("project").any(|p| p == NO_PROJECT),
         analysis: q.one("analysis")?.map(parse_analysis).transpose()?,

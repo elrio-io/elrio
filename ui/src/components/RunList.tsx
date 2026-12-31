@@ -26,6 +26,7 @@ import {
 } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
 import { agreedBy, day, dayOnly, duration, pipelineName, toneOf, toneOfVerdict, VERDICT, verdictWords, who } from "../lib/format";
+import { cx } from "../lib/cx";
 import { SIGN_OFF, STARTED, STATE, useRunFilters } from "../lib/runFilters";
 import { useOpen } from "../lib/useOpen";
 import { Loading, Problem } from "./common";
@@ -34,7 +35,7 @@ import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
 import { DataTable, type DataColumn } from "./ui/DataTable";
-import { FilterMenu } from "./ui/FilterMenu";
+import { FilterMenu, OPEN_LIST } from "./ui/FilterMenu";
 
 const dateClass = "min-w-0 rounded-md border border-line-strong bg-surface px-2 py-1 text-sm text-ink";
 
@@ -148,18 +149,38 @@ const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${name
 /** What became of moving runs, with a way back. */
 interface Moved {
   words: string;
-  /** Each run that moved, and the project it was in. */
-  back?: { run: RunSummary; project: string }[];
+  /** Each run that moved, where it was, and where it is now. */
+  back?: Move[];
+  /** Nothing could be asked of the server, so the runs stay ticked. */
+  failed?: boolean;
+}
+
+/** Projects by their keys, and "" for none. */
+interface Move {
+  run: RunSummary;
+  to: string;
+  /** Only if it is still in this project. */
+  from?: string;
+}
+
+/** These runs as they are now, those that still fit `q`. */
+async function runsNow(q: RunQuery, ids: string[], signal?: AbortSignal): Promise<RunSummary[]> {
+  // An address can't be of any length.
+  const parts = Array.from({ length: Math.ceil(ids.length / 100) }, (_, i) => ids.slice(i * 100, (i + 1) * 100));
+  return (await Promise.all(parts.map((run) => listRuns({ ...q, run, limit: run.length }, signal)))).flat();
 }
 
 /** What can be done with the ticked runs. */
 function WithTicked({
+  within,
   ticked,
   projects,
   mayMove,
   onMoved,
   onClear,
 }: {
+  /** What the list holds: a run that has left it is not moved. */
+  within: RunQuery;
   ticked: RunSummary[];
   projects: ProjectView[];
   mayMove: boolean;
@@ -173,7 +194,12 @@ function WithTicked({
   const move = async (project: string, name?: string) => {
     setOpen(false);
     setBusy(true);
-    onMoved(await moveRuns(ticked, () => project, name));
+    onMoved(await moveRuns(
+      within,
+      ticked.map((run) => ({ run, to: project })),
+      (n) => (name ? `Moved ${plural(n)} to ${name}.` : `Took ${plural(n)} out of ${n === 1 ? "its project" : "their projects"}.`),
+      name,
+    ));
     setBusy(false);
   };
   return (
@@ -182,9 +208,10 @@ function WithTicked({
       {a && b && ticked.length === 2 ? (
         <Button to={`${runAddress(a)}/compare/${runKey(b)}`}>Compare</Button>
       ) : (
-        <Button disabled title="Tick two runs to compare them">
-          Compare
-        </Button>
+        <>
+          <Button disabled>Compare</Button>
+          <span className="text-xs text-muted">Tick two runs to compare them</span>
+        </>
       )}
       {mayMove && (
         <div ref={box} className="relative">
@@ -199,7 +226,7 @@ function WithTicked({
             {busy ? "Moving" : "Move to a project"} <span aria-hidden="true">▾</span>
           </button>
           {open && (
-            <ul aria-label="Projects" className="absolute left-0 z-30 mt-1 max-h-box w-64 overflow-y-auto rounded-lg border border-line-strong bg-surface p-1.5 shadow-lg">
+            <ul aria-label="Projects" className={cx(OPEN_LIST, "sm:right-auto sm:left-0")}>
               {[...projects.map((p) => ({ key: p.key, name: p.name })), { key: "", name: undefined }].map((p) => (
                 <li key={p.key}>
                   <button type="button" onClick={() => void move(p.key, p.name)} className="w-full rounded-md px-2 py-1.5 text-left wrap-anywhere hover:bg-subtle">
@@ -218,32 +245,47 @@ function WithTicked({
   );
 }
 
-/** Moves runs one by one, each to the project that `to` says, and says which
- * could not be moved and why: a run in an analysis is in its project. */
-async function moveRuns(runs: RunSummary[], to: (r: RunSummary) => string, name?: string): Promise<Moved> {
-  const back: Moved["back"] = [];
-  const refused: { run: RunSummary; why: string }[] = [];
-  for (const run of runs) {
-    const project = to(run);
-    if ((run.project ?? "") === project) continue;
-    if (run.analysis != null) {
-      refused.push({ run, why: "" });
-      continue;
-    }
-    try {
-      await fileRun(run.run_id, project);
-      back.push({ run, project: run.project ?? "" });
-    } catch (e) {
-      refused.push({ run, why: e instanceof Error ? e.message : String(e) });
+/** Moves runs one by one, and says which could not be moved and why. Where
+ * each is now comes from the server, because a row can be old: it may have
+ * been ticked on another page a while ago. */
+async function moveRuns(within: RunQuery, moves: Move[], done: (n: number) => string, name = ""): Promise<Moved> {
+  let fresh: RunSummary[];
+  try {
+    fresh = await runsNow(
+      within,
+      moves.map((m) => m.run.run_id),
+    );
+  } catch (e) {
+    return { words: `Nothing was moved: ${e instanceof Error ? e.message : String(e)}.`, failed: true };
+  }
+  const byId = new Map(fresh.map((r) => [r.run_id, r]));
+  const back: Move[] = [];
+  const stayed: Record<"left" | "since" | "filed" | "there", string[]> = { left: [], since: [], filed: [], there: [] };
+  const refused: string[] = [];
+  for (const { run, to, from } of moves) {
+    const now = byId.get(run.run_id);
+    const at = now?.project ?? "";
+    if (!now) stayed.left.push(runName(run));
+    else if (from !== undefined && at !== from) stayed.since.push(runName(run));
+    else if (at === to) stayed.there.push(runName(run));
+    else if (now.analysis != null) stayed.filed.push(runName(run));
+    else {
+      try {
+        await fileRun(run.run_id, to);
+        back.push({ run: now, to: at, from: to });
+      } catch (e) {
+        refused.push(`${runName(run)} could not be moved: ${e instanceof Error ? e.message : String(e)}.`);
+      }
     }
   }
+  const was = (names: string[]) => (names.length === 1 ? "is" : "are");
   const parts: string[] = [];
-  if (back.length) parts.push(name ? `Moved ${plural(back.length)} to ${name}.` : `Took ${plural(back.length)} out of ${back.length === 1 ? "its project" : "their projects"}.`);
-  const filed = refused.filter((r) => !r.why).map((r) => runName(r.run));
-  if (filed.length) parts.push(`${listed(filed)} stayed: a run in an analysis is in the analysis's project, so move the analysis.`);
-  for (const r of refused) if (r.why) parts.push(`${runName(r.run)} could not be moved: ${r.why}.`);
-  if (!parts.length) parts.push(name ? `${runs.length === 1 ? "It is" : "They are"} in ${name} already.` : `${runs.length === 1 ? "It is" : "They are"} in no project already.`);
-  return { words: parts.join(" "), back: back.length ? back : undefined };
+  if (back.length) parts.push(done(back.length));
+  if (stayed.there.length) parts.push(`${listed(stayed.there)} ${was(stayed.there)} in ${name || "no project"} already.`);
+  if (stayed.filed.length) parts.push(`${listed(stayed.filed)} stayed: a run in an analysis is in the analysis's project, so move the analysis.`);
+  if (stayed.left.length) parts.push(`${listed(stayed.left)} stayed: this list no longer has ${stayed.left.length === 1 ? "it" : "them"}.`);
+  if (stayed.since.length) parts.push(`${listed(stayed.since)} stayed: someone has moved ${stayed.since.length === 1 ? "it" : "them"} since.`);
+  return { words: [...parts, ...refused].join(" "), back: back.length ? back : undefined };
 }
 
 export function RunList({
@@ -308,23 +350,32 @@ export function RunList({
   /** The ticked runs, on any page of the same filters: another filter would
    * hide some of them, and what is done to them must be seen. */
   const [ticks, setTicks] = useState<{ of: string; runs: RunSummary[] }>({ of: narrowed, runs: [] });
-  const ticked = ticks.of === narrowed ? ticks.runs.map((t) => runs.find((r) => r.run_id === t.run_id) ?? t) : [];
-  const tick = (keys: string[]) => {
-    const known = new Map([...ticked, ...runs].map((r) => [r.run_id, r]));
-    setTicks({ of: narrowed, runs: keys.flatMap((k) => known.get(k) ?? []) });
-  };
+  const kept = ticks.of === narrowed ? ticks.runs : [];
+  // Those not among the rows are on another page, or have left the list, as
+  // one that ends leaves the list of running ones. The server knows which.
+  const away = kept.filter((t) => !runs.some((r) => r.run_id === t.run_id)).map((t) => t.run_id);
+  const elsewhere = useFetch(`ticked:${narrowed}:${away.join()}`, (signal) => runsNow(all, away, signal));
+  useInterval(elsewhere.poll, running ? 2_000 : 10_000, away.length > 0);
+  const known = new Map([...kept, ...(elsewhere.data ?? []), ...runs].map((r) => [r.run_id, r]));
+  const gone = elsewhere.data ? away.filter((id) => !elsewhere.data?.some((r) => r.run_id === id)) : [];
+  const ticked = kept.filter((t) => !gone.includes(t.run_id)).map((t) => known.get(t.run_id) ?? t);
+  const tick = (keys: string[]) => setTicks({ of: narrowed, runs: keys.flatMap((k) => known.get(k) ?? []) });
+  // A run that has left the list doesn't come back ticked.
+  useEffect(() => {
+    if (gone.length) setTicks({ of: narrowed, runs: ticked });
+  });
   const [moved, setMoved] = useState<Moved>();
   const afterMove = (m: Moved) => {
     setMoved(m);
-    tick([]);
+    if (!m.failed) tick([]);
     list.reload();
     recount();
   };
   const undo = async () => {
-    const back = new Map(moved?.back?.map((b) => [b.run.run_id, b.project]));
-    const now = moved?.back?.map((b) => ({ ...b.run, project: "?" })) ?? [];
-    const undone = await moveRuns(now, (r) => back.get(r.run_id) ?? "");
-    afterMove(undone.back?.length === now.length ? { words: "Moved back." } : { words: undone.words });
+    const moves = moved?.back ?? [];
+    const undone = await moveRuns({}, moves, (n) => (n === moves.length ? "Moved back." : `Moved ${plural(n)} back.`));
+    // It can be tried again if the server couldn't be asked, and not undone.
+    afterMove({ ...undone, back: undone.failed ? moves : undefined });
   };
 
   const now = Date.now();
@@ -398,7 +449,7 @@ export function RunList({
       key: "title",
       label: "Title",
       narrow: "whole",
-      width: 160,
+      width: 148,
       grows: true,
       sort: "up",
       cell: (r) =>
@@ -489,7 +540,7 @@ export function RunList({
     {
       key: "started",
       label: "Started",
-      width: 134,
+      width: 146,
       sort: "down",
       cell: (r) => (
         <span data-field="started" className="text-ink-2">
@@ -527,7 +578,7 @@ export function RunList({
     {
       key: "ended",
       label: "Ended",
-      width: 134,
+      width: 146,
       sort: "down",
       cell: (r) => (
         <span data-field="ended" className="text-ink-2">
@@ -648,7 +699,7 @@ export function RunList({
           {found === undefined ? "" : plural(found)}
         </span>
         {ticked.length > 0 && (
-          <WithTicked ticked={ticked} projects={projects.data ?? []} mayMove={mayMove} onMoved={afterMove} onClear={() => tick([])} />
+          <WithTicked within={all} ticked={ticked} projects={projects.data ?? []} mayMove={mayMove} onMoved={afterMove} onClear={() => tick([])} />
         )}
         <div className="ml-auto">
           <FilterMenu

@@ -64,7 +64,8 @@ page, so you can bookmark a list or send it to a colleague.
 Columns, above the table, chooses what it shows, and your browser remembers the choice.
 Tick two runs to compare them, or any number to move them to a project. A run that is in an
 analysis stays where it is, because all of an analysis's runs are in its project: move the
-analysis. The runs of a project, of a pipeline and of an analysis are in the same table.
+analysis. Changing a filter takes the ticks off, and so does a run's leaving the list, so
+that you never move a run the list doesn't have. The runs of a project, of a pipeline and of an analysis are in the same table.
 
 The page of a run that succeeded starts with its results: the files that no later step
 read, such as a table of genes or a plot. Its Results tab adds the

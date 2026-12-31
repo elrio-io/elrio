@@ -6,6 +6,11 @@ import { cx } from "../../lib/cx";
 import { useOpen } from "../../lib/useOpen";
 import { Button } from "./Button";
 
+/** A list that opens under its button, and along the bottom of a phone, where
+ * it would run off the side. It still needs a side to line up with. */
+export const OPEN_LIST =
+  "fixed inset-x-2 bottom-2 z-30 max-h-box-tall overflow-y-auto rounded-lg border border-line-strong bg-surface p-1.5 text-sm shadow-lg sm:absolute sm:top-full sm:bottom-auto sm:mt-1 sm:w-64";
+
 export interface Choice {
   value: string;
   label: string;
@@ -83,7 +88,7 @@ export function FilterMenu({
           role="group"
           aria-label={label}
           className={cx(
-            "fixed inset-x-2 bottom-2 z-30 max-h-box-tall overflow-y-auto rounded-lg border border-line-strong bg-surface p-1.5 text-sm shadow-lg sm:absolute sm:top-full sm:bottom-auto sm:mt-1 sm:w-64",
+            OPEN_LIST,
             end ? "sm:right-0 sm:left-auto" : "sm:right-auto sm:left-0",
           )}
         >

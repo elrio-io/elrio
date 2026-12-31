@@ -143,7 +143,8 @@ async function answerFrom(page: Page, all: () => Made[]) {
   await page.route("**/api/v1/runs?*", async (route) => {
     const q = new URL(route.request().url()).searchParams;
     const states = q.getAll("state");
-    const at = all().filter((r) => !states.length || states.includes(r.state));
+    const ids = q.getAll("run");
+    const at = all().filter((r) => (!states.length || states.includes(r.state)) && (!ids.length || ids.includes(r.run_id)));
     const skip = Number(q.get("skip") ?? 0);
     await route.fulfill({ json: at.slice(skip, skip + Number(q.get("limit") ?? 50)) });
   });
@@ -251,7 +252,9 @@ test("a_runs_name_and_title_are_whole_on_a_laptop_and_dates_have_their_year", as
   await expect(wide.locator('[data-field="title"]')).toHaveText(title);
   const cut = await wide.locator('[data-field="title"]').evaluate((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
   expect(cut).toBe(false);
-  // The name is on one line.
+  // The date is on one line, and so is the name.
+  const heights = await wide.locator('[data-field="started"]').evaluate((el) => el.getClientRects().length);
+  expect(heights).toBe(1);
   const lines = await wide.locator('[data-field="number"]').evaluate((el) => el.getClientRects().length);
   expect(lines).toBe(1);
   await expect(wide.locator('[data-field="started"]')).toHaveText(new RegExp(`^\\d+ \\w+ ${new Date().getFullYear()}, \\d\\d:\\d\\d$`));
@@ -492,20 +495,88 @@ test("ticks_last_over_pages_and_end_with_another_filter", async ({ page }) => {
   await expect(tick(page, "run-60")).not.toBeChecked();
 });
 
+const projectOf = async (run: string) => ((await (await fetch(`${fixture().url}/api/v1/runs/${run}`)).json()) as { project?: string | null }).project ?? null;
+/** Moves a run as someone else would, on another page. */
+async function moveElsewhere(run: string, project?: string) {
+  const res = await fetch(`${fixture().url}/api/v1/runs/${run}/project`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ project, by: { type: "web_page" } }),
+  });
+  expect(res.ok).toBe(true);
+}
+/** A new run that is over. */
+async function ended(): Promise<string> {
+  const { run, done, release } = await startRun("held");
+  release();
+  await done;
+  return run;
+}
+async function moveTicked(page: Page, to: string) {
+  await page.getByRole("button", { name: "Move to a project" }).click();
+  await page.getByRole("list", { name: "Projects" }).getByRole("button", { name: to }).click();
+}
+
+test("a_ticked_run_is_moved_from_where_it_is_now_not_from_where_it_was", async ({ page }) => {
+  test.setTimeout(90_000);
+  const run = await ended();
+  await moveElsewhere(run, "ATLAS");
+  await page.goto("/");
+  await tick(page, run).check();
+  await next(page).click();
+  await expect(page.locator(row(run))).toHaveCount(0);
+  await expect(page.getByText("1 ticked")).toBeVisible();
+  await moveElsewhere(run);
+  await moveTicked(page, "Tumour atlas");
+  await expect(page.getByText("Moved 1 run to Tumour atlas.")).toBeVisible();
+  expect(await projectOf(run)).toBe("ATLAS");
+  // Nor does Undo take back what someone else did since.
+  await moveElsewhere(run);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText(/stayed: someone has moved it since\.$/)).toBeVisible();
+  expect(await projectOf(run)).toBeNull();
+});
+
+test("a_ticked_run_that_leaves_the_list_is_unticked", async ({ page }) => {
+  let all = many(120, () => "running");
+  await answerFrom(page, () => all);
+  await page.goto("/?status=running");
+  await tick(page, "run-120").check();
+  await tick(page, "run-119").check();
+  await next(page).click();
+  await tick(page, "run-70").check();
+  await expect(page.getByText("3 ticked")).toBeVisible();
+  // One ends on this page and one on the first; run-119 is still running.
+  all = all.map((r) => (r.run_id === "run-120" || r.run_id === "run-70" ? made(Number(r.run_id.slice(4))) : r));
+  await expect(page.getByText("1 ticked")).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Previous" }).click();
+  await expect(tick(page, "run-119")).toBeChecked();
+});
+
+test("a_run_that_left_the_list_a_moment_ago_is_not_moved", async ({ page }) => {
+  let all = many(3, () => "running");
+  await answerFrom(page, () => all);
+  const asked: string[] = [];
+  await page.route("**/api/v1/runs/*/project", (route) => {
+    asked.push(route.request().url());
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/?status=running");
+  await tick(page, "run-3").check();
+  await page.getByRole("button", { name: "Move to a project" }).click();
+  all = many(3);
+  // Before the page has asked again.
+  await page.getByRole("list", { name: "Projects" }).getByRole("button", { name: "Tumour atlas" }).click();
+  await expect(page.getByText("TOY-3 stayed: this list no longer has it.")).toBeVisible();
+  expect(asked).toEqual([]);
+});
+
 test("ticked_runs_move_to_a_project_and_back", async ({ page }) => {
   test.setTimeout(90_000);
-  const project = async (run: string) => ((await (await fetch(`${fixture().url}/api/v1/runs/${run}`)).json()) as { project: string | null }).project ?? null;
   // Its own runs, because moving one is kept in its history for good.
-  const own = [];
-  for (let i = 0; i < 2; i++) {
-    const { run, done, release } = await startRun("held");
-    release();
-    await done;
-    own.push(run);
-  }
-  const [a = "", b = ""] = own;
+  const [a, b] = [await ended(), await ended()];
   const filed = fixture().runs.fanout;
-  expect([await project(a), await project(b), await project(filed)]).toEqual([null, null, "ATLAS"]);
+  expect([await projectOf(a), await projectOf(b), await projectOf(filed)]).toEqual([null, null, "ATLAS"]);
   await page.goto("/");
   await tick(page, a).check();
   await tick(page, b).check();
@@ -513,16 +584,16 @@ test("ticked_runs_move_to_a_project_and_back", async ({ page }) => {
   await page.getByRole("list", { name: "Projects" }).getByRole("button", { name: "Tumour atlas" }).click();
   await expect(page.getByText("Moved 2 runs to Tumour atlas.")).toBeVisible();
   await expect(page.locator(`${row(a)} [data-field="project"]`)).toHaveText("Tumour atlas");
-  expect([await project(a), await project(b)]).toEqual(["ATLAS", "ATLAS"]);
+  expect([await projectOf(a), await projectOf(b)]).toEqual(["ATLAS", "ATLAS"]);
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByText("Moved back.")).toBeVisible();
-  expect([await project(a), await project(b)]).toEqual([null, null]);
+  expect([await projectOf(a), await projectOf(b)]).toEqual([null, null]);
   // One in an analysis stays, and the page says why.
   await tick(page, filed).check();
   await page.getByRole("button", { name: "Move to a project" }).click();
   await page.getByRole("button", { name: "No project" }).click();
   await expect(page.getByText("FANOUT-DRAFT-1 stayed: a run in an analysis is in the analysis's project, so move the analysis.")).toBeVisible();
-  expect(await project(filed)).toBe("ATLAS");
+  expect(await projectOf(filed)).toBe("ATLAS");
 });
 
 test("on_a_phone_each_run_is_a_block_and_the_order_is_chosen_from_a_list", async ({ page }) => {
@@ -536,5 +607,11 @@ test("on_a_phone_each_run_is_a_block_and_the_order_is_chosen_from_a_list", async
   await expect(page).toHaveURL(/\?order=started$/);
   await pick(page, "Status", "Succeeded");
   await expect(filter(page, "Status")).toHaveText(/^Status: Succeeded/);
+  await expect(first.locator('[data-field="state"]')).toHaveText("Succeeded");
+  await tick(page, (await first.getAttribute("data-run")) ?? "").check();
+  await page.getByRole("button", { name: "Move to a project" }).click();
+  const list = await page.getByRole("list", { name: "Projects" }).boundingBox();
+  expect(list?.x).toBeGreaterThanOrEqual(0);
+  expect((list?.x ?? 0) + (list?.width ?? 999)).toBeLessThanOrEqual(390);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

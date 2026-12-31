@@ -17,6 +17,8 @@ use crate::view::RunState;
 /// list of values, one must, and an empty list asks for nothing.
 #[derive(Debug, Clone, Default)]
 pub struct RunFilter {
+    /// Only these runs, such as those ticked on a page.
+    pub runs: Vec<RunId>,
     pub projects: Vec<ProjectKey>,
     /// Runs in no project, besides those in `projects`.
     pub no_project: bool,
@@ -380,6 +382,10 @@ impl RunFilter {
     /// What must hold but for the [`FACETS`].
     fn conditions(&self, q: &mut Query, joins: &mut Joins) -> String {
         let mut all = vec!["s.kind = 'run_started'".to_owned()];
+        if !self.runs.is_empty() {
+            let runs: Vec<String> = self.runs.iter().map(ToString::to_string).collect();
+            all.push(format!("s.run_id = ANY({})", q.value(runs)));
+        }
         if let Some(n) = self.analysis {
             let n = q.value(crate::analyses::number_i64(n));
             all.push(format!("p.analysis = {n}"));

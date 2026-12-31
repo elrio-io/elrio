@@ -275,7 +275,7 @@ export function DataTable<T extends object>({
         {rows.length === 0 && <p className="px-4 py-3 text-muted">{empty}</p>}
       </div>
       {/* Its line lies on the last row's. */}
-      <div className="relative -mt-px flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-2">
+      <div className="relative z-20 -mt-px flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-2">
         <span data-field="shown" className="text-muted">
           {rows.length > 0 && `${from + 1} to ${from + rows.length}${pages.total === undefined ? "" : ` of ${pages.total.toLocaleString("en-US")}`}`}
         </span>

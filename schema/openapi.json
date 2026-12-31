@@ -10467,6 +10467,15 @@
             }
           },
           {
+            "description": "Only this run, by its run id, if it also fits the other filters; given several times, any of them",
+            "in": "query",
+            "name": "run",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "What the runs are ordered by: name, title, pipeline, project, analysis, state, started_by, started, ended or took, with a `-` before it for the largest or newest first (`-started` when absent)",
             "in": "query",
             "name": "order",
@@ -10726,6 +10735,15 @@
             "description": "Only runs that stand here now: running, succeeded, failed, cancelled or lost; given several times, at any of them",
             "in": "query",
             "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this run, by its run id, if it also fits the other filters; given several times, any of them",
+            "in": "query",
+            "name": "run",
             "required": false,
             "schema": {
               "type": "string"

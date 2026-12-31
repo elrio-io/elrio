@@ -659,6 +659,13 @@ fn the_api_narrows_the_list_of_runs_and_orders_it() {
             vec![&second, &first],
         ),
         ("project=ATLAS", vec![&first]),
+        (&format!("run={first}"), vec![&first]),
+        (&format!("run={first}&run={second}"), vec![&second, &first]),
+        (
+            &format!("run={first}&run={second}&project=-"),
+            vec![&second],
+        ),
+        (&format!("run={first}&sign_off=accepted"), vec![]),
         ("project=-", vec![&second]),
         ("pipeline=toy", vec![&second, &first]),
         (
@@ -697,6 +704,7 @@ fn the_api_narrows_the_list_of_runs_and_orders_it() {
         ("order=newest", "name, title"),
         ("order=took&order=name", "only once"),
         ("limit=many", "whole number"),
+        ("run=TOY-1", "not a run id"),
         ("sign_off=maybe", "accepted, rejected"),
         ("version=1.0", "give the pipeline too"),
     ] {
