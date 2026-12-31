@@ -17,7 +17,7 @@ export function who(a: Actor | null | undefined, accounts: Account[] = []): stri
     case "prompt":
       return `a prompt in ${a.app}`;
     case "web_page":
-      return "someone on the web page";
+      return "someone in the web UI";
   }
 }
 
@@ -228,14 +228,15 @@ export function runFailure(r: RunFailure): string {
   }
 }
 
-/** A verdict in words: "Accepted", "Rejected: wrong annotation", or
+/** A verdict in words: "Accepted", "Rejected: wrong annotation" (or
+ * only "Rejected", without a reason), or
  * "Superseded by RNASEQ-17", naming the other run as `names` does. */
 export function verdictWords(v: Verdict, names: (run: string) => string = (r) => r.slice(0, 12)): string {
   switch (v.type) {
     case "accepted":
       return "Accepted";
     case "rejected":
-      return `Rejected: ${v.reason}`;
+      return v.reason ? `Rejected: ${v.reason}` : "Rejected";
     case "superseded":
       return `Superseded by ${names(v.by_run)}`;
     case "cleared":

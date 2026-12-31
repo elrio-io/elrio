@@ -465,7 +465,9 @@ function EditDetails({
 /** A person's verdict on a run, within its analysis (ARCHITECTURE.md §18). */
 function SignOff({ v, onChanged, onClose }: { v: RunView; onChanged: () => void; onClose: () => void }) {
   const [verdict, setVerdict] = useState<Verdict["type"]>("accepted");
-  const [reason, setReason] = useState("");
+  // Rejecting it again keeps the reason, unless someone changes it.
+  const given = v.verdict?.verdict;
+  const [reason, setReason] = useState((given?.type === "rejected" && given.reason) || "");
   const [supersededBy, setSupersededBy] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
@@ -481,7 +483,7 @@ function SignOff({ v, onChanged, onClose }: { v: RunView; onChanged: () => void;
     try {
       const chosen: Verdict =
         verdict === "rejected"
-          ? { type: "rejected", reason }
+          ? { type: "rejected", ...(reason.trim() && { reason }) }
           : verdict === "superseded"
             ? { type: "superseded", by_run: supersededBy }
             : { type: verdict };
@@ -501,14 +503,14 @@ function SignOff({ v, onChanged, onClose }: { v: RunView; onChanged: () => void;
           <Field id="run-verdict-input" label="Verdict" hint="Within its analysis. Only a run that succeeded can be accepted.">
             <select id="run-verdict-input" className={inputClass} value={verdict} onChange={(e) => setVerdict(e.target.value as Verdict["type"])}>
               <option value="accepted">Accepted: these are the results to use</option>
-              <option value="rejected">Rejected, with a reason</option>
+              <option value="rejected">Rejected: these are not to be used</option>
               <option value="superseded">Superseded by another run</option>
               <option value="cleared">No verdict</option>
             </select>
           </Field>
           {verdict === "rejected" && (
-            <Field id="run-reason-input" label="Reason" hint="Such as wrong annotation.">
-              <input id="run-reason-input" className={inputClass} value={reason} required maxLength={500} onChange={(e) => setReason(e.target.value)} />
+            <Field id="run-reason-input" label="Reason" hint="Optional, such as wrong annotation.">
+              <input id="run-reason-input" className={inputClass} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
             </Field>
           )}
           {verdict === "superseded" && (

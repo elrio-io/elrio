@@ -6550,10 +6550,13 @@
           },
           {
             "additionalProperties": false,
-            "description": "Not to be used, for this reason.",
+            "description": "Not to be used, for this reason if one was given.",
             "properties": {
               "reason": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "type": {
                 "const": "rejected",
@@ -6561,8 +6564,7 @@
               }
             },
             "required": [
-              "type",
-              "reason"
+              "type"
             ],
             "type": "object"
           },
