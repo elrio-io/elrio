@@ -4,9 +4,9 @@
 // the order is a list to choose from.
 //
 // TanStack Table keeps which columns show, which rows are ticked, the order
-// and the page, and works out what a press changes. The server orders and
-// pages, because the page holds only some of the rows. Everything that is
-// drawn is here.
+// and the page, and works out what a press changes. Whoever gives the rows
+// orders and pages them: for runs the server does, because the page holds only
+// some of them. Everything that is drawn is here.
 import {
   columnVisibilityFeature,
   functionalUpdate,
@@ -18,6 +18,7 @@ import {
   type ColumnDef,
 } from "@tanstack/react-table";
 import { useMemo, type CSSProperties, type ReactNode } from "react";
+import { PAGE_SIZES } from "../../lib/address";
 import { cx } from "../../lib/cx";
 import { Button } from "./Button";
 import { Picker } from "./Picker";
@@ -57,7 +58,6 @@ export interface Pages {
   onSize: (size: number) => void;
 }
 
-const SIZES = [25, 50, 100];
 const TICK = 36;
 
 /** A tick box that can also say "some of them". */
@@ -73,6 +73,29 @@ function Tick({ label, checked, some = false, onChange }: { label: string; check
       onChange={onChange}
       className="block"
     />
+  );
+}
+
+/** Which rows these are, and the way to the others. */
+function Footer({ pages, rows }: { pages: Pages; rows: number }) {
+  const from = (pages.page - 1) * pages.size;
+  const last = pages.total === undefined ? rows < pages.size : from + rows >= pages.total;
+  // Its line lies on the last row's.
+  return (
+    <div className="relative z-20 -mt-px flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-2">
+      <span data-field="shown" className="text-muted">
+        {rows > 0 && `${from + 1} to ${from + rows}${pages.total === undefined ? "" : ` of ${pages.total.toLocaleString("en-US")}`}`}
+      </span>
+      <div className="ml-auto flex flex-wrap items-center gap-2">
+        <Picker label="Rows on a page" value={String(pages.size)} options={PAGE_SIZES.map((n) => ({ value: String(n), label: `${n} a page` }))} onChange={(v) => pages.onSize(Number(v))} />
+        <Button disabled={pages.page <= 1} onClick={() => pages.onPage(pages.page - 1)}>
+          Previous
+        </Button>
+        <Button disabled={last} onClick={() => pages.onPage(pages.page + 1)}>
+          Next
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -111,7 +134,8 @@ export function DataTable<T extends object>({
    * be ticked. */
   ticked?: string[];
   onTicked?: (keys: string[]) => void;
-  pages: Pages;
+  /** Left out for rows that fit on one page. */
+  pages?: Pages;
   /** The rows are of an earlier choice, while the new ones are on their way. */
   stale?: boolean;
   empty?: ReactNode;
@@ -129,7 +153,7 @@ export function DataTable<T extends object>({
   );
   const selection = Object.fromEntries((ticked ?? []).map((k) => [k, true as const]));
   const sorting = [{ id: order.by, desc: order.down }];
-  const pagination = { pageIndex: pages.page - 1, pageSize: pages.size };
+  const pagination = { pageIndex: (pages?.page ?? 1) - 1, pageSize: pages?.size ?? Math.max(1, rows.length) };
   const table = useTable<typeof features, T>({
     features,
     columns: defs,
@@ -145,14 +169,14 @@ export function DataTable<T extends object>({
     enableMultiSort: false,
     enableSortingRemoval: false,
     manualPagination: true,
-    rowCount: pages.total ?? -1,
+    rowCount: pages ? (pages.total ?? -1) : rows.length,
     enableRowSelection: !!onTicked,
     onSortingChange: (change) => {
       const next = functionalUpdate(change, sorting)[0];
       if (next) onOrder({ by: next.id, down: next.desc });
     },
     onRowSelectionChange: (change) => onTicked?.(Object.keys(functionalUpdate(change, selection))),
-    onPaginationChange: (change) => pages.onPage(functionalUpdate(change, pagination).pageIndex + 1),
+    onPaginationChange: (change) => pages?.onPage(functionalUpdate(change, pagination).pageIndex + 1),
   });
 
   const shown = table.getVisibleLeafColumns().flatMap((c) => byKey.get(c.id) ?? []);
@@ -161,11 +185,9 @@ export function DataTable<T extends object>({
   const at = (o: Order) => `${o.by}:${o.down}`;
   const now = byKey.get(order.by);
   const choices = orders.some((o) => at(o.order) === at(order)) ? orders : [...orders, { label: `${now?.label ?? order.by}, ${order.down ? "descending" : "ascending"}`, order }];
-  const from = (pages.page - 1) * pages.size;
-  const last = pages.total === undefined ? rows.length < pages.size : !table.getCanNextPage();
   return (
     <div data-component="DataTable" className="@container text-sm">
-      <div className="flex items-center gap-2 border-b border-line px-4 py-2 @wide:hidden">
+      <div className={cx("flex items-center gap-2 border-b border-line px-4 py-2 @wide:hidden", !pages && rows.length < 2 && "hidden")}>
         <span className="text-muted">Order</span>
         <Picker
           label="Order"
@@ -177,7 +199,7 @@ export function DataTable<T extends object>({
           }}
         />
       </div>
-      <div role="region" aria-label={`${label}, scrolls`} tabIndex={0} className={cx("@wide:max-h-list @wide:overflow-auto", stale && "opacity-60")}>
+      <div role="region" aria-label={`${label}, scrolls`} tabIndex={0} className={cx("@wide:max-h-list @wide:overflow-auto", stale && "opacity-60", !pages && rows.length > 0 && "-mb-px")}>
         {/* The roles are written out, because a browser drops a table's own
             where its rows are shown as blocks. */}
         <table
@@ -274,21 +296,7 @@ export function DataTable<T extends object>({
         </table>
         {rows.length === 0 && <p className="px-4 py-3 text-muted">{empty}</p>}
       </div>
-      {/* Its line lies on the last row's. */}
-      <div className="relative z-20 -mt-px flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line px-4 py-2">
-        <span data-field="shown" className="text-muted">
-          {rows.length > 0 && `${from + 1} to ${from + rows.length}${pages.total === undefined ? "" : ` of ${pages.total.toLocaleString("en-US")}`}`}
-        </span>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          <Picker label="Rows on a page" value={String(pages.size)} options={SIZES.map((n) => ({ value: String(n), label: `${n} a page` }))} onChange={(v) => pages.onSize(Number(v))} />
-          <Button disabled={!table.getCanPreviousPage()} onClick={() => table.previousPage()}>
-            Previous
-          </Button>
-          <Button disabled={last} onClick={() => pages.onPage(pages.page + 1)}>
-            Next
-          </Button>
-        </div>
-      </div>
+      {pages && <Footer pages={pages} rows={rows.length} />}
     </div>
   );
 }

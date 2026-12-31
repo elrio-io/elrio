@@ -69,7 +69,9 @@ that you never move a run the list doesn't have. The runs of a project, of a pip
 
 The page of a run that succeeded starts with its results: the files that no later step
 read, such as a table of genes or a plot. Its Results tab adds the
-files in between, such as trimmed reads, and searches them by name or step. The Inputs tab
+files in between, such as trimmed reads. Search them by name or step, choose one or more
+steps to see only their files, or press a column's heading to order them, such as by size
+to find what fills your storage. The Inputs tab
 has what went into the run: its samplesheet and inputs, each step's settings and software,
 and where the pipeline came from.
 
