@@ -2801,7 +2801,9 @@ changes what a run computes or reuses.
   `parse_run(app, caller, run)` answers 404 "no run" for a run in a
   project the caller does not see, so every handler that names a run
   (the run, its events, logs, readings, title, filing, analysis and
-  sign-off) checks it. `GET /runs` filters in SQL (`run_ids_in` takes
+  sign-off) checks it. A run's stream leaves out a `run_filed` that names
+  a project they don't see, and a `run_signed_off` in an analysis that is in
+  one now. `GET /runs` filters in SQL (`run_ids_in` takes
   the projects seen), so pages stay full. `GET /projects` lists only
   projects seen; `GET /analyses` and `/analyses/{n}` only analyses in
   them (404 otherwise). `GET /requests` and answering one use `request_seen`:

@@ -333,13 +333,17 @@ async fn log_in(server: &Server, email: &str) -> String {
 }
 
 async fn get(server: &Server, login: Option<&str>, path: &str) -> (StatusCode, Value) {
+    let (status, text) = get_text(server, login, path).await;
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+async fn get_text(server: &Server, login: Option<&str>, path: &str) -> (StatusCode, String) {
     let mut req = http().get(format!("{}{path}", server.base));
     if let Some(l) = login {
         req = req.header(COOKIE, format!("elrio_login={l}"));
     }
     let res = req.send().await.unwrap();
-    let status = res.status();
-    (status, res.json().await.unwrap_or(Value::Null))
+    (res.status(), res.text().await.unwrap_or_default())
 }
 
 async fn post(
@@ -1936,6 +1940,50 @@ async fn a_run_does_not_say_the_number_of_a_run_its_reader_does_not_see() {
     assert_eq!(status, StatusCode::OK, "{c}");
     assert!(c["steps"]["report"]["a_from"].is_string(), "{c}");
     assert!(!c["numbers"].to_string().contains("COUNT-1"), "{c}");
+}
+
+#[tokio::test]
+async fn a_runs_entries_name_no_project_its_reader_does_not_see() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    run_in(&sb, None);
+    // It was in analysis 1, in ATLAS, for a while, and signed off there.
+    sb.ok(&["analyses", "add", "Batch 3", "--project", "ATLAS"]);
+    sb.ok(&["runs", "file", "COUNT-1", "--analysis", "1"]);
+    sb.ok(&["runs", "sign-off", "COUNT-1", "--accept"]);
+    sb.ok(&["runs", "sign-off", "COUNT-1", "--clear"]);
+    sb.ok(&["runs", "file", "COUNT-1", "--no-analysis"]);
+    sb.ok(&["runs", "file", "COUNT-1", "--no-project"]);
+    // Then it was signed off in an analysis that everyone sees.
+    sb.ok(&["analyses", "add", "Open to all"]);
+    sb.ok(&["runs", "file", "COUNT-1", "--analysis", "2"]);
+    sb.ok(&["runs", "sign-off", "COUNT-1", "--accept"]);
+    let server = sb.serve_with_logins(&sign_in);
+    let entries = async |email: &str| {
+        let login = log_in(&server, email).await;
+        let path = "/api/v1/runs/COUNT-1/events";
+        let (status, text) = get_text(&server, Some(&login), path).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        text
+    };
+    let count = |text: &str, kind: &str| text.matches(&format!(r#""type":"{kind}""#)).count();
+    // Priya, an admin, sees ATLAS. Lee is no member of it.
+    let all = entries("priya@example.com").await;
+    assert!(all.contains(r#""project":"ATLAS""#), "{all}");
+    assert_eq!(count(&all, "run_signed_off"), 3, "{all}");
+    let lees = entries("lee@example.com").await;
+    assert!(!lees.contains("ATLAS"), "{lees}");
+    assert!(!lees.contains(r#""analysis":1"#), "{lees}");
+    // The rest is all there.
+    assert!(lees.contains(r#""analysis":2"#), "{lees}");
+    assert_eq!(count(&lees, "run_signed_off"), 1, "{lees}");
+    assert_eq!(count(&lees, "run_finished"), 1, "{lees}");
+    // Moving an analysis adds nothing to its runs' entries. Once Lee sees
+    // it, its sign-offs are for them too, or an open page would not update.
+    sb.ok(&["analyses", "file", "1", "--no-project"]);
+    let lees = entries("lee@example.com").await;
+    assert!(!lees.contains("ATLAS"), "{lees}");
+    assert_eq!(count(&lees, "run_signed_off"), 3, "{lees}");
 }
 
 #[tokio::test]

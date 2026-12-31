@@ -21,7 +21,7 @@ use axum::response::{IntoResponse, Json, Redirect, Response};
 use axum::routing::{MethodRouter, get, post};
 use core_types::Digest;
 use core_types::SourceId;
-use core_types::event::LoggedEvent;
+use core_types::event::{Event, LoggedEvent};
 use core_types::exec::CancellationToken;
 use core_types::ids::RequestId;
 use core_types::ids::{AttemptId, RunId};
@@ -1618,7 +1618,9 @@ async fn access_ends(app: Shared, headers: HeaderMap, run: RunId) {
 
 /// A run's stream: every history entry after the one named in
 /// `Last-Event-ID` (all of them without it), then each new entry and each
-/// new reading of a running step as it is recorded, until the run ends.
+/// new reading of a running step as it is recorded, until the run ends. What
+/// names a project that the caller does not see is left out
+/// ([`is_elsewhere`]).
 async fn events(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
@@ -1635,10 +1637,11 @@ async fn events(
     if first.is_empty() {
         return Err(Fail::NotFound(format!("run {run} not found")));
     }
+    let seen = seeing(&app, &caller).await?;
     let ended = access_ends(app.clone(), headers, run);
     let (tx, rx) = futures::channel::mpsc::unbounded::<SseEvent>();
     tokio::spawn(async move {
-        if let Err(e) = stream_run(&app.engine, run, first, after, &tx).await {
+        if let Err(e) = stream_run(&app.engine, run, first, after, &seen, &tx).await {
             tracing::warn!(%run, error = %e, "a run's stream stopped");
         }
     });
@@ -1648,12 +1651,28 @@ async fn events(
         .into_response())
 }
 
+/// Whether an entry of a run names a project that its reader does not see, or
+/// an analysis of one. A run can have been in one before it came to where they
+/// see it. An analysis counts by where it is now: moving it moves its runs, and
+/// adds no entry to them.
+async fn is_elsewhere(engine: &Engine, seen: &Seeing, e: &Event) -> Result<bool, EngineError> {
+    Ok(match e {
+        Event::RunFiled { project, .. } => !seen.project(project.as_ref()),
+        Event::RunSignedOff { analysis, .. } if !matches!(seen, Seeing::All) => {
+            let now = engine.log().analyses().get(*analysis).await?;
+            now.is_none_or(|a| !seen.project(a.project.as_ref()))
+        }
+        _ => false,
+    })
+}
+
 /// Fills a run's stream until the run ends or the client goes away.
 async fn stream_run(
     engine: &Engine,
     run: RunId,
     mut batch: Vec<LoggedEvent>,
     after: i64,
+    seen: &Seeing,
     tx: &futures::channel::mpsc::UnboundedSender<SseEvent>,
 ) -> Result<(), EngineError> {
     let mut fold = RunFold::new(run);
@@ -1663,7 +1682,7 @@ async fn stream_run(
     loop {
         for e in &batch {
             fold.apply(e)?;
-            if e.seq <= after {
+            if e.seq <= after || is_elsewhere(engine, seen, &e.event).await? {
                 continue;
             }
             let msg = SseEvent::default()
