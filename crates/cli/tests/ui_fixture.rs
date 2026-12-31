@@ -916,7 +916,8 @@ fn serve_the_ui_fixture() {
         .env("PATH", &path)
         .envs(s3_env());
         if launch {
-            c.arg("--allow-launch");
+            // The toy pipelines' steps run without a container.
+            c.args(["--allow-launch", "--allow-process-steps"]);
         }
         c
     };

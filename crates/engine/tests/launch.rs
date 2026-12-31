@@ -676,3 +676,41 @@ fn a_launch_limited_to_s3_names_no_file_on_this_machine() {
         assert!(err.to_string().contains("only s3:// files"), "{err}");
     }
 }
+
+/// Resolving is what reads the files, whatever was checked before it.
+#[test]
+fn a_pipelines_own_samplesheet_names_only_files_in_its_folder_on_a_shared_server() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(tmp.path());
+    let pipeline = tmp.path().join("pipeline");
+    std::fs::create_dir(pipeline.join("data")).unwrap();
+    let mut spec = launch_spec();
+    spec["inputs"]["words"]["path"] = json!("other.txt");
+    spec["tables"]["samples"]["path"] = json!("data/samples.csv");
+    let shared = Launch {
+        s3_only: true,
+        ..launch(tmp.path(), &[], &[])
+    };
+    let on_laptop = launch(tmp.path(), &[], &[]);
+    let full = tmp.path().join("batch/words.txt").display().to_string();
+    for (file, inside) in [
+        ("../other.txt", true),
+        ("../../batch/words.txt", false),
+        (full.as_str(), false),
+    ] {
+        let sheet = format!("sample,text\nA,{file}\n");
+        std::fs::write(pipeline.join("data/samples.csv"), sheet).unwrap();
+        resolve_with(&spec, &pipeline, &on_laptop, &NoLookups).unwrap();
+        let got = resolve_with(&spec, &pipeline, &shared, &NoLookups);
+        match got {
+            Ok(_) => assert!(inside, "{file} was read"),
+            Err(e) => {
+                assert!(!inside, "{file}: {e}");
+                assert!(
+                    e.to_string().contains("outside the pipeline's folder"),
+                    "{e}"
+                );
+            }
+        }
+    }
+}

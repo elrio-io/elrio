@@ -891,8 +891,10 @@ For one attempt of task `T` in run `R`:
 1. Stage inputs (from `R`'s area) and execute.
 2. If the outcome is not `Exited{0}`: emit `TaskFailed` and set the scratch
    directory aside (below). **Stop. Nothing has been recorded.**
-3. Check that every declared output exists with the declared kind. Undeclared
-   files are ignored.
+3. Check that every declared output exists with the declared kind, and that
+   the way to it stays in the step's working directory once links are followed
+   (`run::stays_in`), because elrio reads it with its own rights, outside the
+   container. Undeclared files are ignored.
 4. Hash each output, building a Tree for directories. Apply the determinism
    hook (§8).
 5. `put_file` every blob into `R`'s area. Orphans from a crash at this point
@@ -2686,7 +2688,8 @@ may do is not built (issue 97).
   token's `hd` (hosted domain) must also be that domain. Anyone else is
   refused with a page that says to ask an admin. `hd`, `xms_edov` and
   `name` are read from the ID token's payload after its signature and
-  claims are verified. `return` must be a path on this server.
+  claims are verified. `return` must be a path on this server, parsed as a
+  browser parses it (`sign_in::safe_path`).
 - **Requests.** With logins on, every `/api/v1/` request needs a login,
   or gets 401 `{ error, sign_in: "/sign-in" }`; the pages themselves load
   without one and send the browser to `/sign-in` on a 401. The caller of
@@ -2702,8 +2705,25 @@ may do is not built (issue 97).
 - **Files a launch may read.** With logins, `Launch.s3_only` is set:
   a launch's inputs and tables, and every file named in a table it gives or
   in one read from S3, must be `s3://` addresses. The pipeline's own files,
-  from the catalogue, are allowed: an admin published them. Without logins,
+  from the catalogue, are allowed, but only those in its folder: an admin
+  vouched for the pipeline, whose author may be someone else. So an input,
+  samplesheet, pixi folder or row of its own samplesheet whose path is
+  absolute or leads out with `..` is refused (`resolve::leads_outside`; the
+  path alone tells, because a version holds no links). Without logins,
   local paths work, as an agent on a laptop needs.
+- **Steps without a container.** With logins, a pipeline with a
+  `{ "process": {} }` step is refused, on workers too, since such a step
+  runs as elrio's own user and could read its passwords and use its access
+  to the database. `elrio serve --allow-process-steps` allows them.
+  `checks::not_for_a_shared_server` holds this rule and the one on paths.
+  `launch_args` applies it to every preview, launch and approval,
+  `add_version` when the API adds a version, and `start_version_builds`
+  before it reads a pixi folder. `elrio run` on the server's own terminal is
+  its operator's, and is not limited.
+- **Open streams.** A run's events and a step's log check their reader again
+  every 2 s (`access_ends`), with the same key or cookie and the same project
+  rule as when they opened, and end once it no longer passes. A stream can
+  stay open for as long as a run does, which can be days.
 - **API.** `GET /api/v1/permissions` adds `person` (`Account { number,
   name, email, role }`, or none without logins) and `can` (the actions
   this caller may take: every action with `--allow-launch` and no logins,

@@ -13,9 +13,9 @@ licence. We are building it for two things:
   software that made it.
 
 The tools most teams use today were designed over ten years ago. They run the
-steps, and leave you to find or build the rest: the cloud setup, the web UI for
-starting and following runs, and a way to work out why last night's run
-failed. elrio puts these in one program. Because it starts the machines and runs
+steps but leave you to find or build the rest: the cloud setup, the web UI for
+starting and following runs, and a way to work out why runs
+fail. elrio puts these in one program. Because it starts the machines and runs
 the steps itself, it can tell you why a step failed, and which inputs, script
 and software version made any file.
 
@@ -38,7 +38,7 @@ we wanted things that are hard to add to them now.
 
 ### One tool from the samplesheet to the machine
 
-When a run fails overnight, the cause might be in the script, the settings or
+When a run fails, the cause might be in the script, the settings or
 the cloud machine. If each belongs to a different tool, you go through them one
 by one. elrio starts the machines and runs the steps itself, so it can tell you
 that a step ran out of memory, or that AWS took its machine away.
