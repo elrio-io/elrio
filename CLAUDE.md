@@ -184,7 +184,8 @@ request, unless a developer asks you to in chat. To review one, comment on it.
 
 | File | What it is for |
 |---|---|
-| `README.md` | What elrio is, why it exists, and how to try it, in that order |
+| `README.md` | What elrio is, why it exists, and how to try it, in that order. About 600 words, because people decide there whether to go on; anything longer goes in `docs/` |
+| `docs/get-started.md` | A tutorial that carries on from the README's example, to a change, an agent and a shared server |
 | `docs/how-it-works.md` | The ideas, for someone deciding whether to use it |
 | `docs/writing-pipelines.md`, `docs/running.md`, `deploy/aws/README.md` | How to do things |
 | `docs/status.md` | What works, how it was checked, and what is missing |

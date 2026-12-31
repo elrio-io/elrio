@@ -100,7 +100,7 @@ Tests enforce the first three.
    them; after a deliberate change, update them with
    `pnpm --filter ui test:screenshots --update-snapshots` on Linux (CI's
    artifact has them).
-   The README's pictures are apart from these, and CI doesn't compare them,
+   The pictures in the README and `docs/` are apart from these, and CI doesn't compare them,
    because they hold dates and times. After a change that a reader would
    notice in one, take them again with `pnpm --filter ui readme:pictures`
    (it needs the database, and takes about a minute). Only then: every set
