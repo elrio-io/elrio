@@ -238,6 +238,8 @@ pub(crate) struct Inner {
     /// Pauses before each retry of an input copy (ARCHITECTURE.md §14.4),
     /// and while a step's inputs or results wait for the store (§7).
     pub(crate) retry_pauses: Vec<std::time::Duration>,
+    /// The pipelines of the runs that pages show.
+    pub(crate) specs: Arc<crate::planned::Specs>,
 }
 
 /// Pauses before the retries of an input copy that failed with a network
@@ -452,6 +454,7 @@ impl Engine {
                 ship_interval: SHIP_INTERVAL,
                 sweeping: Arc::default(),
                 retry_pauses: RETRY_PAUSES.to_vec(),
+                specs: Arc::default(),
             }),
         })
     }
@@ -1853,6 +1856,7 @@ impl Inner {
             ship_interval: self.ship_interval,
             sweeping: self.sweeping.clone(),
             retry_pauses: self.retry_pauses.clone(),
+            specs: self.specs.clone(),
         }
     }
 }

@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use core_types::exec::{ImageRecipe, ImageResolveError, ImageResolver, PinnedImage};
+use core_types::identity::ExecutorLock;
 use core_types::plan::{Lockfile, ResolvedEnv};
 use core_types::reuse::Actor;
 use core_types::spec::{Spec, SpecEnv};
@@ -135,6 +136,26 @@ impl Engine {
             pins,
             kept,
         })
+    }
+
+    /// Names for the images in `locks`, by ID, where a version in the
+    /// catalogue names that exact image.
+    pub async fn image_names(
+        &self,
+        locks: impl IntoIterator<Item = &ExecutorLock>,
+    ) -> Result<BTreeMap<String, String>> {
+        let ids: BTreeSet<&String> = locks
+            .into_iter()
+            .filter_map(|l| match l {
+                ExecutorLock::Container { image_digest, .. } => Some(image_digest),
+                ExecutorLock::Process {} => None,
+            })
+            .collect();
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let ids: Vec<String> = ids.into_iter().cloned().collect();
+        Ok(self.log().catalogue().image_names(&ids).await?)
     }
 
     /// Records which exact images a version that was just published runs, and

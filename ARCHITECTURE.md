@@ -1861,8 +1861,9 @@ for anything missing and 400 for a malformed id.
 | `GET /api/v1/runs/{run}/events` | Server-Sent Events: `entry` (id = `seq`, resumable with `Last-Event-ID`), `reading`, `waiting` (`StreamWaiting`: the steps that wait for a worker machine, each time that changes), and a comment every 15 s |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/log` | a log, streamed; `?attempt=&stream=&follow=` |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/readings` | an attempt's readings |
-| `GET /api/v1/files/{digest}` | the blob, streamed; a tree is listed |
-| `GET /api/v1/files/{digest}/download` | S3: a redirect to a 15-minute signed URL for that object; local: the blob |
+| `GET /api/v1/files/{digest}` | the blob, streamed; a tree is listed, also one inside an output folder. The header `elrio-shown-as` gives the type that `/view` would send it as |
+| `GET /api/v1/files/{digest}/download?name=` | S3: a redirect to a 15-minute signed URL for that object; local: the blob. Saved as `name`, kept to letters, digits and a few signs |
+| `GET /api/v1/files/{digest}/view` | a picture or an HTML report, sealed off (§15.3); 415 for anything else |
 | `GET /api/v1/files/{digest}/provenance` | as `elrio provenance --json`, with the number and verdict of each run that made the file; `?recursive=true` |
 | `GET /api/v1/openapi.json` | the OpenAPI document |
 | `GET /api/v1/projects` | `[ProjectView]`, as `elrio projects --json` (§18) |
@@ -1931,12 +1932,36 @@ locations only, browsed through `GET /api/v1/folders`; leaving a field
 empty keeps the spec's own file. It sends the preview, shows problems by
 field, and starts with `started_by: {type: "web_page"}`, which `elrio run`
 records as `Actor::WebPage` (`--started-from-web`).
+`?like=<run>` fills it in from that run's view: the `s3://` locations of its
+samplesheets and files, and its analysis, project and title. A samplesheet built
+in the form (`<store>/samplesheets/<digest>.csv`) is read back and sent again
+as text, so it gets the same fingerprint. The pipeline's own files stay empty, and
+a file on a computer is named but not filled in. While the server can't be
+reached there is no form, because an empty one would start a run on the
+pipeline's own files. It never resumes the run, because
+work is reused only when someone asks for that
+([issue 138](https://github.com/elrio-io/elrio/issues/138)).
+
+The step is in the address (`?step=`), so the browser's Back goes one step
+back. An address that names a step after one that is not complete opens the
+incomplete one. What is filled in is kept in the tab's `sessionStorage`, by
+account and pipeline version, until the run starts, the person empties the form
+or signs out in any tab. The form waits until it knows the account, because one kept
+under no account would be shown to the next person. One that opened empty, because its
+`?like=` run could not be read, is kept apart from one filled in from that run. With nothing kept,
+the form opens at its first step, whatever the address says. The preview is
+not kept: opening the review checks again, and an answer that comes after a
+change is thrown away. A start on its way is ended only by its own answer, so
+that pressing Start twice can't start two runs. The form is kept with a mark
+until that answer. If it never comes, because the page was left or the connection
+broke, the form says that its run may have started.
 
 **Tables built from a folder** (`engine::sheets`). A table opts in with
 `TableSpec.from_folder` (`FromFolder::Fastq`, `"fastq"`, the only kind),
 which is not part of the plan, so it changes no fingerprint. `columns(spec, table)` lists a
 samplesheet's columns: its key, its file columns, then every other column
-the spec reads (`row.<name>` anywhere in a step, and the columns derived
+the spec reads (an input `from` or variant `by` `row.<name>`, `{row.<name>}`
+where it is filled in, `per`, `where` and `match`, and the columns derived
 columns read) or lists in `accepts`, with `choices` from `accepts`, or else
 when a one-column `lookup` limits it to its map's keys. `pair(files, file_columns)` turns an S3 folder's FASTQ files
 (`.fastq`, `.fq`, either gzipped) into rows. A name ends, before its
@@ -1950,7 +1975,9 @@ name. A `LaunchRequest` may give `tables: {option: csv}` instead of a location:
 `<store>/samplesheets/<digest>.csv`, so the lockfile's `samplesheets`
 names its fingerprint. `elrio mcp` has `table_from_folder`, and
 `preview_launch` takes `tables`. `LaunchOption.from_folder` tells the
-launch wizard which tables offer it.
+launch wizard which tables offer it, and `LaunchOption.columns` (the same
+`columns(spec, table)`) lets the form and the Pipelines page name the columns
+that a samplesheet needs.
 
 **Tasks, not samples**.
 The API and the interface add no noun to a pipeline: a step instance is a
@@ -2015,6 +2042,21 @@ at once. The list is a cache
 of the history and never a source: `the_kept_list_of_runs_says_what_the_whole_history_says`
 compares the two. The command line folds afresh each time.
 
+**Steps still to come** (`engine::planned`). The history names a task once it
+is ready to start. `RunView.planned` lists every step of the run's pipeline, in
+an order they can run in, from the snapshot in `PipelineRef.tree`, and counts
+each step's tasks from the names of the run's inputs, which contain the row
+(`samples/WT_REP1/fastq_1/0`). It is worked out when read and written nowhere,
+so runs from before it have it too. A step with `where` or `per` has no count, and nor has one over
+a table whose rows may name no file (no step that runs for every row needs
+one), because only the samplesheet says, and the file may have changed since.
+Such a step adds nothing to the total, as it may have no task, and
+`StepCounts.at_least` is true. The list is empty for a spec file run directly,
+and when the snapshot is gone. The engine keeps the specs it has read. A page
+or the list of runs waits at most 1 second for one that is still in the store,
+without holding the list's lock, and shows what the history says meanwhile;
+the read goes on, and a later answer has the steps.
+
 **Waiting for a machine.** `TaskStarted` is appended when a step is given to
 the queue, so the history cannot tell a step that waits from one that runs. A
 step is `queued` (`StepState::Queued`, "waiting for a machine") while its
@@ -2077,7 +2119,12 @@ a request naming an agent is refused until agents have keys). Then:
   It answers `202 LaunchWaiting { request, run_id, actions, summary,
   approve_with, approve_at }`, where `approve_at` is
   `/requests?request=<id>` on a server with logins. A summary names runs by
-  their number.
+  their number. The menu counts the waiting requests that this person may
+  answer, and asks for them every 10 seconds; an answer of 401 there leaves the
+  page alone, because it may hold a half-filled form. On the Requests page,
+  no row moves while someone reads it, or a click meant for one Approve would
+  land on another: requests that arrive wait behind a "Show 1 new request"
+  button, and one that is answered elsewhere keeps its height.
 - `Allowed`: appends `Allowed { … }` and starts the run (unreachable at the
   starting rules).
 
@@ -2156,6 +2203,71 @@ run's state.
 one that ended another way first was asked to stop. An orchestrator older
 than this event never looks for it, so its run goes on; the run's page says
 so after 2 minutes.
+
+### 15.3 Pictures and reports that a pipeline made
+
+An HTML report, such as MultiQC's, is a program: its code draws its charts.
+The code comes from a pipeline, its inputs or a package in its image, and the
+person who opens it may be signed in as an admin. Served as an ordinary page
+of elrio, it could start runs in their name. So
+`GET /api/v1/files/{digest}/view` sends it as a page of no site:
+
+- **`Content-Security-Policy: sandbox allow-scripts`** gives it an origin of
+  its own. It has no cookies or storage, can't read elrio's pages or answers,
+  and can't open windows, send forms or move the page around it.
+- **`default-src 'none'`,** with only inline, `data:` and `blob:` content
+  allowed: it makes no requests. A report that takes its charts library from
+  a website stays partly blank.
+- **`Connection-Allowlist: ()`** shuts the ways out that a policy has no word
+  for: WebRTC calls, and leaving for a website with something in the address.
+- **The page around it** shows it in `<iframe sandbox="allow-scripts">`, and
+  elrio's pages are sent with `frame-src 'self'`, which keeps the frame from
+  leaving in browsers that don't know the header above.
+- **Not as a whole page.** On elrio's own address a file could draw a sign-in
+  box and pose as elrio. `/view` answers 400 when the browser says
+  `Sec-Fetch-Dest: document`, and `Vary` keeps the frame's copy from being
+  used for a page.
+
+**What is left.** Only Chromium's browsers, such as Chrome and Edge, know
+`Connection-Allowlist`: from version 152 on, by what was written about it, and
+we tried Chromium 159 in December 2026. In Firefox, Safari and older versions
+a report's code can still pass on what is in the report itself
+through WebRTC. It can't get at the login or at anything else in elrio there
+either. Taking WebRTC away with code of our own doesn't hold, because a frame
+that the report makes gets a new one. Browsers send `Sec-Fetch-Dest` only over
+https and to this computer, so on a plain `http://` address elsewhere a link
+straight to `/view` does open the file, sandboxed, as a whole page.
+
+**One thing is added to a report:** a script before its own code, after its
+doctype, that stands in for `localStorage`, `sessionStorage` and cookies and
+keeps nothing. Reading those is an error in a sandbox, and MultiQC reads them
+as it starts and would draw no chart. The download is the file as it is
+stored.
+
+The type comes from how the file starts, never from its name, and is one of
+PNG, JPEG, GIF, WebP, SVG and HTML, sent with `nosniff`. Every other file is
+415, and is shown as text or a table by the page, or downloaded. `/files/…`
+and `/download` never send a type that a browser would run.
+
+Who may see a file is decided as for `/files/{digest}` (§19).
+
+**Names.** A blob has none. `OutputView.file_name` and `Producer.file_name`
+are the last part of the output's declared path. A file's page takes the run,
+step and folders that a person came through from its address
+(`?run=&step=&in=`), because the same bytes can have several names and
+producers. It checks each against the run and the folders' listings, and
+otherwise ignores them.
+
+**End results.** `OutputView.read_by_a_step` says whether another step of the
+run read an output, or a file inside it. The run's page lists the others first
+once the run has succeeded. The history has only the fingerprints of what a
+step read, so two files with the same bytes, such as two empty lists of
+warnings, can't be told apart. An output counts as read only if nothing else
+could be meant, or if that is clear for the same output of another sample. A
+result missing from the list is worse than one too many. Folder listings are
+read, several at once, only when a step read a file that no input and no whole
+output explains: on S3 each is a request, and reading all of them took 47
+seconds for a run of 40 folder results.
 
 ## 16. Reuse only when chosen
 
@@ -2523,8 +2635,8 @@ changes what a run computes or reuses.
   /api/v1/runs/{run}/analysis` (`RunAnalysis`); `LaunchRequest` and
   `LaunchStart` take `analysis`. `RunView`, `RunSummary` and `RunChanged`
   carry `analysis`. Pages: `/analyses` (list, and a form to add one) and
-  `/analyses/{n}`; the run page offers "Change the analysis", and hides
-  "Change the project" while the run is in one. MCP adds
+  `/analyses/{n}`; the run page's "Edit details" sets the analysis, and hides
+  the project while the run is in one. MCP adds
   `list_analyses`, `get_analysis`, `add_analysis`, `rename_analysis`,
   `file_analysis` and `file_run_in_analysis`; `list_runs` and
   `preview_launch` take `analysis`.
@@ -2584,7 +2696,7 @@ changes what a run computes or reuses.
   no run) is seen only by the first two, since its words may name a project.
   `GET /launches/{run_id}` follows the launch's project, then the run's. `check_project` and `check_analysis` refuse a project not seen,
   so filing or launching into one needs it, as leaving one needs the run
-  seen. **Files:** `GET /files/{digest}`, `/download` and `/provenance`
+  seen. **Files:** `GET /files/{digest}`, `/view`, `/download` and `/provenance`
   answer 404 unless a run seen made the blob (`elrio_blob_producers`
   joined to its event's run) or read it (`SourceMirrored` with that
   `digest`, by an expression index on `payload->>'digest'`); provenance
@@ -3038,6 +3150,13 @@ today (issue 71). A feature that one cloud alone offers can't be relied on.
 **Everything can be done from an agent, and the web pages add what is easier to
 see.** Every action added to a page needs an agent's equivalent. It also has to
 work for people without an agent, who start and follow runs in a browser.
+
+**HTML reports open in elrio's pages, sealed off.** People had to download each
+MultiQC report to look at it. Switching a report's code off would be simpler,
+but its charts are drawn by that code and would be blank. The seal costs the
+parts that a report loads from websites, and in Firefox and Safari it doesn't
+stop a report from passing on its own contents (§15.3). A downloaded report
+can do that in every browser.
 
 **An agent asks a person before it starts a run, reuses work or publishes a
 version.** Those cost money or decide what others rely on. This is the starting

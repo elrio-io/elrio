@@ -33,15 +33,14 @@ test("signing_in_names_the_person_and_signing_out_ends_it", async ({ page }) => 
 test("a_member_sees_no_buttons_that_change_anything", async ({ page }) => {
   await signIn(page, "/analyses", "lee@example.com");
   await expect(page.locator('[data-analysis="1"]')).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add the analysis" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add an analysis" })).toHaveCount(0);
   await page.goto(`${fixture().url_logins}/analyses/1`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Batch 3 quantification");
   await expect(page.getByRole("button", { name: "Rename" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Change the project" })).toHaveCount(0);
   await page.goto(`${fixture().url_logins}/runs/fanout-draft-1`);
   await expect(page.locator('[data-field="run-analysis"]')).toHaveText("Batch 3 quantification");
-  await expect(page.getByRole("button", { name: "Change the title" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Change the analysis" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Edit details" })).toHaveCount(0);
 });
 
 test("launch_organises_analyses_but_an_admin_moves_them_between_projects", async ({ page }) => {

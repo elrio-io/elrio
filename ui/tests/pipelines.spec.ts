@@ -19,8 +19,8 @@ test("the_pipelines_page_lists_every_pipeline_and_its_versions", async ({ page }
   await expect(fanout.locator('[data-version="2.0"]')).not.toContainText("default");
   // What a launch needs: the samplesheet and the prefix, which has a file
   // of its own in the pipeline.
-  await expect(fanout.locator('[data-version="1.0"]')).toContainText("--samplesheet");
-  await expect(fanout.locator('[data-version="1.0"]')).toContainText("--prefix");
+  await expect(fanout.locator('[data-version="1.0"]')).toContainText("samplesheet");
+  await expect(fanout.locator('[data-version="1.0"]')).toContainText("prefix");
   await expect(page.locator('[data-pipeline="gated"]')).toBeVisible();
   await fanout.locator('[data-version="2.0"]').getByRole("link", { name: "Graph of steps" }).click();
   await expect(page).toHaveURL(/\/pipelines\/fanout\/2\.0$/);
@@ -110,12 +110,17 @@ test("an_unknown_pipeline_says_so", async ({ page }) => {
 test("an_admin_adds_a_pipeline_version_from_git_on_the_pipelines_page", async ({ page }) => {
   await signIn(page, "/pipelines", "priya@example.com");
   const errors = noBrowserErrors(page);
+  // The pipelines come first; the form opens when it is asked for.
+  await expect(page.locator('[data-pipeline="fanout"]')).toBeVisible();
   const form = page.locator('[data-field="add-version"]');
+  await expect(form).toHaveCount(0);
+  await page.getByRole("button", { name: "Add a version" }).click();
   await form.getByLabel("Pipeline").fill("greeting");
   await form.getByLabel("Version").fill("1.0");
   await form.getByLabel("From git").fill(fixture().git_source);
   await form.getByRole("button", { name: "Add" }).click();
-  await expect(form).toContainText("greeting 1.0");
+  await expect(page.locator('[data-field="version-added"]')).toContainText("Added greeting 1.0");
+  await expect(form).toHaveCount(0);
   // Listed at once, ready to launch.
   const added = page.locator('[data-pipeline="greeting"] [data-version="1.0"]');
   await expect(added).toContainText("greeting-v1");
@@ -126,6 +131,7 @@ test("an_admin_adds_a_pipeline_version_from_git_on_the_pipelines_page", async ({
 test("a_version_that_cannot_be_fetched_says_why", async ({ page }) => {
   await signIn(page, "/pipelines", "priya@example.com");
   const form = page.locator('[data-field="add-version"]');
+  await page.getByRole("button", { name: "Add a version" }).click();
   await form.getByLabel("Pipeline").fill("greeting");
   await form.getByLabel("Version").fill("9.9");
   await form.getByLabel("From git").fill(fixture().git_source.replace("greeting-v1", "no-such-tag"));
@@ -137,5 +143,15 @@ test("a_version_that_cannot_be_fetched_says_why", async ({ page }) => {
 test("only_an_admin_sees_how_to_add_a_version", async ({ page }) => {
   await signIn(page, "/pipelines", "sam@example.com");
   await expect(page.locator('[data-pipeline="fanout"]')).toBeVisible();
-  await expect(page.locator('[data-field="add-version"]')).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add a version" })).toHaveCount(0);
+});
+
+test("a_pipeline_says_what_a_run_needs_in_words", async ({ page }) => {
+  await page.goto("/pipelines");
+  const needs = page.locator('[data-field="needs"]');
+  await expect(needs.filter({ hasText: "sample, reads" }).first()).toHaveText(
+    "A run needs nothing from you. The pipeline has its own samplesheet (columns sample, reads, mode) and prefix, which you can replace.",
+  );
+  await expect(page.locator('[data-pipeline="gated"]').locator(needs)).toHaveText("A run needs data.");
+  await expect(page.locator("main")).not.toContainText("--samplesheet");
 });

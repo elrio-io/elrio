@@ -276,6 +276,7 @@ export AWS_ENDPOINT_URL=http://localhost:4566 AWS_ALLOW_HTTP=true \
 ```
 
 Each test uses a fresh prefix under `s3://elrio-test` (override with `ELRIO_TEST_S3_URL`).
+Without `AWS_ENDPOINT_URL` the tests refuse to start, because they would use the real AWS.
 
 Gate Docker or S3 tests on `ELRIO_TEST_DOCKER` or `ELRIO_TEST_S3`, which CI
 sets, and never skip a test silently in any other way. CI leaves out of pull

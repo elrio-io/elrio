@@ -4,7 +4,10 @@
 use std::collections::BTreeMap;
 
 use core_types::Name;
-use core_types::spec::{Spec, TableSpec};
+use core_types::spec::{
+    CommandTemplate, ForEach, InputRef, OutputDecl, ParamValue, Spec, SpecStep, StepInput,
+    TableSpec,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -82,28 +85,37 @@ pub fn columns(spec: &Spec, table: &Name) -> Vec<SheetColumn> {
             }
         }
     }
-    // `row.<name>` anywhere in a step that runs once per row of this table,
-    // unless another table it runs over has that column, and the columns
-    // it runs once per or keeps rows by.
+    // What a step that runs over this table reads, unless another table it
+    // runs over has that column: `{row.<name>}`, and the columns it runs
+    // once per, keeps rows by or matches another step's tasks by.
     for step in spec.steps.values() {
-        let Some(for_each) = step.for_each.as_ref().filter(|f| f.uses(table)) else {
-            continue;
-        };
-        for level in for_each.levels().iter().filter(|l| l.table == *table) {
+        let levels = step.for_each.as_ref().map(ForEach::levels);
+        for level in levels.iter().flatten().filter(|l| l.table == *table) {
             for col in level.per.iter().chain(level.only.keys()) {
                 read.entry(col.clone()).or_default();
             }
         }
-        let text = serde_json::to_string(step).unwrap_or_default();
-        for (i, _) in text.match_indices("row.") {
-            let name: String = text[i + 4..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if let Ok(n) = name.parse::<Name>()
-                && reads_from(spec, step, table, &n)
-            {
-                read.entry(n).or_default();
+        let mut reads = |step: &SpecStep, col: Name| {
+            if reads_from(spec, step, table, &col) {
+                read.entry(col).or_default();
+            }
+        };
+        for col in row_columns(step) {
+            reads(step, col);
+        }
+        for input in inputs_of(step) {
+            let InputRef::StepOutput { step: from, .. } = &input.from else {
+                continue;
+            };
+            // Both tasks must have a column that they are matched by. An
+            // input's `where` picks among the other step's tasks.
+            for col in &input.matching {
+                reads(step, col.clone());
+            }
+            if let Some(from) = spec.steps.get(from) {
+                for col in input.matching.iter().chain(input.only.keys()) {
+                    reads(from, col.clone());
+                }
             }
         }
     }
@@ -119,6 +131,82 @@ pub fn columns(spec: &Spec, table: &Name) -> Vec<SheetColumn> {
                 choices,
             });
         }
+    }
+    out
+}
+
+/// A step's inputs, with those of each of its variants.
+fn inputs_of(step: &SpecStep) -> impl Iterator<Item = &StepInput> {
+    let cases = step.variants.iter().flat_map(|v| v.cases.values());
+    step.inputs
+        .values()
+        .chain(cases.flat_map(|c| c.inputs.values()))
+}
+
+/// The columns that resolving `step` reads as `row.<column>`: a variant's
+/// choice, an input, and `{row.<column>}` wherever it is filled in. The same
+/// letters elsewhere, such as R's `row.names=FALSE`, are the tool's own.
+fn row_columns(step: &SpecStep) -> Vec<Name> {
+    let mut out: Vec<Name> = Vec::new();
+    let command = |c: &Option<CommandTemplate>, out: &mut Vec<Name>| match c {
+        Some(CommandTemplate::Argv(args)) => {
+            for a in args {
+                out.extend(placeholders(a, true));
+            }
+        }
+        Some(CommandTemplate::Script(script)) => out.extend(placeholders(script, true)),
+        None => {}
+    };
+    let values = |params: &BTreeMap<Name, ParamValue>,
+                  outputs: &BTreeMap<Name, OutputDecl>,
+                  out: &mut Vec<Name>| {
+        for p in params.values() {
+            if let ParamValue::Str(s) = p {
+                out.extend(placeholders(s, false));
+            }
+        }
+        for o in outputs.values() {
+            out.extend(placeholders(o.path.as_str(), false));
+        }
+    };
+    command(&step.command, &mut out);
+    values(&step.params, &step.outputs, &mut out);
+    if let Some(v) = &step.variants {
+        out.extend(v.by.strip_prefix("row.").and_then(|c| c.parse().ok()));
+        for case in v.cases.values() {
+            command(&case.command, &mut out);
+            values(&case.params, &case.outputs, &mut out);
+        }
+    }
+    for input in inputs_of(step) {
+        if let InputRef::Row(col) = &input.from {
+            out.push(col.clone());
+        }
+        if let Some(s) = &input.stage_as {
+            out.extend(placeholders(s, false));
+        }
+    }
+    out
+}
+
+/// The columns named as `{row.<column>}` in `s`. In a command, `{{` is a
+/// brace and starts no placeholder, as when it is filled in.
+fn placeholders(s: &str, command: bool) -> Vec<Name> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(start) = rest.find('{') {
+        let after = &rest[start..];
+        if command && after.starts_with("{{") {
+            rest = &after[2..];
+            continue;
+        }
+        let Some(end) = after.find('}') else { break };
+        out.extend(
+            after[1..end]
+                .strip_prefix("row.")
+                .and_then(|c| c.parse().ok()),
+        );
+        rest = &after[end + 1..];
     }
     out
 }
@@ -172,12 +260,7 @@ pub(crate) fn not_accepted(
 /// Whether `row.<column>` in `step` reads `table`: the step runs over it,
 /// and it is the table its spec gives that column, or the first table the
 /// step runs over when none does.
-pub(crate) fn reads_from(
-    spec: &Spec,
-    step: &core_types::spec::SpecStep,
-    table: &Name,
-    column: &Name,
-) -> bool {
+pub(crate) fn reads_from(spec: &Spec, step: &SpecStep, table: &Name, column: &Name) -> bool {
     let Some(for_each) = &step.for_each else {
         return false;
     };
@@ -398,6 +481,78 @@ mod tests {
         );
         // A column no table names is asked of the first.
         assert_eq!(names("regions"), ["region", "bed"]);
+    }
+
+    #[test]
+    fn a_samplesheets_columns_include_the_ones_steps_are_matched_by() {
+        let example = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/variants/pipeline.json"
+        );
+        let spec: Spec = serde_json::from_slice(&std::fs::read(example).unwrap()).unwrap();
+        let names: Vec<String> = columns(&spec, &"samples".parse().unwrap())
+            .into_iter()
+            .map(|c| c.name.to_string())
+            .collect();
+        assert_eq!(names, ["sample", "fastq", "lane", "patient", "status"]);
+    }
+
+    #[test]
+    fn a_samplesheets_columns_include_the_ones_an_input_keeps_another_steps_tasks_by() {
+        let step = |inputs| {
+            json!({
+                "for_each": "samples",
+                "env": { "process": {} },
+                "command": { "argv": ["toytool"] },
+                "inputs": inputs,
+                "outputs": { "out": { "path": "out.txt" } }
+            })
+        };
+        let mut all = step(json!({
+            "normals": { "from": "steps.one[*].outputs.out", "where": { "tissue": "normal" } }
+        }));
+        // It runs once, so the column can only be the other step's.
+        all.as_object_mut().unwrap().remove("for_each");
+        let spec: Spec = serde_json::from_value(json!({
+            "scheme": 1,
+            "tables": { "samples": { "key": "sample" } },
+            "steps": { "one": step(json!({})), "all": all }
+        }))
+        .unwrap();
+        let names: Vec<String> = columns(&spec, &"samples".parse().unwrap())
+            .into_iter()
+            .map(|c| c.name.to_string())
+            .collect();
+        assert_eq!(names, ["sample", "tissue"]);
+    }
+
+    #[test]
+    fn a_samplesheets_columns_leave_out_words_of_a_script() {
+        let spec: Spec = serde_json::from_value(json!({
+            "scheme": 1,
+            "tables": { "samples": { "key": "sample", "files": ["reads"] } },
+            "steps": {
+                "norm": {
+                    "for_each": "samples",
+                    "env": { "process": {} },
+                    "variants": { "by": "row.mode", "cases": { "fast": {
+                        "command": { "script": "write.csv(d, row.names=FALSE); cp arrow.parquet {outputs.out}; awk '{{row.x}}' {row.chip}" },
+                        "inputs": { "bed": { "from": "row.reads", "stage_as": "{row.lane}.bed" } }
+                    } } },
+                    "params": { "why": "in row.order", "batch": "{row.batch}" },
+                    "outputs": { "out": { "path": "{row.plate}.txt" } }
+                }
+            }
+        }))
+        .unwrap();
+        let names: Vec<String> = columns(&spec, &"samples".parse().unwrap())
+            .into_iter()
+            .map(|c| c.name.to_string())
+            .collect();
+        assert_eq!(
+            names,
+            ["sample", "reads", "batch", "chip", "lane", "mode", "plate"]
+        );
     }
 
     #[test]

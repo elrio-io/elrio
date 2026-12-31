@@ -29,6 +29,8 @@ test("a_run_is_stopped_from_its_page", async ({ page }) => {
   await page.goto(`/runs/${run}`);
   const state = page.locator('[data-field="run-state"]');
   await expect(state).toHaveText("Running");
+  // Nothing about the run's upkeep comes before its steps until it is asked for.
+  await expect(page.locator('[data-field="stop-run"], [data-field="edit-details"]')).toHaveCount(0);
   // It asks first, and changing one's mind stops nothing.
   await page.getByRole("button", { name: "Stop this run" }).click();
   await expect(page.locator('[data-field="stop-run"]')).toContainText("What it has finished is kept");
@@ -49,14 +51,14 @@ test("a_run_that_does_not_stop_says_so", async ({ page }) => {
   test.setTimeout(90_000);
   const { run, done, release } = await startRun("held");
   // As one of an older elrio, which never hears that it should stop.
-  const stop = { by: { type: "operator" }, ts_ms: Date.now() - 5 * 60_000 };
+  const stop = { by: { type: "agent", name: "claude-code" }, approved_by: { type: "operator" }, ts_ms: Date.now() - 5 * 60_000 };
   await page.route(/\/api\/v1\/runs\/[^/]+$/, async (route) => {
     const response = await route.fetch();
     await route.fulfill({ response, json: { ...(await response.json()), stop } });
   });
   await page.goto(`/runs/${run}`);
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Stopping");
-  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Asked to stop by the operator");
+  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Asked to stop by agent claude-code, approved by a person");
   await expect(page.locator('[data-field="still-stopping"]')).toContainText("older version of elrio");
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   release();
@@ -66,7 +68,7 @@ test("a_run_that_does_not_stop_says_so", async ({ page }) => {
 test("a_finished_run_and_a_server_that_only_reads_offer_no_stop", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto(`/runs/${runAt("ok")}`);
-  await expect(page.getByRole("button", { name: "Change the title" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit details" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   const { run, done, release } = await startRun("held");
   // Nothing on the page shows that it has heard what this server allows.
@@ -78,7 +80,7 @@ test("a_finished_run_and_a_server_that_only_reads_offer_no_stop", async ({ page 
   });
   await page.goto(`${fixture().url_no_launch}/runs/${run}`);
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Running");
-  await expect(page.getByRole("button", { name: "Change the title" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit details" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   release();
   await done;
@@ -180,7 +182,11 @@ test("fanned_out_steps_are_grouped", async ({ page }) => {
 
 test("a_failed_step_shows_why", async ({ page }) => {
   await page.goto(`/runs/${fixture().runs.failed}`);
-  await expect(page.locator('[data-field="run-reason"]')).toHaveText("a step failed: count");
+  // Once in the message, and not again below it.
+  const banner = page.locator('[data-field="failures"]');
+  await expect(banner).toContainText("count failed");
+  await expect(banner).toContainText("exited with code 3");
+  await expect(banner).not.toContainText("a step failed");
   // The failed step is open already, with its details.
   const count = page.locator(row("count"));
   await expect(count.locator('[data-field="state"]')).toHaveText("failed");
@@ -351,4 +357,94 @@ test("a_run_that_no_worker_machine_can_start_for_says_why", async ({ page }) => 
   // The page asks again by itself: a request still open must not fail the
   // next test.
   await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("steps_that_have_not_started_are_listed_from_the_start", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = noBrowserErrors(page);
+  const { run, done, release } = await startRun("held", true);
+  await page.goto(`/runs/${run}`);
+  const names = () => page.locator("[data-step][data-tone]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-step")));
+  await expect(page.locator(row("repeat"))).toHaveAttribute("data-tone", "run");
+  // Polled: the page loads once more when it moves on to the run's number.
+  await expect.poll(names).toEqual(["repeat", "transform", "count"]);
+  await expect(page.locator(row("count"))).toContainText("not started yet");
+  await expect(page.locator(open("count"))).toBeDisabled();
+  await expect(page.getByText("3 steps · 3 tasks")).toBeVisible();
+  // The list of runs counts them too.
+  await page.goto("/");
+  const listed = page.locator("[data-run]").first();
+  await expect(listed).toContainText("0 of 3 tasks · 1 running");
+  release();
+  await done;
+  await expect(listed).toContainText("3 of 3 tasks");
+  expect(errors).toEqual([]);
+});
+
+test("a_step_says_how_many_of_its_rows_are_still_to_come", async ({ page }) => {
+  // Early in a run of 96 samples: 10 trimmed, 2 being trimmed.
+  let state = "running";
+  await page.route(/\/api\/v1\/runs\/[^/?]+$/, async (route) => {
+    const res = await route.fetch();
+    const view = await res.json();
+    const trims = Object.values(view.steps as Record<string, { group: string; state: string }>).filter((s) => s.group === "trim");
+    trims.slice(10, 12).forEach((s) => (s.state = state === "running" ? "running" : "cancelled"));
+    view.steps = Object.fromEntries(trims.slice(0, 12).map((s) => [(s as unknown as { name: string }).name, s]));
+    view.order = ["trim"];
+    view.state = state;
+    await route.fulfill({ response: res, json: view });
+  });
+  await page.goto(`/runs/${fixture().runs.wide_ok}`);
+  await expect(page.locator(row("trim"))).toContainText("10 done · 2 running · 84 to start");
+  await expect(page.locator(`${row("trim")} [role="progressbar"]`)).toHaveAttribute("aria-valuemax", "96");
+  await expect(page.locator(row("trim"))).toContainText("trim: 12 tasks, and 84 more to start");
+  await expect(page.locator(row("quant"))).toContainText("not started yet");
+  await expect(page.locator(row("quant"))).toContainText("once per row");
+  await expect(page.getByText("3 steps · 193 tasks")).toBeVisible();
+  // One that was stopped does not promise that they will.
+  state = "cancelled";
+  await page.reload();
+  await expect(page.locator(row("trim"))).toContainText("10 done · 2 cancelled · 84 did not start");
+  await expect(page.locator(row("merge"))).toContainText("did not start");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("a_failed_run_says_how_to_carry_on", async ({ page }) => {
+  await page.goto(`/runs/${runAt("wide_failed")}`);
+  await expect(page.locator('[data-field="what-next"]')).toHaveText(
+    /^Run again opens the form with the same inputs, and runs every step\. To keep the steps that finished, ask your agent to resume this run, or type elrio run wide@1\.0 … --resume WIDE-\d+ with the same inputs\.$/,
+  );
+  await expect(page.getByRole("link", { name: "Run again" })).toHaveAttribute("href", /\/pipelines\/wide\/1\.0\/start\?like=wide-\d+$/i);
+  // A run that got to its end needs none of it.
+  await page.goto(`/runs/${runAt("wide_ok")}`);
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded");
+  await expect(page.locator('[data-field="what-next"]')).toHaveCount(0);
+});
+
+test("editing_details_keeps_what_somebody_else_changed_meanwhile", async ({ page, request }) => {
+  test.setTimeout(60_000);
+  const { run, done, release } = await startRun("held");
+  await page.goto(`/runs/${run}`);
+  await page.getByRole("button", { name: "Edit details" }).click();
+  await expect(page.getByLabel("Title")).toHaveValue("");
+  const named = await request.post(`${fixture().url}/api/v1/runs/${run}/title`, { data: { title: "Named by Sam", by: { type: "operator" } } });
+  expect(named.ok()).toBe(true);
+  await expect(page.locator('[data-field="run-title"]')).toHaveText("Named by Sam", { timeout: 10_000 });
+  await page.getByLabel("Project").selectOption("ATLAS");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator('[data-field="run-project"]')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('[data-field="run-title"]')).toHaveText("Named by Sam");
+  release();
+  await done;
+});
+
+test("a_step_with_no_rows_to_run_for_says_so", async ({ page }) => {
+  await page.route(/\/api\/v1\/runs\/[^/?]+$/, async (route) => {
+    const response = await route.fetch();
+    const view = (await response.json()) as { planned?: object[] };
+    await route.fulfill({ response, json: { ...view, planned: [...(view.planned ?? []), { name: "tumours", per_row: true }] } });
+  });
+  await page.goto(`/runs/${runAt("wide_ok")}`);
+  await expect(page.locator(row("tumours"))).toContainText("no rows to run for");
 });

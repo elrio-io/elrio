@@ -25,8 +25,8 @@ struct S3 {
 
 impl S3 {
     fn new() -> Option<Self> {
-        std::env::var_os("ELRIO_TEST_S3")?;
-        let base = std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into());
+        // With ELRIO_TEST_S3 only.
+        let base = testkit::s3_base()?;
         let bucket = base
             .trim_start_matches("s3://")
             .split('/')

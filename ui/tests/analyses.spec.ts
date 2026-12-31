@@ -26,6 +26,9 @@ test("the_analyses_page_lists_each_analysis_and_its_runs", async ({ page }) => {
 test("an_analysis_is_added_renamed_and_filed_on_its_pages", async ({ page }) => {
   const errors = noBrowserErrors(page);
   await page.goto("/analyses");
+  await expect(page.locator('[data-analysis="1"]')).toBeVisible();
+  await expect(page.getByLabel("Name")).toHaveCount(0);
+  await page.getByRole("button", { name: "Add an analysis" }).click();
   await page.getByLabel("Name").fill("Which quantifier");
   await page.getByRole("button", { name: "Add the analysis" }).click();
   await expect(page).toHaveURL(/\/analyses\/\d+$/);
@@ -49,22 +52,20 @@ test("a_run_joins_an_analysis_from_its_page", async ({ page }) => {
   await page.goto(`/runs/${run}`);
   await expect(page).toHaveURL(/\/runs\/[a-z][a-z0-9]*-(draft-)?\d+$/);
   const address = page.url();
-  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByRole("button", { name: "Edit details" }).click();
   await page.getByLabel("Analysis").selectOption("1");
-  await page.getByRole("button", { name: "Save the analysis" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator('[data-field="run-analysis"]')).toHaveText("Batch 3 quantification");
   // It takes the analysis's project, and keeps its number.
   await expect(page.locator('[data-field="run-project"]')).toHaveText("Tumour atlas");
-  await expect(page.getByRole("button", { name: "Change the project" })).toHaveCount(0);
   expect(page.url()).toBe(address);
   // Out again, so the other tests see analysis 1 as the fixture left it.
-  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByRole("button", { name: "Edit details" }).click();
+  await expect(page.getByLabel("Project")).toHaveCount(0);
   await page.getByLabel("Analysis").selectOption("");
-  await page.getByRole("button", { name: "Save the analysis" }).click();
-  await expect(page.locator('[data-field="run-analysis"]')).toHaveCount(0);
-  await page.getByRole("button", { name: "Change the project" }).click();
   await page.getByLabel("Project").selectOption("");
-  await page.getByRole("button", { name: "Save the project" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator('[data-field="run-analysis"]')).toHaveCount(0);
   await expect(page.locator('[data-field="run-project"]')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
@@ -93,13 +94,11 @@ test("an_analysis_page_starts_a_run_of_its_newest_pipeline_in_it", async ({ page
   await expect(page.locator('[data-field="run-analysis"]')).toHaveText("Batch 3 quantification");
   await expect(page.locator('[data-field="run-project"]')).toHaveText("Tumour atlas");
   // Out again, so the other tests see analysis 1 as the fixture left it.
-  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByRole("button", { name: "Edit details" }).click();
   await page.getByLabel("Analysis").selectOption("");
-  await page.getByRole("button", { name: "Save the analysis" }).click();
-  await expect(page.locator('[data-field="run-analysis"]')).toHaveCount(0);
-  await page.getByRole("button", { name: "Change the project" }).click();
   await page.getByLabel("Project").selectOption("");
-  await page.getByRole("button", { name: "Save the project" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator('[data-field="run-analysis"]')).toHaveCount(0);
   await expect(page.locator('[data-field="run-project"]')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
@@ -130,12 +129,14 @@ test("nothing_about_analyses_can_be_changed_without_allow_launch", async ({ page
   const f = fixture();
   await page.goto(`${f.url_no_launch}/analyses`);
   await expect(page.locator('[data-analysis="1"]')).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add the analysis" })).toHaveCount(0);
+  await expect(page.getByText("on the command line")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add an analysis" })).toHaveCount(0);
   await page.goto(`${f.url_no_launch}/analyses/1`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Batch 3 quantification");
   await expect(page.getByRole("button", { name: "Rename" })).toHaveCount(0);
   await page.goto(`${f.url_no_launch}/runs/fanout-draft-1`);
-  await expect(page.getByRole("button", { name: "Change the analysis" })).toHaveCount(0);
+  await expect(page.locator('[data-field="run-analysis"]')).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit details" })).toHaveCount(0);
 });
 
 test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async ({ page }) => {
@@ -163,7 +164,7 @@ test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async
   await expect(page.locator('[data-field="run-verdict"]')).toHaveText("Rejected by someone on the web page: wrong annotation");
   // Wherever the run or its files are shown, it no longer looks fine.
   await page.locator('[data-step="count"] > button[aria-expanded]').click();
-  const file = await page.locator('[data-step="count"] a', { hasText: "out" }).getAttribute("href");
+  const file = await page.locator('[data-step="count"] a', { hasText: "counts.txt" }).getAttribute("href");
   await page.goto("/");
   await expect(page.locator(`[data-run="${run}"] [data-field="verdict"]`)).toHaveText("Rejected");
   await page.goto(file ?? "");
@@ -171,9 +172,9 @@ test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async
   await expect(maker.locator('[data-field="producer-verdict"]')).toHaveText("Rejected: wrong annotation");
   await page.goto(`/runs/${run}`);
   // A run with a verdict stays in its analysis until the verdict is cleared.
-  await page.getByRole("button", { name: "Change the analysis" }).click();
+  await page.getByRole("button", { name: "Edit details" }).click();
   await page.getByLabel("Analysis").selectOption("");
-  await page.getByRole("button", { name: "Save the analysis" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("clear its verdict");
   // Accepted instead, and the analysis's page shows it.
   await page.getByRole("button", { name: "Sign off" }).click();
@@ -210,4 +211,42 @@ test("a_long_reason_for_a_rejection_is_read_whole_beside_its_date", async ({ pag
     expect(wide, `at ${width}`).toBeLessThanOrEqual(1);
     expect((words?.x ?? 0) + (words?.width ?? 0), `at ${width}`).toBeLessThanOrEqual(date?.x ?? 0);
   }
+});
+
+test("accepting_a_second_run_of_an_analysis_warns_that_one_is_accepted_already", async ({ page }) => {
+  test.setTimeout(120_000);
+  const base = fixture().url;
+  const post = async (path: string, body: unknown) => {
+    const r = await fetch(`${base}/api/v1/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect(r.ok).toBe(true);
+    return (await r.json()) as { number: number };
+  };
+  const { number } = await post("analyses", { name: `Two accepted ${Date.now()}` });
+  const runs: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const { run, done } = await startRun("ok");
+    await done;
+    await post(`runs/${run}/analysis`, { analysis: number });
+    runs.push(run);
+  }
+  const accept = async (run: string | undefined) => {
+    await page.goto(`/runs/${run ?? ""}`);
+    await page.getByRole("button", { name: "Sign off" }).click();
+    await page.getByLabel("Verdict").selectOption("accepted");
+  };
+  const warning = page.locator('[data-field="already-accepted"]');
+  const save = async () => {
+    await page.getByRole("button", { name: "Save the verdict" }).click();
+    await expect(page.locator('[data-field="run-verdict"]')).toContainText("Accepted");
+  };
+  await accept(runs[0]);
+  await expect(page.getByRole("button", { name: "Save the verdict" })).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await save();
+  await accept(runs[1]);
+  await expect(warning).toContainText("already accepted in this analysis");
+  // It is a warning: two batches may both be right.
+  await save();
+  await page.goto(`/analyses/${number}`);
+  await expect(page.getByText(/^2 runs are accepted: /)).toBeVisible();
 });

@@ -434,8 +434,9 @@ impl BlobStore for CachedStore {
         &self,
         d: &Digest,
         expires_in: std::time::Duration,
+        save_as: Option<&str>,
     ) -> Result<Option<String>> {
-        self.remote.signed_url(d, expires_in).await
+        self.remote.signed_url(d, expires_in, save_as).await
     }
 
     async fn has(&self, d: &Digest) -> Result<bool> {

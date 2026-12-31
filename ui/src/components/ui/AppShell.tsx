@@ -1,10 +1,11 @@
 // The sidebar and the page beside it. On a phone the sidebar becomes a
 // menu button above the page. On a server with logins, the sidebar names
-// who is logged in, with a Sign out button (ARCHITECTURE.md §19).
-import { useState, type ReactNode } from "react";
+// who is logged in, with a Sign out button (ARCHITECTURE.md §19), and counts
+// the requests that wait for this person's answer.
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation } from "react-router";
-import { getPermissions, signOut, type Account } from "../../api/client";
-import { useFetch } from "../../api/useFetch";
+import { ANSWERED, getPermissions, listRequestsQuietly, mayAnswer, signOut, type Account } from "../../api/client";
+import { useFetch, useInterval } from "../../api/useFetch";
 import { cx } from "../../lib/cx";
 
 const LINKS: { to: string; label: string; /** Other pages that belong to it. */ also?: string[]; icon: ReactNode }[] = [
@@ -75,7 +76,18 @@ const REQUESTS: (typeof LINKS)[number] = {
   icon: <path d="M3 8l3 3 7-7M3 13h10" />,
 };
 
-function Nav({ onPick, accounts }: { onPick?: () => void; accounts: boolean }) {
+/** How many requests wait for this person, beside a link or a button. */
+function Waiting({ n }: { n: number }) {
+  if (n === 0) return null;
+  return (
+    <span data-field="requests-waiting" className="ml-auto rounded-full bg-run-soft px-1.5 text-xs font-semibold text-run-ink tabular-nums">
+      {n}
+      <span className="sr-only"> waiting for you</span>
+    </span>
+  );
+}
+
+function Nav({ onPick, accounts, waiting }: { onPick?: () => void; accounts: boolean; waiting: number }) {
   const { pathname } = useLocation();
   const under = (part: string) => pathname === part || (part !== "/" && pathname.startsWith(`${part}/`));
   return (
@@ -98,6 +110,7 @@ function Nav({ onPick, accounts }: { onPick?: () => void; accounts: boolean }) {
               {l.icon}
             </svg>
             {l.label}
+            {l === REQUESTS && <Waiting n={waiting} />}
           </Link>
         </li>
         );
@@ -139,6 +152,20 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const account = permissions.data?.account;
+  const known = !!account;
+  const requests = useFetch(known ? "menu-requests" : "", (signal) => (known ? listRequestsQuietly(signal) : Promise.resolve([])));
+  useInterval(
+    () => {
+      if (!document.hidden) requests.poll();
+    },
+    10_000,
+    known,
+  );
+  useEffect(() => {
+    window.addEventListener(ANSWERED, requests.reload);
+    return () => window.removeEventListener(ANSWERED, requests.reload);
+  }, [requests.reload]);
+  const waiting = (requests.data ?? []).filter((r) => mayAnswer(r, permissions.data)).length;
   return (
     <div data-component="AppShell" className="flex min-h-screen flex-col bg-canvas text-ink md:h-screen md:flex-row md:overflow-hidden">
       <header className="flex items-center justify-between border-b border-line bg-surface px-3 py-2 md:hidden">
@@ -148,14 +175,15 @@ export function AppShell({ children }: { children: ReactNode }) {
           aria-expanded={open}
           aria-controls="menu"
           onClick={() => setOpen((o) => !o)}
-          className="rounded-md border border-line-strong px-2 py-1 text-ink-2"
+          className="flex items-center gap-1.5 rounded-md border border-line-strong px-2 py-1 text-ink-2"
         >
           Menu
+          <Waiting n={waiting} />
         </button>
       </header>
       {open && (
         <nav id="menu" aria-label="Main" className="border-b border-line bg-surface p-2 md:hidden">
-          <Nav onPick={() => setOpen(false)} accounts={!!account} />
+          <Nav onPick={() => setOpen(false)} accounts={known} waiting={waiting} />
           <div className="mt-2 border-t border-line pt-2">
             <Who account={account} />
           </div>
@@ -163,7 +191,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
       <nav aria-label="Main" className="hidden w-sidebar shrink-0 flex-col gap-4 border-r border-line bg-surface px-3 py-4 md:flex">
         <Logo />
-        <Nav accounts={!!account} />
+        <Nav accounts={known} waiting={waiting} />
         <div className="mt-auto">
           <Who account={account} />
         </div>

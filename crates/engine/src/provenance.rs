@@ -42,7 +42,15 @@ pub struct Producer {
     /// Which of the task's outputs is this blob (`manifest` for the manifest
     /// itself; empty if it is a file inside a directory output).
     pub as_outputs: Vec<String>,
+    /// What the step called the file, such as `volcano.png`; absent for one
+    /// inside a folder output, or for a manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
     pub executor: ExecutorLock,
+    /// A name for the container image, such as `salmon:1.10`, where a
+    /// version in the catalogue names this exact image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
     pub hermetic: bool,
     pub command: CommandTemplate,
     pub params: BTreeMap<Name, ParamValue>,
@@ -166,7 +174,12 @@ impl Engine {
         let runs: Vec<RunId> = made().collect::<BTreeSet<_>>().into_iter().collect();
         let numbers = self.log().run_numbers(&runs).await?;
         let verdicts = self.log().verdicts(&runs).await?;
+        let locks = files.values().flatten().map(|p| &p.executor);
+        let names = self.image_names(locks).await?;
         for p in files.values_mut().flatten() {
+            if let ExecutorLock::Container { image_digest, .. } = &p.executor {
+                p.image = names.get(image_digest).cloned();
+            }
             p.run_number = numbers.get(&p.run_id).cloned();
             p.run_verdict = verdicts.get(&p.run_id).map(|(v, _)| v.clone());
         }
@@ -208,6 +221,12 @@ impl Engine {
                 .filter(|(_, o)| o.digest == blob)
                 .map(|(n, _)| n.to_string())
                 .collect();
+            let file_name = m
+                .outputs
+                .iter()
+                .find(|(_, o)| o.digest == blob)
+                .and_then(|(n, _)| m.identity.outputs.get(n))
+                .map(|d| crate::view::last_part(d.path.as_str()));
             if manifest == blob {
                 as_outputs.push("manifest".into());
             }
@@ -239,6 +258,8 @@ impl Engine {
                 task_hash,
                 manifest,
                 as_outputs,
+                file_name,
+                image: None,
                 executor: m.identity.env_lock.executor.clone(),
                 hermetic: m.identity.env_lock.hermetic,
                 command: m.identity.command.clone(),

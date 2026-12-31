@@ -28,11 +28,9 @@ impl Cluster {
         for f in ["spec.json", "data/words.txt"] {
             std::fs::copy(fixture.join(f), dir.path().join(f)).unwrap();
         }
-        let cas = std::env::var_os("ELRIO_TEST_S3").map(|_| {
-            let base =
-                std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into());
-            format!("{}/{}", base.trim_end_matches('/'), ulid::Ulid::generate())
-        });
+        // With ELRIO_TEST_S3 only.
+        let cas = testkit::s3_base()
+            .map(|base| format!("{}/{}", base.trim_end_matches('/'), ulid::Ulid::generate()));
         let cluster = Self {
             dir,
             url,

@@ -30,9 +30,10 @@ export interface Fixture {
   /** The runs that finished before the tests started. `reused` reused
    * every step of `ok` by naming it. `wide_ok` and `wide_failed` are real
    * size: 96 samples (8 on two lanes), with 3 failing in `wide_failed`.
+   * `plots` made a picture, a table, an HTML report, a folder and bytes.
    * `oldest`, which failed, has 49 old runs after it, so it is never on the
    * first page of the list. */
-  runs: Record<"oldest" | "lost" | "reclaimed" | "big" | "failed" | "fanout" | "ok" | "reused" | "wide_ok" | "wide_failed", string>;
+  runs: Record<"oldest" | "lost" | "reclaimed" | "big" | "failed" | "fanout" | "ok" | "plots" | "reused" | "wide_ok" | "wide_failed", string>;
   /** Each of those runs' numbers, such as `TOY-DRAFT-3`; `fanout` is
    * `FANOUT-DRAFT-1`, in analysis 1 ("Batch 3 quantification", in ATLAS)
    * and titled "Batch 3". Runs written straight into the history have none. */
@@ -88,8 +89,10 @@ export interface StartedRun {
   child: ChildProcess;
 }
 
-/** Starts a run of a pipeline, and waits until it is in the list of runs. */
-export async function startRun(name: keyof Fixture["pipelines"]): Promise<StartedRun> {
+/** Starts a run of a pipeline, and waits until it is in the list of runs.
+ * With `folder` it runs the folder, as people do, so that the run's history
+ * says which pipeline it ran. */
+export async function startRun(name: keyof Fixture["pipelines"], folder = false): Promise<StartedRun> {
   const f = fixture();
   // A fresh param gives the first step a new fingerprint, so its run does
   // not look like the fixture's own.
@@ -112,8 +115,9 @@ export async function startRun(name: keyof Fixture["pipelines"]): Promise<Starte
     if (held && closed.delete(gate)) writeFileSync(gate, "");
   };
   writeFileSync(specPath, JSON.stringify(spec, null, 2));
+  if (folder) writeFileSync(join(f.pipelines[name], "pipeline.json"), JSON.stringify(spec, null, 2));
   const before = new Set((await runs()).map((r) => r.run_id));
-  const child = spawn(f.elrio, ["--store", f.store, "--db", f.db, "run", "spec.json"], {
+  const child = spawn(f.elrio, ["--store", f.store, "--db", f.db, "run", folder ? "." : "spec.json"], {
     cwd: f.pipelines[name],
     env: { ...process.env, PATH: f.path },
     stdio: "ignore",

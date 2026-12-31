@@ -10,6 +10,8 @@ test("an_admin_adds_an_account_changes_its_role_and_removes_it", async ({ page }
   await page.locator("nav:visible").getByRole("link", { name: "Accounts" }).click();
   await expect(page).toHaveURL(/\/accounts$/);
   await expect(page.locator('[data-account="sam@example.com"]')).toContainText("Sam Okafor");
+  await expect(page.getByLabel("Email")).toHaveCount(0);
+  await page.getByRole("button", { name: "Add an account" }).click();
   await page.getByLabel("Name").fill("Kim Lee");
   await page.getByLabel("Email").fill("kim@example.com");
   await page.getByLabel("Role", { exact: true }).selectOption("launch");
@@ -87,7 +89,7 @@ test("an_admin_sends_an_invite_again_where_the_server_sends_invites", async ({ p
 test("only_an_admin_sees_how_to_change_accounts", async ({ page }) => {
   await signIn(page, "/accounts", "sam@example.com");
   await expect(page.locator('[data-account="priya@example.com"]')).toContainText("admin");
-  await expect(page.getByRole("button", { name: "Add the account" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Add an account" })).toHaveCount(0);
   await expect(page.getByLabel("Role of Priya Shah")).toHaveCount(0);
   await expect(page.getByText("Only an admin adds accounts")).toBeVisible();
 });

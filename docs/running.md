@@ -46,23 +46,53 @@ elrio serve --allow-launch
 
 Open http://127.0.0.1:8080. If another program uses that port, choose one with
 `--listen 127.0.0.1:8090`, or set `ELRIO_PORT=8090` where your agent's app starts elrio.
-You can see every run, open any step, read its log, and
-download its files. The list starts with the newest 50 runs. A button below them shows
-older ones, and the filters, such as Failed, look through every run. Each file has a page that shows which script, settings and inputs
-made it, and says so if that run was rejected. Pages update by themselves, within about two seconds.
+You can see every run, open any step, and read its log. A run's page lists all
+of its steps from the start, with how many tasks each has, so you can see how much is
+left. The list of runs starts with the newest 50. A button below them shows
+older ones, and the filters, such as Failed, look through every run. Pages update by themselves, within about two seconds.
+
+The page of a run that succeeded starts with its results: the files that no later step
+read, such as a table of genes or a plot. "Every file" adds the ones in between, such
+as trimmed reads. Further down it lists what went into the run: its inputs, and each
+step's settings and software.
+
+A step's page has its log. You can search it, go to the first line that reports an
+error, wrap long lines, and copy or download the whole of it. Below are charts of the
+memory and CPU the step used; point at one to read off a value.
+
+A file opens on a page of its own. Pictures, tables and HTML reports are shown there,
+and the page says which step, settings, software and inputs made the file, and whether
+that run was rejected. Of a long table you see the first 1,000 rows, and a
+file that doesn't fit into columns exactly is shown as text. PDFs and other
+kinds have to be downloaded.
+
+A report such as MultiQC's contains code, and whoever wrote the code could use it to act
+in your name. elrio therefore shows a report sealed off: its charts work, but it can't
+reach your login or anything else in elrio. In Chrome and Edge from version 152 it can't
+reach the internet either. Firefox and Safari have no setting that stops every way out,
+so there, and in older versions of Chrome and Edge, a report written to do harm could
+still pass on what is in the report itself. If a report loads something from a website,
+that part stays blank. Download the report to see it whole.
+
+If you accept a second run in an analysis, the page tells you that one is already
+accepted, because somebody who takes the accepted results can't tell which of the two to
+use. You can still accept both, for example one for each batch.
 
 Without `--allow-launch` the pages only show things. That is the default so that you
 can leave the pages open, or show them to others, without worrying that somebody
 starts a run.
 
-To start a run, open a pipeline and press Start a run. Inputs you choose there have
+To start a run, open a pipeline and press Start a run. The form names the columns that
+the pipeline's samplesheet needs, and the values each may have. Inputs you choose there have
 to be in S3. Browse looks through a bucket once you have typed its address, such as
 `s3://lab-data/`, because elrio doesn't ask S3 which buckets you have. The next time, it
 opens the folder you looked in last. If the pipeline [allows it](writing-pipelines.md#name-the-inputs), you can
 pick a folder of FASTQ files and elrio
 pairs the files into a samplesheet by their names. It shows the files it couldn't
 pair, so that a sample doesn't go missing without anyone noticing. Before anything
-starts, you see how many times each step will run and which files it will read.
+starts, you see how many times each step will run and which files it will read. The
+form stays as you left it in that browser tab, also when you press Back or open the page
+again, until the run starts.
 
 These checks look at names and sizes. They can't tell that two samples' reads were
 swapped. Checks of [what is inside the files](https://github.com/elrio-io/elrio/issues/96)
@@ -70,6 +100,13 @@ come later.
 
 A run's page has a button to stop it. Steps that finished are kept, so you can resume
 the run afterwards.
+
+Once a run has ended, its page has a Run again button. It opens the form with the same
+inputs, title and project, so after a mistake in one file you change that file and leave
+the rest. An input that was on someone's computer has to be put in S3 first, because the
+server can't read it there. The new run runs every step. To keep the steps that finished,
+use `--resume`, or ask your agent to; the page of a run that failed or was stopped shows the
+command.
 
 ## With an AI agent
 
@@ -245,7 +282,7 @@ Keychain on a Mac or the Credential Manager on Windows. Linux usually has neithe
 there it goes into a file that only you can read.
 
 An agent acts for the person who made its key. It sees only what they see, and can't do
-more than their role allows. What it asks for waits on the Requests page. Keys stop
+more than their role allows. What it asks for waits on the Requests page. The menu shows how many wait for your answer. Keys stop
 working after 30 days, so a key you forgot about doesn't work forever. You can cancel
 one at any time on the Agents page.
 

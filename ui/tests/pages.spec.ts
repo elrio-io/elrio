@@ -10,15 +10,23 @@ async function pages(): Promise<[string, string][]> {
     steps: Record<string, { outputs: { digest: string }[] }>;
   };
   const file = view.steps["count"]?.outputs[0]?.digest ?? "";
+  const plots = (await (await fetch(`${f.url}/api/v1/runs/plots-1`)).json()) as {
+    steps: Record<string, { name: string; outputs: { file_name: string; digest: string }[] }>;
+  };
+  const kinds = Object.values(plots.steps).flatMap((s) =>
+    s.outputs.map((o): [string, string] => [`the file ${o.file_name}`, `/files/${o.digest}?run=plots-1&step=${s.name}`]),
+  );
   return [
     ["runs", "/"],
     ["a run", `/runs/${f.runs.ok}`],
+    ["a run with every kind of result", "/runs/plots-1"],
     ["a failed run", `/runs/${f.runs.failed}`],
     ["a lost run", `/runs/${f.runs.lost}`],
     ["a fanned-out run", `/runs/${f.runs.fanout}`],
     ["a step", `/runs/${f.runs.ok}/steps/repeat`],
     ["a sample's step", `/runs/${f.runs.fanout}/steps/count/alpha`],
     ["a file", `/files/${file}`],
+    ...kinds,
     ["pipelines", "/pipelines"],
     ["a pipeline", "/pipelines/fanout/1.0"],
     ["a pipeline with a decision", "/pipelines/gated/1.0"],
@@ -51,6 +59,9 @@ test("every_page_opens_from_its_own_address_with_no_errors_and_passes_the_access
       results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`),
       name,
     ).toEqual([]);
+    // The report tries what it may not do, and the browser says so
+    // (results.spec.ts).
+    if (name === "the file report.html") errors.length = 0;
     expect(errors, name).toEqual([]);
   }
 });
@@ -79,6 +90,47 @@ test("no_page_scrolls_sideways_on_a_phone", async ({ page }) => {
     const wide = await page.evaluate(() => document.documentElement.scrollWidth);
     expect(wide, name).toBeLessThanOrEqual(390);
   }
+});
+
+test("on_a_phone_every_cell_of_a_table_is_in_sight_under_its_label", async ({ page }) => {
+  test.setTimeout(120_000);
+  // The others are small windows: the sidebar leaves a table little room there too.
+  for (const width of [390, 800, 1000]) {
+    await page.setViewportSize({ width, height: 844 });
+    let tables = 0;
+    for (const [name, path] of await pages()) {
+      await page.goto(path);
+      await settle(page);
+      const seen = await page.evaluate(() => {
+        const bad: string[] = [];
+        const all = document.querySelectorAll('[data-component="ScrollTable"]');
+        for (const table of all) {
+          const box = table.getBoundingClientRect();
+          for (const row of table.querySelectorAll('[role="row"]')) {
+            const cells = [...row.querySelectorAll('[role="cell"]')].map((c) => ({ c, r: c.getBoundingClientRect() }));
+            for (const { c, r } of cells) {
+              const what = c.textContent ?? "";
+              if (r.right > box.right + 1) bad.push(`cut off: ${what}`);
+              if (c.scrollWidth > c.clientWidth + 1) bad.push(`too wide for its place: ${what}`);
+              if (cells.some((o) => o.c !== c && o.r.left < r.right - 1 && r.left < o.r.right - 1 && o.r.top < r.bottom - 1 && r.top < o.r.bottom - 1))
+                bad.push(`overlaps another: ${what}`);
+            }
+          }
+        }
+        return { bad, tables: all.length };
+      });
+      expect(seen.bad, `${name} at ${width}`).toEqual([]);
+      tables += seen.tables;
+    }
+    expect(tables).toBeGreaterThan(4);
+  }
+  // A run's status and progress are read without scrolling sideways.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const run = page.locator("[data-run]").first();
+  await expect(run.getByText("Status", { exact: true })).toBeVisible();
+  await expect(run.locator('[data-field="state"]')).toBeInViewport({ ratio: 1 });
+  await expect(run.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
 });
 
 test("no_page_makes_the_window_scroll_on_a_laptop", async ({ page }) => {

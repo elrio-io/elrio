@@ -2,7 +2,7 @@
 // (ARCHITECTURE.md §6.7), or that waits for an upgrade of elrio
 // (ARCHITECTURE.md §14.7), or that takes a while to start: its run's
 // page shows this until the run starts, then the run.
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import { allowed, getLaunch, getPermissions, listAccounts, listBuilds, type BuildView } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
@@ -12,6 +12,7 @@ import { ErrorPage } from "./ErrorPage";
 import { NotUpdating } from "./NotUpdating";
 import { StopRun } from "./StopRun";
 import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
 import { PageHeader } from "./ui/PageHeader";
 
@@ -20,6 +21,7 @@ export function WaitingLaunch({ run, notFound, onStarted }: { run: string; notFo
   const builds = useFetch(`builds-for:${run}`, (signal) => listBuilds(signal));
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const accounts = useFetch("accounts", (signal) => listAccounts(signal));
+  const [stopping, setStopping] = useState(false);
   const l = launch.data;
   const starting = l?.state === "starting";
   const waiting = l?.state === "waiting";
@@ -38,6 +40,7 @@ export function WaitingLaunch({ run, notFound, onStarted }: { run: string; notFo
         <Loading />
       </>
     );
+  const canStop = (waiting || starting) && allowed(permissions.data, "stop-run");
   // The newest build of each image.
   const images = l.waiting_for.length > 0;
   const buildOf = (tag: string): BuildView | undefined => (builds.data ?? []).find((b) => b.tag === tag);
@@ -45,6 +48,7 @@ export function WaitingLaunch({ run, notFound, onStarted }: { run: string; notFo
     <section className="grid gap-4">
       <PageHeader
         crumbs={[{ label: "Runs", to: "/" }]}
+        actions={canStop && <Button onClick={() => setStopping(true)}>Stop this run</Button>}
         title={l.pipeline}
         badge={
           <span data-field="launch-state">
@@ -59,8 +63,8 @@ export function WaitingLaunch({ run, notFound, onStarted }: { run: string; notFo
         }
       />
       <NotUpdating late={launch.late} />
-      {(waiting || starting) && allowed(permissions.data, "stop-run") && (
-        <StopRun run={run} name={`this run of ${l.pipeline}`} started={false} onStopped={launch.reload} />
+      {canStop && stopping && (
+        <StopRun run={run} name={`this run of ${l.pipeline}`} started={false} onStopped={launch.reload} onClose={() => setStopping(false)} />
       )}
       {l.state === "stopped" ? (
         <p data-field="launch-stopped" className="max-w-prose text-ink-2">

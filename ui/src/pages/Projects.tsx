@@ -1,11 +1,12 @@
 // Every project, with how many runs it holds, each leading to its own page
-// of runs, and, with `elrio serve --allow-launch`, a form to add one
+// of runs, and, with `elrio serve --allow-launch`, a button to add one
 // (ARCHITECTURE.md §18).
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import { addProject, allowed, getPermissions, listProjects, projectAddress } from "../api/client";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
+import { AddButton, useAdding } from "../components/ui/AddButton";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Field, inputClass } from "../components/ui/Field";
@@ -13,7 +14,7 @@ import { PageHeader } from "../components/ui/PageHeader";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { day } from "../lib/format";
 
-function AddProject({ onAdded }: { onAdded: () => void }) {
+function AddProject({ onAdded, onCancel }: { onAdded: () => void; onCancel: () => void }) {
   const [name, setName] = useState("");
   const [key, setKey] = useState("");
   const [busy, setBusy] = useState(false);
@@ -24,12 +25,9 @@ function AddProject({ onAdded }: { onAdded: () => void }) {
     setError(undefined);
     try {
       await addProject(name.trim(), key.trim() || undefined);
-      setName("");
-      setKey("");
       onAdded();
     } catch (err) {
       setError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
       setBusy(false);
     }
   };
@@ -37,7 +35,7 @@ function AddProject({ onAdded }: { onAdded: () => void }) {
     <Card title="Add a project">
       <form onSubmit={(e) => void submit(e)} className="grid gap-3 p-4 sm:grid-cols-2">
         <Field id="project-name" label="Name" hint="Such as Tumour atlas.">
-          <input id="project-name" className={inputClass} value={name} required maxLength={100} onChange={(e) => setName(e.target.value)} />
+          <input id="project-name" autoFocus className={inputClass} value={name} required maxLength={100} onChange={(e) => setName(e.target.value)} />
         </Field>
         <Field id="project-key" label="Key" hint="2 to 10 capital letters or digits, such as ATLAS. It never changes. Left empty, one is suggested.">
           <input
@@ -53,6 +51,9 @@ function AddProject({ onAdded }: { onAdded: () => void }) {
           <Button variant="primary" type="submit" disabled={busy || name.trim() === ""}>
             Add the project
           </Button>
+          <Button onClick={onCancel} disabled={busy}>
+            Cancel
+          </Button>
           {error && <Problem error={error} />}
         </div>
       </form>
@@ -63,12 +64,28 @@ function AddProject({ onAdded }: { onAdded: () => void }) {
 export function Projects() {
   const projects = useFetch("projects", (signal) => listProjects(signal));
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
+  const adding = useAdding();
   const all = projects.data ?? [];
+  const mayAdd = allowed(permissions.data, "add-project");
   return (
     <section className="grid gap-4">
-      <PageHeader title="Projects" facts={projects.data ? [`${all.length} ${all.length === 1 ? "project" : "projects"}`] : []} />
+      <PageHeader
+        title="Projects"
+        facts={projects.data ? [`${all.length} ${all.length === 1 ? "project" : "projects"}`] : []}
+        actions={mayAdd && <AddButton adding={adding}>Add a project</AddButton>}
+      />
+      {mayAdd && adding.open && (
+        <AddProject
+          onAdded={() => {
+            adding.stop();
+            projects.reload();
+          }}
+          onCancel={adding.stop}
+        />
+      )}
       {projects.error && <Problem error={projects.error} />}
       {!projects.data && !projects.error && <Loading />}
+      {projects.data && all.length === 0 && <p className="text-sm text-muted">No projects yet. A project holds the runs of one piece of work.</p>}
       {all.length > 0 && (
         <Card title="Every project" flush>
           <ScrollTable
@@ -82,6 +99,7 @@ export function Projects() {
               {
                 key: "name",
                 label: "Project",
+                narrow: "title",
                 width: 2.4,
                 cell: (p) => (
                   <Link to={projectAddress(p.key)} className="font-semibold text-ink hover:underline">
@@ -106,9 +124,7 @@ export function Projects() {
           />
         </Card>
       )}
-      {allowed(permissions.data, "add-project") ? (
-        <AddProject onAdded={projects.reload} />
-      ) : (
+      {permissions.data && !mayAdd && (
         <p className="text-sm text-muted">
           Add or rename a project with <Mono>elrio projects</Mono> on the command line.
         </p>

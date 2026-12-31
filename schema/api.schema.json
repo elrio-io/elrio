@@ -2927,6 +2927,13 @@
       "description": "One option a launch can give: a samplesheet or an input.",
       "type": "object",
       "properties": {
+        "columns": {
+          "description": "For a samplesheet: its columns.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SheetColumn"
+          }
+        },
         "default": {
           "description": "The spec's own location, which the option replaces.",
           "type": [
@@ -3802,11 +3809,21 @@
         "digest": {
           "$ref": "#/$defs/Digest"
         },
+        "file_name": {
+          "description": "What the step called the file or folder, such as `volcano.png`.",
+          "type": "string",
+          "default": ""
+        },
         "kind": {
           "$ref": "#/$defs/OutputKind"
         },
         "name": {
           "type": "string"
+        },
+        "read_by_a_step": {
+          "description": "Whether another step of the run read it, or a file in it. What no\nstep read is an end result of the run, once the run has succeeded.",
+          "type": "boolean",
+          "default": false
         },
         "size": {
           "type": "integer",
@@ -4165,6 +4182,32 @@
         "graph"
       ]
     },
+    "PlannedStep": {
+      "description": "A step that a run has, or will have.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "per_row": {
+          "description": "Whether it runs once per row of a table.",
+          "type": "boolean"
+        },
+        "tasks": {
+          "description": "How many tasks it has. Absent when only the samplesheet says, as for\na step that runs for some of its rows, or a table whose rows may name\nno file: elrio never reads that file again, because it may have\nchanged since.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "per_row"
+      ]
+    },
     "Preview": {
       "type": "object",
       "properties": {
@@ -4261,8 +4304,22 @@
         "executor": {
           "$ref": "#/$defs/ExecutorLock"
         },
+        "file_name": {
+          "description": "What the step called the file, such as `volcano.png`; absent for one\ninside a folder output, or for a manifest.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "hermetic": {
           "type": "boolean"
+        },
+        "image": {
+          "description": "A name for the container image, such as `salmon:1.10`, where a\nversion in the catalogue names this exact image.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "inputs": {
           "type": "object",
@@ -4337,6 +4394,52 @@
         "params",
         "inputs",
         "reused_by"
+      ]
+    },
+    "Program": {
+      "description": "The software that a task ran.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "image": {
+              "description": "A name for it, such as `salmon:1.10`, where a version in the\ncatalogue names this exact image.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "image_digest": {
+              "description": "The image's ID, which names exactly this software.",
+              "type": "string"
+            },
+            "platform": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "container"
+            }
+          },
+          "required": [
+            "type",
+            "image_digest",
+            "platform"
+          ]
+        },
+        {
+          "description": "Whatever was installed on the machine.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "process"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
       ]
     },
     "ProjectFolder": {
@@ -5588,6 +5691,13 @@
             }
           ]
         },
+        "planned": {
+          "description": "Every step that the run has or will have, in an order they can run in.\nEmpty when that is not known.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlannedStep"
+          }
+        },
         "project": {
           "description": "The project it is in now: its analysis's, if it has one\n(ARCHITECTURE.md §18).",
           "anyOf": [
@@ -5629,6 +5739,32 @@
           "type": "object",
           "additionalProperties": {
             "type": "string"
+          }
+        },
+        "settings": {
+          "description": "Each step's settings, read from the manifests by [`load_outputs`]; a\nstep with no result yet is not here. One that is not the same in\nevery task of the step is null.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ParamValue"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "default": {}
+        },
+        "sources": {
+          "description": "Every file it read from outside, by name.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SourceView"
           }
         },
         "started_by": {
@@ -6130,6 +6266,43 @@
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$"
     },
+    "SourceView": {
+      "description": "A file or folder that went into a run from outside it.",
+      "type": "object",
+      "properties": {
+        "digest": {
+          "description": "The run's own copy of it, once it has one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "location": {
+          "description": "Where it was read from: a path or an `s3://` address.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name the pipeline gives it, such as `genome`; for a file that a\nsamplesheet names, `<samplesheet>/<row>/<column>/<number>`.",
+          "type": "string"
+        },
+        "size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "name",
+        "location"
+      ]
+    },
     "StepCount": {
       "description": "A step and how many times it would run.",
       "type": "object",
@@ -6152,6 +6325,11 @@
       "description": "How many steps are in each state.",
       "type": "object",
       "properties": {
+        "at_least": {
+          "description": "Whether there may be more than `total`: how many tasks a step has is\nnot always known before it starts.",
+          "type": "boolean",
+          "default": false
+        },
         "cancelled": {
           "type": "integer",
           "format": "uint",
@@ -6316,6 +6494,17 @@
           "items": {
             "$ref": "#/$defs/OutputView"
           }
+        },
+        "program": {
+          "description": "The software that made them, read with them.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Program"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "reading": {
           "description": "The latest reading of its current attempt.",

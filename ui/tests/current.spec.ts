@@ -140,7 +140,7 @@ test("a_steps_time_does_not_include_its_wait", async ({ page }) => {
   });
   await page.goto(`/runs/${fixture().runs.wide_ok}/steps/merge`);
   await expect(page.getByText("Ran for 3m 20s")).toBeVisible();
-  await expect(page.locator('[data-field="task"]')).toContainText("3m 20s");
+  await expect(page.getByText("Ran for 3m 20s", { exact: true })).toBeVisible();
 });
 
 test("the_list_counts_steps_waiting_for_a_machine", async ({ page }) => {

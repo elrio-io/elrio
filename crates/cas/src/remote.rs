@@ -291,13 +291,25 @@ impl BlobStore for RemoteStore {
         &self,
         d: &Digest,
         expires_in: std::time::Duration,
+        save_as: Option<&str>,
     ) -> Result<Option<String>> {
         let Some(signer) = &self.signer else {
             return Ok(None);
         };
         let key = self.read_key(d).await?.unwrap_or_else(|| self.blob_key(d));
+        // S3 sends the header that the link asks for, and the signature
+        // covers it.
+        let mut options = object_store::signer::SignedUrlOptions::default();
+        if let Some(header) = save_as {
+            options = options.with_query([("response-content-disposition", header)]);
+        }
         let url = signer
-            .signed_url(object_store::signer::Method::GET, &key, expires_in)
+            .signed_url_opts(
+                object_store::signer::Method::GET,
+                &key,
+                expires_in,
+                &options,
+            )
             .await
             .map_err(remote("sign", &key))?;
         Ok(Some(url.to_string()))

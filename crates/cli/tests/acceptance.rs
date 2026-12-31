@@ -19,8 +19,8 @@ struct Sandbox {
 }
 
 fn test_cas() -> Option<String> {
-    std::env::var_os("ELRIO_TEST_S3")?;
-    let base = std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into());
+    // With ELRIO_TEST_S3 only.
+    let base = testkit::s3_base()?;
     Some(format!(
         "{}/{}",
         base.trim_end_matches('/'),

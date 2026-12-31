@@ -33,6 +33,8 @@ test("a_person_makes_a_key_for_an_agent_sees_it_once_and_cancels_it", async ({ p
   const errors = noBrowserErrors(page);
   await page.locator("nav:visible").getByRole("link", { name: "Agents" }).click();
   await expect(page).toHaveURL(/\/agents$/);
+  await expect(page.getByLabel("Agent's name")).toHaveCount(0);
+  await page.getByRole("button", { name: "Connect an agent" }).click();
   await page.getByLabel("Agent's name").fill("claude-code");
   await page.getByRole("button", { name: "Make a key" }).click();
   const made = page.locator('[data-field="new-key"]');
@@ -40,6 +42,13 @@ test("a_person_makes_a_key_for_an_agent_sees_it_once_and_cancels_it", async ({ p
   await expect(made).toContainText("claude mcp add elrio --env ELRIO_KEY=elrio_key_");
   const agent = page.locator('[data-key-agent="claude-code"]');
   await expect(agent).toBeVisible();
+  // The form has closed, and opening it again leaves the key in sight:
+  // nothing can show it a second time.
+  await expect(page.getByLabel("Agent's name")).toHaveCount(0);
+  await page.getByRole("button", { name: "Connect an agent" }).click();
+  await expect(made).toContainText("elrio_key_");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(made).toContainText("elrio_key_");
   // It lasts 30 days, and says when it ends.
   const ends = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
   await expect(agent.locator('[data-field="key-ends"]')).toHaveText(ends);
@@ -105,6 +114,81 @@ test("a_person_sees_answer_buttons_only_for_what_their_role_may_do", async ({ pa
   const mine = page.locator(`[data-request="${request}"]`);
   await mine.getByRole("button", { name: "Decline" }).click();
   await expect(mine.locator('[data-field="request-state"]')).toHaveText("Declined by Priya Shah");
+});
+
+test("the_menu_counts_the_requests_that_wait_for_this_person", async ({ page, browser }) => {
+  test.setTimeout(60_000);
+  await signIn(page, "/pipelines", "priya@example.com");
+  const errors = noBrowserErrors(page);
+  const count = page.locator('nav:visible [data-field="requests-waiting"]');
+  await expect(page.locator('[data-field="signed-in-name"]:visible')).toBeVisible();
+  const n = async () => ((await count.count()) ? parseInt(await count.innerText(), 10) : 0);
+  // The menu's own first answer: other tests leave requests waiting.
+  await page.waitForResponse((r) => r.url().endsWith("/api/v1/requests") && r.ok());
+  await page.waitForTimeout(500);
+  const before = await n();
+  // It says so on whatever page is open, without a reload.
+  const request = await agentAsksToFile(await makeKey(page, "claude-code"));
+  await expect.poll(n, { timeout: 20_000 }).toBe(before + 1);
+  await expect(count).toContainText("waiting for you");
+  // Lee may not answer it, so Lee's menu has nothing.
+  const lee = await browser.newPage();
+  await signIn(lee, "/requests", "lee@example.com");
+  await expect(lee.locator(`[data-request="${request}"]`)).toBeVisible();
+  // Asked again by the menu too, which has none until it has asked.
+  await lee.goto(`${fixture().url_logins}/pipelines`);
+  await lee.waitForResponse((r) => r.url().endsWith("/api/v1/requests") && r.ok());
+  await lee.waitForTimeout(500);
+  await expect(lee.locator('[data-field="requests-waiting"]')).toHaveCount(0);
+  await lee.close();
+  await page.locator("nav:visible").getByRole("link", { name: "Requests" }).click();
+  await page.locator(`[data-request="${request}"]`).getByRole("button", { name: "Decline" }).click();
+  // At once, and not at the menu's next look.
+  await expect.poll(n, { timeout: 5_000 }).toBe(before);
+  expect(errors).toEqual([]);
+});
+
+test("a_new_request_does_not_move_the_buttons_of_another", async ({ page }) => {
+  await signIn(page, "/runs", "priya@example.com");
+  const key = await makeKey(page, "claude-code");
+  const old = await agentAsksToFile(key);
+  const above = [await agentAsksToFile(key), await agentAsksToFile(key)];
+  await page.goto(`${fixture().url_logins}/requests`);
+  const approve = page.locator(`[data-request="${old}"]`).getByRole("button", { name: "Approve" });
+  await expect(approve).toBeVisible();
+  // Nor do the pages' fonts.
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const place = await approve.boundingBox();
+  const first = await page.locator("[data-request]").first().getAttribute("data-request");
+  const added = await agentAsksToFile(key);
+  const show = page.getByRole("button", { name: /^Show \d+ new requests?$/ });
+  await expect(show).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator("[data-request]").first()).toHaveAttribute("data-request", first ?? "");
+  await expect(page.locator(`[data-request="${added}"]`)).toHaveCount(0);
+  expect(await approve.boundingBox()).toEqual(place);
+  // The two above it are answered somewhere else.
+  for (const r of above) {
+    await page.request.post(`${fixture().url_logins}/api/v1/requests/${r}/answer`, { data: { approved: false } });
+    await expect(page.locator(`[data-request="${r}"] [data-field="request-state"]`)).toHaveText("Declined by Priya Shah", { timeout: 10_000 });
+  }
+  expect(await approve.boundingBox()).toEqual(place);
+  await show.click();
+  await expect(page.locator(`[data-request="${added}"]`)).toBeVisible();
+  await expect(show).toBeHidden();
+  for (const r of [old, added]) await page.locator(`[data-request="${r}"]`).getByRole("button", { name: "Decline" }).click();
+});
+
+test("the_menu_does_not_leave_a_page_when_the_login_ends", async ({ page }) => {
+  await signIn(page, "/pipelines", "priya@example.com");
+  let asked = 0;
+  await page.route("**/api/v1/requests", (route) => {
+    asked += 1;
+    return route.fulfill({ status: 401, json: { error: "log in first" } });
+  });
+  const address = page.url();
+  await expect.poll(() => asked, { timeout: 20_000 }).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  expect(page.url()).toBe(address);
 });
 
 /** A stand-in for `elrio login` on the laptop: listens on 127.0.0.1 for the

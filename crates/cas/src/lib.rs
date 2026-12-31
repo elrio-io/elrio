@@ -112,8 +112,9 @@ pub trait BlobStore: Send + Sync + std::fmt::Debug {
         &self,
         digest: &Digest,
         expires_in: std::time::Duration,
+        save_as: Option<&str>,
     ) -> Result<Option<String>> {
-        let _ = (digest, expires_in);
+        let _ = (digest, expires_in, save_as);
         Ok(None)
     }
 

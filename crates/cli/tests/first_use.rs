@@ -38,7 +38,13 @@ impl Laptop {
         // macOS checks a program the first time it runs, which on a busy
         // machine takes longer than elrio waits for Docker (2026-12-22).
         for program in [path.as_path(), Path::new(env!("CARGO_BIN_EXE_elrio"))] {
-            Command::new(program).arg("--version").output().unwrap();
+            // Another test that starts a program just now may hold the new
+            // file open for a moment, and Linux runs no file that is open
+            // for writing.
+            while let Err(e) = Command::new(program).arg("--version").output() {
+                assert_eq!(e.kind(), std::io::ErrorKind::ExecutableFileBusy, "{e}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
         std::fs::remove_file(laptop.log_path()).unwrap();
         laptop

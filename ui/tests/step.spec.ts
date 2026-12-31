@@ -1,6 +1,8 @@
 // A task's page: what happened when one step ran, for one sample or once,
 // then its log and its memory and CPU over time.
-import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, type Page, test } from "@playwright/test";
 import { fixture, noBrowserErrors, runAt, startRun } from "./fixture";
 
 test("a_tasks_page_shows_what_happened_in_that_task", async ({ page }) => {
@@ -12,7 +14,8 @@ test("a_tasks_page_shows_what_happened_in_that_task", async ({ page }) => {
   await expect(page).toHaveURL(new RegExp(`/runs/${runAt("wide_failed")}/steps/quant/SRX1603441_heart_rep2$`));
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("quant[SRX1603441_heart_rep2]");
   const task = page.locator('[data-field="task"]');
-  await expect(task.locator('[data-field="state"]')).toHaveText("failed");
+  await expect(page.locator('[data-field="step-state"]')).toHaveText("failed");
+  await expect(task).not.toContainText("failed");
   // The tool's own last error line, without opening the log.
   await expect(task.locator('[data-field="reason"]')).toHaveText(
     "exited with code 3: ERROR: library type IU is not supported",
@@ -28,7 +31,7 @@ test("a_tasks_page_shows_what_happened_in_that_task", async ({ page }) => {
 test("a_tasks_results_are_listed", async ({ page }) => {
   await page.goto(`/runs/${fixture().runs.wide_ok}/steps/trim/SRX1603400_liver_rep1`);
   const task = page.locator('[data-field="task"]');
-  await expect(task.locator('[data-field="state"]')).toHaveText("succeeded");
+  await expect(page.locator('[data-field="step-state"]')).toHaveText("succeeded");
   await expect(task.getByRole("link", { name: "r1" })).toBeVisible();
   await expect(task.getByRole("link", { name: "r2" })).toBeVisible();
 });
@@ -37,7 +40,11 @@ test("a_step_that_printed_nothing_says_so", async ({ page }) => {
   const errors = noBrowserErrors(page);
   // trim only joins files, and prints nothing.
   await page.goto(`/runs/${fixture().runs.wide_ok}/steps/trim/SRX1603400_liver_rep1`);
-  await expect(page.locator('[data-field="log"]')).toContainText("This step printed nothing.");
+  // One line says so, with no empty box and nothing to search.
+  await expect(page.locator('[data-field="log-empty"]')).toHaveText("This step printed nothing.");
+  await expect(page.locator('[data-field="log"]')).toBeHidden();
+  await expect(page.getByLabel("Search the log")).toHaveCount(0);
+  await expect(page.getByText("It ran too briefly to draw.")).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -105,6 +112,12 @@ test("a_steps_chart_shows_file_cache_apart_from_memory_in_use", async ({ page })
   const chart = page.locator('[data-field="memory-chart"]');
   await expect(chart).toBeVisible();
   await expect(chart.locator('[data-field="with-cache"]')).toHaveCount(1);
+  // Values to read off: the axes, and a reading where the pointer is.
+  await expect(page.locator('[data-field="memory-chart-values"] > span')).toHaveText(["2,400 MB", "1,200 MB", "0 MB"]);
+  await expect(page.locator('[data-field="memory-chart-times"]')).toHaveText("0s20s");
+  const size = (await chart.boundingBox())!;
+  await chart.hover({ position: { x: size.width * 0.52, y: 20 } });
+  await expect(page.locator('[data-field="memory-chart-reading"]')).toHaveText("10s: 190 MB");
   await expect(page.locator("figcaption").first()).toHaveText(
     "Memory in use over 20 s: peak 210 MB of 2,000 MB asked for; up to 2,000 MB with file cache, which is freed when the step needs it",
   );
@@ -143,6 +156,79 @@ test("a_64_mib_log_scrolls", async ({ page }) => {
   await log.evaluate((el) => (el.scrollTop = 0));
   await expect(log).toContainText("first", { timeout: 5_000 });
   expect(Date.now() - started).toBeLessThan(5_000);
+  // So is finding something near its end, and wrapping what is on screen.
+  await page.getByLabel("Search the log").fill("last");
+  await expect(page.locator('[data-field="found"]')).toHaveText("1 of 1", { timeout: 5_000 });
+  await expect(log.locator("mark")).toHaveText("last");
+  await page.getByLabel("Wrap long lines").check();
+  await expect(log.locator("mark")).toBeVisible();
+});
+
+/** Stands in for the log of `ok`'s first step. */
+async function fakeLog(page: Page, text: string) {
+  await page.route(/\/steps\/repeat\/log/, async (route) => {
+    const response = await route.fetch();
+    const [first, ...rest] = (await response.text()).trimEnd().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+    const end = rest.pop();
+    await route.fulfill({ response, body: [{ ...first, text }, end].map((l) => JSON.stringify(l)).join("\n") + "\n" });
+  });
+  await page.goto(`/runs/${fixture().runs.ok}/steps/repeat`);
+}
+
+test("a_log_can_be_searched_wrapped_and_saved", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  const lines = Array.from({ length: 500 }, (_, i) => `read ${i}`);
+  lines[20] = "finished with 0 errors";
+  lines[21] = "No. of allowed errors: 1";
+  lines[22] = "Maximum error rate: 10%";
+  lines[100] = "ERROR: library (type IU) is not supported";
+  lines[300] = `Library ${"x".repeat(2000)}`;
+  await fakeLog(page, `${lines.join("\n")}\n`);
+  const log = page.locator('[data-field="log"]');
+  const found = page.locator('[data-field="found"]');
+  const here = log.locator("[aria-current]");
+  await expect(log).toContainText("read 499");
+  // The first line that reports an error, and not the one that counts none.
+  await page.getByRole("button", { name: "First error" }).click();
+  await expect(here).toHaveText("ERROR: library (type IU) is not supported");
+  await expect(here).toBeInViewport();
+  // Any case, one line after another, and round to the first again.
+  await page.getByLabel("Search the log").fill("LIBRARY");
+  await expect(found).toHaveText("1 of 2");
+  await expect(here).toContainText("ERROR: library");
+  await page.getByRole("button", { name: "Next match" }).click();
+  await expect(found).toHaveText("2 of 2");
+  await expect(here).toBeInViewport();
+  await expect(here.locator("mark")).toHaveText("Library");
+  await page.getByLabel("Search the log").press("Enter");
+  await expect(found).toHaveText("1 of 2");
+  await page.getByLabel("Search the log").press("Shift+Enter");
+  await expect(found).toHaveText("2 of 2");
+  // A long line needs scrolling sideways until it is wrapped.
+  const wide = () => log.evaluate((el) => el.scrollWidth > el.clientWidth);
+  expect(await wide()).toBe(true);
+  await page.getByLabel("Wrap long lines").check();
+  await expect.poll(wide).toBe(false);
+  await expect.poll(async () => (await here.boundingBox())?.height ?? 0).toBeGreaterThan(60);
+  // Its brackets are only brackets.
+  await page.getByLabel("Search the log").fill("(type");
+  await expect(found).toHaveText("1 of 1");
+  await page.getByLabel("Search the log").fill("nowhere");
+  await expect(found).toHaveText("Not found");
+  await expect(page.getByRole("button", { name: "Next match" })).toBeDisabled();
+  // Everything is saved, however little is on screen.
+  const saving = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download" }).click();
+  const file = await saving;
+  expect(file.suggestedFilename()).toMatch(/^[\w.-]+-repeat\.log$/);
+  expect(readFileSync(await file.path(), "utf8")).toBe(`${lines.join("\n")}\n`);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByRole("button", { name: "Copy" }).click();
+  await expect(page.getByText("Copied")).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`${lines.join("\n")}\n`);
+  const a11y = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
+  expect(a11y.violations.map((v) => v.id)).toEqual([]);
+  expect(errors).toEqual([]);
 });
 
 test("a_reused_step_links_to_its_source_runs_log", async ({ page }) => {
@@ -221,4 +307,31 @@ test("a_task_that_ran_under_emulation_says_so", async ({ page }) => {
   await expect(page.locator('[data-field="task"]')).toContainText("Peak memory");
   await expect(page.locator('[data-field="emulated"]')).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test("a_search_finds_a_line_that_was_still_being_written", async ({ page }) => {
+  await page.addInitScript(() => {
+    const real = window.fetch;
+    window.fetch = (input, init) => {
+      if (!String(input).includes("/steps/repeat/log")) return real(input, init);
+      const body = new ReadableStream<Uint8Array>({
+        start(c) {
+          const say = (l: object) => c.enqueue(new TextEncoder().encode(`${JSON.stringify(l)}\n`));
+          Object.assign(window, { say: (text: string) => say({ type: "output", stream: "stdout", text }) });
+        },
+      });
+      return Promise.resolve(new Response(body));
+    };
+  });
+  await page.goto(`/runs/${fixture().runs.ok}/steps/repeat`);
+  const say = (text: string) => page.evaluate((t) => (window as unknown as { say: (t: string) => void }).say(t), text);
+  await page.waitForFunction(() => "say" in window);
+  await say("one line\nreads fou");
+  await expect(page.locator('[data-field="line-count"]')).toHaveText("2 lines");
+  await page.getByLabel("Search the log").fill("found");
+  await expect(page.locator('[data-field="found"]')).toHaveText("Not found");
+  await say("nd: 12");
+  await expect(page.locator('[data-field="found"]')).toHaveText("1 line");
+  await say("\nfound again\n");
+  await expect(page.locator('[data-field="found"]')).toHaveText("2 lines");
 });

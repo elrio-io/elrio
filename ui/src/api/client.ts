@@ -78,6 +78,7 @@ export type {
   Readings,
   RunCounts,
   RunSummary,
+  Program,
   RunView,
   StreamReading,
   Verdict,
@@ -106,9 +107,9 @@ function signInIfNeeded(res: Response) {
   window.location.assign(`/sign-in?return=${encodeURIComponent(back)}`);
 }
 
-async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+async function getJson<T>(path: string, signal?: AbortSignal, stay = false): Promise<T> {
   const res = await fetch(BASE + path, { signal });
-  signInIfNeeded(res);
+  if (!stay) signInIfNeeded(res);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -165,7 +166,12 @@ export function listProjects(signal?: AbortSignal) {
  * `/runs/rnaseq-14` or `/runs/rnaseq-draft-7`, or its run ID if it has none.
  * Pages show `RNASEQ-14`. */
 export function runAddress(r: { run_id: string; number?: string | null }): string {
-  return `/runs/${r.number?.toLowerCase() ?? r.run_id}`;
+  return `/runs/${runKey(r)}`;
+}
+
+/** A run in an address: its number in lowercase, or its run ID. */
+export function runKey(r: { run_id: string; number?: string | null }): string {
+  return r.number?.toLowerCase() ?? r.run_id;
 }
 
 /** What pages call a run: its number, such as `RNASEQ-14`, or the start of
@@ -425,7 +431,6 @@ export async function cancelKey(id: string): Promise<AgentKey> {
   return (await res.json()) as AgentKey;
 }
 
-/** Agents' requests, newest first, with what each waiting one would do. */
 /** A launch that waited for its images to be built, by the run id it
  * answered with. */
 export function getLaunch(run: string, signal?: AbortSignal) {
@@ -442,9 +447,30 @@ export function getBuild(build: string, signal?: AbortSignal) {
   return getJson<BuildDetail>(`/builds/${encodeURIComponent(build)}`, signal);
 }
 
+/** Agents' requests, newest first, with what each waiting one would do. */
 export function listRequests(signal?: AbortSignal) {
   return getJson<RequestView[]>("/requests", signal);
 }
+
+/** The same, for the menu, which asks on every page. Once the login has
+ * ended it stays on the page, which may hold a half-filled form. */
+export function listRequestsQuietly(signal?: AbortSignal) {
+  return getJson<RequestView[]>("/requests", signal, true);
+}
+
+/** Whether a waiting request is another person's own command line, which
+ * only they may answer. */
+export function isAnothers(r: RequestView, p: Permissions | undefined): boolean {
+  return r.by.type === "account" && r.by.account !== p?.account?.number;
+}
+
+/** Whether the person at this page may answer a request that waits. */
+export function mayAnswer(r: RequestView, p: Permissions | undefined): boolean {
+  return r.state === "waiting" && !isAnothers(r, p) && r.actions.every((a) => allowed(p, a));
+}
+
+/** Sent to the window once a request has been answered here. */
+export const ANSWERED = "elrio:answered";
 
 /** Fetches a pipeline version from git and adds it to the catalogue; its
  * images start building. An agent's waits for a person instead. */
@@ -465,13 +491,33 @@ export async function buildImages(name: string, version: string): Promise<Images
 export async function answerRequest(request: string, approved: boolean): Promise<RequestAnswered> {
   const res = await postJson(`/requests/${encodeURIComponent(request)}/answer`, { approved });
   if (!res.ok) throw await failure(res);
+  window.dispatchEvent(new Event(ANSWERED));
   return (await res.json()) as RequestAnswered;
+}
+
+/** Changes in every tab of this browser when somebody signs out. */
+const SIGNED_OUT = "elrio:signed-out";
+
+/** Empties this tab, too, when its person signs out in another one. */
+export function followSignOut() {
+  window.addEventListener("storage", (e) => {
+    if (e.key !== SIGNED_OUT) return;
+    sessionStorage.clear();
+    window.location.assign("/sign-in");
+  });
 }
 
 /** Ends this browser's login, and goes to sign in again. */
 export async function signOut(): Promise<void> {
   const res = await postJson("/sign-out", {});
   if (!res.ok) throw await failure(res);
+  try {
+    // Forms that this person left half filled in.
+    sessionStorage.clear();
+    localStorage.setItem(SIGNED_OUT, String(Date.now()));
+  } catch {
+    // Nothing is kept in this browser.
+  }
   window.location.assign("/sign-in");
 }
 
@@ -539,12 +585,22 @@ export function getProvenance(digest: string, recursive = false, signal?: AbortS
   );
 }
 
+/** The start of a file, as text. */
+export interface FileStart {
+  text: string;
+  /** Whether there is more of it. */
+  truncated: boolean;
+  size: number | null;
+  /** What `viewUrl` sends it as, for a picture or an HTML report. */
+  shownAs: string | undefined;
+}
+
 /** A folder output's entries, or a file's start as text (at most `limit` bytes). */
 export async function getFile(
   digest: string,
   limit: number,
   signal?: AbortSignal,
-): Promise<{ folder: FolderListing } | { text: string; truncated: boolean; size: number | null }> {
+): Promise<{ folder: FolderListing } | FileStart> {
   const res = await fetch(`${BASE}/files/${encodeURIComponent(digest)}`, { signal });
   if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`);
   if ((res.headers.get("content-type") ?? "").startsWith("application/json")) {
@@ -575,12 +631,36 @@ export async function getFile(
     at += part.length;
     if (at >= bytes.length) break;
   }
-  return { text: new TextDecoder().decode(bytes), truncated, size };
+  return { text: new TextDecoder().decode(bytes), truncated, size, shownAs: res.headers.get("elrio-shown-as") ?? undefined };
 }
 
-/** Where the browser goes to save a file. */
-export function downloadUrl(digest: string): string {
-  return `${BASE}/files/${encodeURIComponent(digest)}/download`;
+/** All of a small file's text, such as a samplesheet that was built here. */
+export async function fileText(digest: string, signal?: AbortSignal): Promise<string> {
+  const res = await fetch(`${BASE}/files/${encodeURIComponent(digest)}`, { signal });
+  if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`);
+  return res.text();
+}
+
+/** Where the browser goes to save a file, under `name` when there is one. */
+export function downloadUrl(digest: string, name?: string): string {
+  return `${BASE}/files/${encodeURIComponent(digest)}/download${name ? `?name=${encodeURIComponent(name)}` : ""}`;
+}
+
+/** A picture or a report as itself, sealed off (ARCHITECTURE.md §15.3). */
+export function viewUrl(digest: string): string {
+  return `${BASE}/files/${encodeURIComponent(digest)}/view`;
+}
+
+/** A file's page. It says which run and step a person came from, and which
+ * folders, the outermost first: the same bytes may have been made many
+ * times, under other names. */
+export function fileAddress(digest: string, from: { run?: string; step?: string; folders?: string[] } = {}): string {
+  const q = new URLSearchParams();
+  if (from.run) q.set("run", from.run);
+  if (from.step) q.set("step", from.step);
+  if (from.folders?.length) q.set("in", from.folders.join("."));
+  const qs = q.toString();
+  return `/files/${digest}${qs ? `?${qs}` : ""}`;
 }
 
 /** The pause before following a stream again that the browser gave up on. */

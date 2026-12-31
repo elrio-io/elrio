@@ -1480,8 +1480,9 @@ async fn runs(cli: &Cli, limit: i64, filter: &engine::view::RunFilter) -> Result
         let n = &r.steps;
         let name = name_of(r);
         let mut line = format!(
-            "{name:<width$} {state:<10} {took:>7}  {}/{} done",
+            "{name:<width$} {state:<10} {took:>7}  {}/{}{} done",
             n.done + n.reused,
+            if n.at_least { "at least " } else { "" },
             n.total
         );
         if let Some(p) = &r.pipeline {
