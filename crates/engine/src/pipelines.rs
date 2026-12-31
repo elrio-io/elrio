@@ -292,7 +292,8 @@ pub struct StepCommand {
     /// The variant it is for, if not every task runs it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
-    /// A shell script, or a command's words with spaces between them.
+    /// A shell script, or a command's words with spaces between them, in
+    /// quotes where a shell would read more into one.
     pub command: String,
 }
 
@@ -331,7 +332,11 @@ fn commands(step: &core_types::spec::SpecStep) -> Vec<StepCommand> {
         CommandTemplate::Script(s) => s.clone(),
         CommandTemplate::Argv(words) => {
             let quoted = words.iter().map(|w| {
-                let plain = !w.is_empty() && !w.contains(|c: char| c.is_whitespace() || c == '\'');
+                // No shell reads these words, so `a|b` is no pipe: quotes
+                // around everything that a shell would act on say so. The
+                // braces are elrio's own, as in `{inputs.reads}`.
+                let plain = |c: char| c.is_alphanumeric() || "_-./:=+@%{}".contains(c);
+                let plain = !w.is_empty() && w.chars().all(plain);
                 match plain {
                     true => w.clone(),
                     false => format!("'{}'", w.replace('\'', r"'\''")),
@@ -567,7 +572,7 @@ mod tests {
                 "trim": {
                     "env": {"process": {}},
                     "for_each": "samples",
-                    "command": {"argv": ["trim", "it's {row.sample}", "", "{outputs.out}"]},
+                    "command": {"argv": ["trim", "it's {row.sample}", "", "{print$1;exit}", "a|b", ">x", "{outputs.out}"]},
                     "outputs": {"out": {"path": "out"}},
                     "variants": {"by": "row.mode", "cases": {
                         "fast": {"command": {"script": "trim --fast\ntouch out"}},
@@ -584,7 +589,7 @@ mod tests {
         assert_eq!(
             commands("steps.trim"),
             json!([
-                {"command": r"trim 'it'\''s {row.sample}' '' {outputs.out}"},
+                {"command": r"trim 'it'\''s {row.sample}' '' '{print$1;exit}' 'a|b' '>x' {outputs.out}"},
                 {"variant": "fast", "command": "trim --fast\ntouch out"},
             ])
         );

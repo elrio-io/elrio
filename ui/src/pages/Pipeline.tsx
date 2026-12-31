@@ -47,7 +47,7 @@ type TabName = keyof typeof TABS;
 const total = (versions: RunVersion[]) => versions.reduce((n, v) => n + v.runs, 0);
 
 /** Its samplesheets with their columns, then its other inputs. */
-function NeedsCard({ view }: { view: PipelineVersionView }) {
+function NeedsCard({ view, local }: { view: PipelineVersionView; /** Whether a run may read files of the server's own disk. */ local: boolean }) {
   const sheets = view.options.filter((o) => o.samplesheet != null);
   const inputs = view.options.filter((o) => o.samplesheet == null);
   const own = <span className="text-muted">The pipeline has its own, which you can replace.</span>;
@@ -62,7 +62,7 @@ function NeedsCard({ view }: { view: PipelineVersionView }) {
               {o.description && <p className="wrap-anywhere text-ink-2">{o.description}</p>}
               <p>{o.must_be_given ? <span className="text-muted">A table with these columns.</span> : own}</p>
             </div>
-            <Facts facts={(o.columns ?? []).map((c) => ({ label: <span className="font-mono text-ink">{c.name}</span>, value: holds(c, true) }))} />
+            <Facts facts={(o.columns ?? []).map((c) => ({ label: <span className="font-mono text-ink">{c.name}</span>, value: holds(c, local) }))} />
           </div>
         ))}
         {inputs.length > 0 && (
@@ -88,6 +88,9 @@ function NeedsCard({ view }: { view: PipelineVersionView }) {
 /** Whether a step's image is one that elrio builds from a pixi.lock. */
 const builds = (n: GraphNode) => !!n.image?.endsWith("pixi.lock");
 
+/** How long the page waits for a build that it asked for to be recorded. */
+const RECORDED_WITHIN = 30_000;
+
 /** Which of the version's images are built, asked again while one is being
  * built. */
 function useImages(v: PipelineVersionView) {
@@ -99,9 +102,13 @@ function useImages(v: PipelineVersionView) {
   const missing = images.data?.missing ?? [];
   // The newest build of an image that is not there yet.
   const latest = (tag: string) => all.data?.find((b) => b.tag === tag);
+  // The server answers before the builds it was asked for are recorded. Until
+  // each has a newer build than it had then, it counts as being built.
+  const [asked, setAsked] = useState<{ until: number; had: Map<string, string | undefined> }>();
+  const starting = (tag: string) => !!asked?.had.has(tag) && latest(tag)?.build === asked.had.get(tag);
   const running = missing.some((m) => {
     const b = latest(m.tag);
-    return b && buildRunning(b);
+    return starting(m.tag) || (b && buildRunning(b));
   });
   const reload = () => {
     images.reload();
@@ -109,13 +116,19 @@ function useImages(v: PipelineVersionView) {
   };
   useInterval(
     () => {
+      if (asked && Date.now() > asked.until) setAsked(undefined);
       images.poll();
       all.poll();
     },
     2_000,
     running,
   );
-  return { any, images, missing, latest, running, reload, past: all };
+  /** Builds of these tags were asked for, and follow. */
+  const follow = (tags: string[]) => {
+    setAsked({ until: Date.now() + RECORDED_WITHIN, had: new Map(tags.map((t) => [t, latest(t)?.build])) });
+    reload();
+  };
+  return { any, images, missing, latest, running, starting, reload, follow, past: all };
 }
 
 function DetailsCard({
@@ -273,8 +286,9 @@ function Images({ view, images, mayBuild }: { view: PipelineVersionView; images:
     setBusy(true);
     setError(undefined);
     try {
-      setDone(await buildImages(view.name, view.version));
-      images.reload();
+      const answer = await buildImages(view.name, view.version);
+      setDone(answer);
+      images.follow(answer.building.map((w) => w.tag));
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)));
     } finally {
@@ -288,6 +302,7 @@ function Images({ view, images, mayBuild }: { view: PipelineVersionView; images:
     if (!images.images.data) return <span className="text-muted">…</span>;
     const missing = images.missing.find((m) => m.steps.includes(s.name));
     if (!missing) return <Badge tone="ok">Built</Badge>;
+    if (images.starting(missing.tag)) return <Badge tone={BUILD_STATE.waiting.tone}>{BUILD_STATE.waiting.words}</Badge>;
     const b = images.latest(missing.tag);
     // A build whose image has been removed since says nothing about now.
     if (!b || b.state === "succeeded") return <Badge tone="wait">Not built</Badge>;
@@ -430,7 +445,7 @@ function Shown({ v }: { v: PipelineVersionView }) {
       {v.error && <Problem error={new Error(`Cannot be launched: ${v.error}`)} />}
       {tab === "overview" && (
         <>
-          <Split main={<NeedsCard view={v} />} side={<DetailsCard view={v} listing={listing} ran={ran} images={images} at={address} />} />
+          <Split main={<NeedsCard view={v} local={permissions.data?.local_files ?? false} />} side={<DetailsCard view={v} listing={listing} ran={ran} images={images} at={address} />} />
           <StepsCard graph={v.graph} />
         </>
       )}

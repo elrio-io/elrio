@@ -3601,10 +3601,8 @@ async fn sign_in_done(
     res
 }
 
-/// Agents' requests, newest first. One no longer held here has lapsed.
-/// Starts builds of a version's images that are not built yet
-/// (ARCHITECTURE.md §6.7). Building
-/// uses machines, as running does, so it needs the role that starts runs.
+/// Which of a version's images are built, and which are not yet
+/// (ARCHITECTURE.md §6.7).
 async fn version_images(
     State(app): State<Shared>,
     Path((name, version)): Path<(String, String)>,
@@ -3644,6 +3642,9 @@ async fn images_of(
     Ok((wanted.into_iter().filter(there).collect(), missing))
 }
 
+/// Starts builds of a version's images that are not built yet
+/// (ARCHITECTURE.md §6.7). Building uses machines, as running does, so it
+/// needs the role that starts runs.
 async fn build_images(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
@@ -3853,6 +3854,7 @@ async fn build(State(app): State<Shared>, Path(id): Path<String>) -> Result<Resp
     Ok(Json(detail).into_response())
 }
 
+/// Agents' requests, newest first. One no longer held here has lapsed.
 async fn requests(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,

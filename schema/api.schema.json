@@ -6435,7 +6435,7 @@
       "type": "object",
       "properties": {
         "command": {
-          "description": "A shell script, or a command's words with spaces between them.",
+          "description": "A shell script, or a command's words with spaces between them, in\nquotes where a shell would read more into one.",
           "type": "string"
         },
         "variant": {

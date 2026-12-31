@@ -1880,7 +1880,8 @@ export interface GraphNode {
  */
 export interface StepCommand {
   /**
-   * A shell script, or a command's words with spaces between them.
+   * A shell script, or a command's words with spaces between them, in
+   * quotes where a shell would read more into one.
    */
   command: string;
   /**

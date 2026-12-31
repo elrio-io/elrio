@@ -76,8 +76,13 @@ function Rows({ pipelines, ran, start }: { pipelines: PipelineListing[]; ran: Ru
             label: "Last run",
             width: 1.3,
             cell: (p) => {
-              const last = Math.max(0, ...(runs(p) ?? []).map((r) => r.last_ms));
-              return <span className="text-ink-2">{last ? day(last) : "–"}</span>;
+              const ran = runs(p);
+              const last = Math.max(0, ...(ran ?? []).map((r) => r.last_ms));
+              return (
+                <span data-field="last-run" className={last ? "text-ink-2" : "text-muted"}>
+                  {last ? day(last) : ran ? "Never" : "…"}
+                </span>
+              );
             },
           },
           {

@@ -59,6 +59,43 @@ test("a_pipelines_page_opens_on_what_a_run_needs_and_where_it_came_from", async 
   await expect(needs.locator('[data-need="data"]')).toHaveText(/^The text to count\.\s*$/);
 });
 
+test("what_a_run_needs_names_only_files_that_the_server_takes", async ({ page }) => {
+  // With logins, a run may not read the server's own disk.
+  const reads = page.locator('[data-need="samplesheet"] dl > div').filter({ hasText: "reads" });
+  await page.goto("/pipelines/fanout/1.0");
+  await expect(reads).toContainText("its path, whole or from the samplesheet's folder, or its s3:// address");
+  await signIn(page, "/pipelines/fanout/1.0", "priya@example.com");
+  await expect(reads).toContainText("a file: its s3:// address, or its path from the samplesheet's folder");
+});
+
+test("runs_are_counted_for_each_version_and_the_last_one_is_dated", async ({ page }) => {
+  const at = (day: number) => new Date(2026, 11, day, 12).getTime();
+  const versions = [
+    { version: "1.0", runs: 3, last_ms: at(20) },
+    { version: "draft", runs: 1, last_ms: at(24) },
+  ];
+  await page.route("**/api/v1/runs/choices*", (route) => route.fulfill({ json: { started_by: [], pipelines: [{ name: "fanout", versions }] } }));
+  await page.goto("/pipelines");
+  await expect(page.locator('[data-pipeline="fanout"] [data-field="last-run"]')).toContainText("24 Dec 2026");
+  await expect(page.locator('[data-pipeline="fanout"] [data-field="runs"]')).toHaveText("4");
+  await expect(page.locator('[data-pipeline="gated"] [data-field="last-run"]')).toHaveText("Never");
+  await page.goto("/pipelines/fanout/1.0?tab=versions");
+  await expect(page.locator('[data-version="1.0"] [data-field="runs"]')).toHaveText("3");
+  await expect(page.locator('[data-version="2.0"] [data-field="runs"]')).toHaveText("0");
+});
+
+test("a_retired_version_starts_no_run", async ({ page }) => {
+  await page.route("**/api/v1/pipelines/fanout/2.0", async (route) => {
+    const answer = await route.fetch();
+    await route.fulfill({ response: answer, json: { ...(await answer.json()), retired: true } });
+  });
+  await page.goto("/pipelines/fanout/1.0");
+  await expect(page.getByRole("link", { name: "New run" })).toBeVisible();
+  await page.goto("/pipelines/fanout/2.0");
+  await expect(page.getByText("retired: no new run can use it")).toBeVisible();
+  await expect(page.getByRole("link", { name: "New run" })).toHaveCount(0);
+});
+
 test("each_part_of_a_pipelines_page_has_its_own_address", async ({ page }) => {
   const errors = noBrowserErrors(page);
   await page.goto("/pipelines/fanout/1.0");
