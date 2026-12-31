@@ -12,10 +12,12 @@ import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Chips } from "../components/ui/Chips";
 import { cellInputClass, Field, inputClass } from "../components/ui/Field";
+import { Facts } from "../components/ui/Facts";
 import { PageHeader } from "../components/ui/PageHeader";
 import { Picker } from "../components/ui/Picker";
 import { ProgressBar } from "../components/ui/ProgressBar";
 import { ScrollTable } from "../components/ui/ScrollTable";
+import { Tabs } from "../components/ui/Tabs";
 import { Split } from "../components/ui/Split";
 import { StepRows } from "../components/ui/StepRows";
 
@@ -175,8 +177,24 @@ export function StyleGuide() {
       <Section title="Filters above a long table">
         <div className="flex flex-wrap items-center gap-2">
           <Picker label="Status" none="Any status" value={picked} onChange={setPicked} options={[{ value: "failed", label: "Failed (3)" }]} />
+          <Picker label="Version" value="1.4" onChange={() => {}} options={[{ value: "1.4", label: "1.4 (default)" }]} />
           <Picker label="Pipeline" none="Any pipeline" value="" onChange={() => {}} options={[{ value: "rnaseq", label: "rnaseq" }]} />
         </div>
+        <Tabs
+          label="Parts of a page"
+          tabs={[
+            { label: "Overview", to: "/style", here: true },
+            { label: "Runs", to: "/style", here: false },
+          ]}
+        />
+        <Card title="Details">
+          <Facts
+            facts={[
+              { label: "Version", value: "1.4, the default" },
+              { label: "Source", value: "The folder /srv/pipelines/rnaseq" },
+            ]}
+          />
+        </Card>
         <Applied
           filters={[
             { key: "status", label: "Status: Failed", remove: () => {} },

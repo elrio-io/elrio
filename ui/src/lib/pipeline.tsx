@@ -1,6 +1,31 @@
 // Plain words for a pipeline's graph of steps.
 import type { GraphEdge, GraphNode, PipelineGraph } from "../api/client";
+import type { PipelineSource, SheetColumn } from "../api/types";
 import { megabytes } from "./format";
+
+/** A version's page. */
+export const pipelineAddress = (name: string, version: string) => `/pipelines/${encodeURIComponent(name)}/${encodeURIComponent(version)}`;
+
+/** Where a version's files came from: a folder, or a place in git. */
+export function Source({ source: s }: { source: PipelineSource }) {
+  if (s.type === "local") return <span className="wrap-anywhere">The folder {s.path}</span>;
+  return (
+    <span className="grid wrap-anywhere">
+      {s.repository}
+      <span className="text-muted">{[s.folder, s.asked_for, `commit ${s.commit.slice(0, 12)}`].filter(Boolean).join(", ")}</span>
+    </span>
+  );
+}
+
+/** What a samplesheet's column holds. */
+export function holds(c: SheetColumn, local: boolean): string {
+  if (c.kind === "key") return "a name for the row. Several rows may share one, such as two lanes of one sample";
+  if (c.kind === "file" && local) return "a file: its path, whole or from the samplesheet's folder, or its s3:// address";
+  if (c.kind === "file") return "a file: its s3:// address, or its path from the samplesheet's folder";
+  const choices = (c.choices ?? []).map((v) => v || "nothing");
+  if (choices.length === 0) return "a value that the pipeline uses";
+  return choices.length === 1 ? choices[0]! : `${choices.slice(0, -1).join(", ")} or ${choices[choices.length - 1]}`;
+}
 
 /** What an arrow's label says; nothing for a plain one. */
 export function linkWords(e: GraphEdge): string {

@@ -13,6 +13,7 @@ import type {
   FolderListing,
   LaunchPreview,
   ImagesBuilding,
+  VersionImages,
   LaunchView,
   LaunchProblems,
   LoggedEvent,
@@ -53,6 +54,7 @@ export type {
   BuiltTable,
   ImageWait,
   ImagesBuilding,
+  VersionImages,
   LaunchView,
   LaunchWaiting,
   PipelineAdded,
@@ -169,7 +171,7 @@ export function countRuns(q: RunQuery = {}, signal?: AbortSignal) {
 }
 
 /** The pipelines, versions and people that the runs here can be narrowed to. */
-export function runChoices(q: Pick<RunQuery, "project" | "analysis"> = {}, signal?: AbortSignal) {
+export function runChoices(q: Pick<RunQuery, "project" | "analysis" | "pipeline"> = {}, signal?: AbortSignal) {
   return getJson<RunChoices>(`/runs/choices${runQuery(q)}`, signal);
 }
 
@@ -498,6 +500,11 @@ export async function addVersion(name: string, version: string, source: string):
   const res = await postJson("/pipelines", { name, version, source });
   if (!res.ok) throw await failure(res);
   return (await res.json()) as PipelineAdded | LaunchWaiting;
+}
+
+/** Which of the images that a pipeline version builds are there. */
+export function versionImages(name: string, version: string, signal?: AbortSignal) {
+  return getJson<VersionImages>(`/pipelines/${encodeURIComponent(name)}/${encodeURIComponent(version)}/builds`, signal);
 }
 
 /** Starts builds of a pipeline version's images that are not built yet. */

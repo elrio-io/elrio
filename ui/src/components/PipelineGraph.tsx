@@ -1,7 +1,8 @@
 // A pipeline's graph of steps, drawn as our own SVG (design D6): inputs and
 // tables on top, a step run once per row of a table as a stack, and each
-// arrow marked with how the step reads what it comes from.
-import type { KeyboardEvent } from "react";
+// arrow marked with how the step reads what it comes from. It is one picture:
+// the list of steps beside it (StepsCard) is what the keyboard and screen
+// readers use.
 import type { GraphEdge, GraphNode, PipelineGraph as Graph } from "../api/client";
 import { curve, layout, NODE_HEIGHT } from "../lib/layout";
 import { linkWords, nodeNote } from "../lib/pipeline";
@@ -33,27 +34,12 @@ function Node({
   const stack = step && node.for_each != null;
   const left = x - width / 2;
   const note = nodeNote(node);
-  const keys = (e: KeyboardEvent) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      onSelect?.();
-    }
-  };
   return (
     <g
       data-node={node.id}
       data-stack={String(stack)}
-      {...(step
-        ? {
-            role: "button",
-            tabIndex: 0,
-            "aria-pressed": selected,
-            "aria-label": `${node.name}${note ? `, ${note}` : ""}`,
-            onClick: onSelect,
-            onKeyDown: keys,
-            className: "cursor-pointer outline-none focus-visible:[&>rect:last-of-type]:stroke-link",
-          }
-        : { role: "img", "aria-label": `${node.kind === "input" ? "input" : "table"} ${node.name}` })}
+      onClick={onSelect}
+      className={step ? "cursor-pointer" : undefined}
     >
       {stack &&
         [2, 1].map((k) => (
@@ -135,9 +121,15 @@ export function PipelineGraph({
     graph.edges,
   );
   return (
-    <div className="overflow-x-auto bg-subtle" data-field="graph">
+    <div
+      data-field="graph"
+      role="group"
+      tabIndex={0}
+      aria-label="Graph of steps, scrolls"
+      className="h-full overflow-auto bg-subtle max-md:hidden lg:max-h-box-tall"
+    >
       <svg
-        role="group"
+        role="img"
         aria-label="Graph of steps"
         width={laid.width}
         height={laid.height}

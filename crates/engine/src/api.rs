@@ -812,6 +812,28 @@ pub const ENDPOINTS: &[Endpoint] = &[
         answer: Answer::Json("SignedOut"),
     },
     Endpoint {
+        id: "version_images",
+        method: Method::Get,
+        body: None,
+        path: "/api/v1/pipelines/{name}/{version}/builds",
+        summary: "Which of the images that a pipeline version builds are there, and which are not",
+        params: &[
+            Param {
+                name: "name",
+                place: In::Path,
+                kind: "string",
+                about: "A pipeline's name, such as rnaseq",
+            },
+            Param {
+                name: "version",
+                place: In::Path,
+                kind: "string",
+                about: "One of its versions, such as 1.0",
+            },
+        ],
+        answer: Answer::Json("VersionImages"),
+    },
+    Endpoint {
         id: "build_images",
         method: Method::Post,
         body: None,

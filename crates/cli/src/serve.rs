@@ -509,6 +509,7 @@ fn handler(id: &str) -> Option<MethodRouter<Shared>> {
         "record_upgrade" => post(record_upgrade),
         "record_install_change" => post(record_install_change),
         "waiting_launch" => get(waiting_launch),
+        "version_images" => get(version_images),
         "build_images" => post(build_images),
         "builds" => get(builds),
         "build" => get(build),
@@ -3600,10 +3601,50 @@ async fn sign_in_done(
     res
 }
 
-/// Agents' requests, newest first. One no longer held here has lapsed.
+/// Which of a version's images are built, and which are not yet
+/// (ARCHITECTURE.md §6.7).
+async fn version_images(
+    State(app): State<Shared>,
+    Path((name, version)): Path<(String, String)>,
+) -> Result<Response, Fail> {
+    let (built, missing) = images_of(&app, &name, &version).await?;
+    Ok(Json(engine::launch::VersionImages {
+        built: built.iter().map(image_wait).collect(),
+        missing: missing.iter().map(image_wait).collect(),
+    })
+    .into_response())
+}
+
+fn image_wait(w: &engine::builds::Wanted) -> engine::launch::ImageWait {
+    engine::launch::ImageWait {
+        steps: w.steps.iter().map(|s| s.to_string()).collect(),
+        tag: w.recipe.tag.clone(),
+    }
+}
+
+/// The images a version builds: those built already, and those not.
+async fn images_of(
+    app: &App,
+    name: &str,
+    version: &str,
+) -> Result<(Vec<engine::builds::Wanted>, Vec<engine::builds::Wanted>), Fail> {
+    let named = format!("{name}@{version}");
+    if crate::launch::catalogue_name(&named).is_none() {
+        return Err(Fail::Bad(format!(
+            "{named:?} is not a pipeline in the catalogue"
+        )));
+    }
+    let wanted = crate::commands::version_images(&app.cli, &app.engine, name, version)
+        .await
+        .map_err(|e| Fail::NotFound(format!("{e:#}")))?;
+    let (built, missing) = app.engine.built_already(&wanted).await?;
+    let there = |w: &engine::builds::Wanted| built.contains_key(&w.recipe.tag);
+    Ok((wanted.into_iter().filter(there).collect(), missing))
+}
+
 /// Starts builds of a version's images that are not built yet
-/// (ARCHITECTURE.md §6.7). Building
-/// uses machines, as running does, so it needs the role that starts runs.
+/// (ARCHITECTURE.md §6.7). Building uses machines, as running does, so it
+/// needs the role that starts runs.
 async fn build_images(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
@@ -3637,20 +3678,9 @@ async fn start_version_builds(
     }
     let target = catalogue_target(app, &named).await?;
     welcome(app, &target.spec).map_err(|e| Fail::Bad(format!("{named}: {e}")))?;
-    let wanted = crate::commands::version_images(&app.cli, &app.engine, name, version)
-        .await
-        .map_err(|e| Fail::NotFound(format!("{e:#}")))?;
-    let (built, missing) = app.engine.built_already(&wanted).await?;
-    let wait = |w: &engine::builds::Wanted| engine::launch::ImageWait {
-        steps: w.steps.iter().map(|s| s.to_string()).collect(),
-        tag: w.recipe.tag.clone(),
-    };
-    let building = missing.iter().map(wait).collect();
-    let done = wanted
-        .iter()
-        .filter(|w| built.contains_key(&w.recipe.tag))
-        .map(wait)
-        .collect();
+    let (built, missing) = images_of(app, name, version).await?;
+    let building = missing.iter().map(image_wait).collect();
+    let done = built.iter().map(image_wait).collect();
     if !missing.is_empty() {
         crate::commands::start_builds(&app.engine, missing, by);
     }
@@ -3824,6 +3854,7 @@ async fn build(State(app): State<Shared>, Path(id): Path<String>) -> Result<Resp
     Ok(Json(detail).into_response())
 }
 
+/// Agents' requests, newest first. One no longer held here has lapsed.
 async fn requests(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,

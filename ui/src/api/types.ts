@@ -814,6 +814,7 @@ export interface ApiTypes {
   signed_out: SignedOut;
   stop_run: StopRun;
   upgrade: Upgrade;
+  version_images: VersionImages;
   waiting: StreamWaiting;
 }
 /**
@@ -1808,6 +1809,11 @@ export interface PermissionRule {
  * (`GET /api/v1/pipelines/{name}/{version}`).
  */
 export interface PipelineVersionView {
+  added_by: Actor;
+  /**
+   * When it joined the catalogue, in milliseconds since the Unix epoch.
+   */
+  added_ms: number;
   default: boolean;
   /**
    * What the pipeline does, if it says.
@@ -1837,6 +1843,11 @@ export interface PipelineGraph {
  */
 export interface GraphNode {
   /**
+   * What a step runs, with its placeholders: one command, or one for each
+   * of its variants that has its own.
+   */
+  commands?: StepCommand[];
+  /**
    * The samplesheet a step runs once per row of; the first, for a step
    * run once per combination of several.
    */
@@ -1863,6 +1874,20 @@ export interface GraphNode {
    * What picks between a step's variants, such as `row.mode`.
    */
   variants_by?: string | null;
+}
+/**
+ * A step's command, as the pipeline writes it.
+ */
+export interface StepCommand {
+  /**
+   * A shell script, or a command's words with spaces between them, in
+   * quotes where a shell would read more into one.
+   */
+  command: string;
+  /**
+   * The variant it is for, if not every task runs it.
+   */
+  variant?: string | null;
 }
 export interface Resources1 {
   cpus?: number;
@@ -1936,6 +1961,11 @@ export interface PipelineListing {
  * One version of a pipeline: its options, or why it cannot be launched.
  */
 export interface VersionListing {
+  added_by: Actor;
+  /**
+   * When it joined the catalogue, in milliseconds since the Unix epoch.
+   */
+  added_ms: number;
   default: boolean;
   /**
    * What the pipeline does, if it says.
@@ -2618,7 +2648,21 @@ export interface RunPipeline {
    * The versions that were run, the one run last first; `draft` for files
    * that were not a version in the catalogue.
    */
-  versions: string[];
+  versions: RunVersion[];
+}
+/**
+ * A version that was run.
+ */
+export interface RunVersion {
+  /**
+   * When the last of them started, in milliseconds since the Unix epoch.
+   */
+  last_ms: number;
+  /**
+   * How many runs it has had.
+   */
+  runs: number;
+  version: string;
 }
 export interface RunStarter {
   /**
@@ -2717,6 +2761,17 @@ export interface Upgrade {
    * When, in milliseconds since the Unix epoch.
    */
   ts_ms: number;
+}
+/**
+ * Which of the images that a pipeline version builds are there
+ * (`GET /api/v1/pipelines/{name}/{version}/builds`).
+ */
+export interface VersionImages {
+  built: ImageWait[];
+  /**
+   * Not built, or being built.
+   */
+  missing: ImageWait[];
 }
 /**
  * A `waiting` message of a run's stream.

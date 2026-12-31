@@ -761,6 +761,18 @@ fn the_api_gives_a_pipelines_graph() {
     let listed = sb.json(&["pipelines", "--json"]);
     assert_eq!(view["options"], listed[0]["versions"][0]["options"]);
     assert_eq!(view["tree"], listed[0]["versions"][0]["tree"]);
+    // When it was added, and by whom: here the person at the command line.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let ago = now.as_millis() as i64 - view["added_ms"].as_i64().unwrap();
+    assert!((0..3_600_000).contains(&ago), "{view:#}");
+    assert_eq!(view["added_by"], json!({"type": "operator"}));
+    // What a step runs; an input runs nothing.
+    let node = |i: usize| &view["graph"]["nodes"][i];
+    let command = node(2)["commands"][0]["command"].as_str().unwrap();
+    assert!(command.contains("{outputs."), "{view:#}");
+    assert!(node(0).get("commands").is_none(), "{view:#}");
     let nodes: Vec<&str> = view["graph"]["nodes"]
         .as_array()
         .unwrap()

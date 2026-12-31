@@ -62,26 +62,69 @@ test("a_run_held_by_an_upgrade_says_so_on_its_page", async ({ page }) => {
   await expect(page.getByText("Images it needs")).toHaveCount(0);
 });
 
-test("a_versions_page_builds_its_images_when_asked", async ({ page }) => {
+test("a_versions_images_are_built_when_asked", async ({ page }) => {
   const errors = noBrowserErrors(page);
   // The build itself is the engine's to test: here the answer is the
   // server's, as it would be once the builds started.
   let asked = "";
   await page.route("**/api/v1/pipelines/count/1.0/builds", async (route) => {
+    const count = [{ steps: ["count"], tag: "elrio-pixi:x" }];
+    if (route.request().method() === "GET") return route.fulfill({ json: { built: [], missing: count } });
     asked = route.request().method();
-    await route.fulfill({ json: { building: [{ steps: ["count"], tag: "elrio-pixi:x" }], built: [] } });
+    await route.fulfill({ json: { building: count, built: [] } });
   });
   await page.goto("/pipelines/count/1.0");
+  // Building says nothing about the steps, so it is apart from them.
+  await expect(page.locator('[data-field="images"]')).toHaveText("1 not built yet");
+  await expect(page.getByRole("button", { name: "Build images" })).toHaveCount(0);
+  await page.locator('[data-field="images"]').getByRole("link").click();
+  await expect(page.locator('[data-image-of="count"]')).toContainText("Not built");
   await page.getByRole("button", { name: "Build images" }).click();
   await expect(page.locator('[data-field="build-images-result"]')).toContainText("Building the images of count");
   expect(asked).toBe("POST");
-  await page.locator('[data-field="build-images-result"]').getByRole("link").click();
+  await page.getByRole("link", { name: "Builds of every pipeline" }).click();
   await expect(page).toHaveURL(/\/builds$/);
   expect(errors).toEqual([]);
 });
 
+test("a_build_asked_for_shows_as_it_goes_without_a_reload", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  // The server answers before the build is recorded, as the real one does,
+  // and an earlier build of the image had failed.
+  const count = [{ steps: ["count"], tag: "elrio-pixi:x" }];
+  const build = (id: string, state: string) => ({ build: id, tag: "elrio-pixi:x", steps: ["count"], pipeline: "count", version: "1.0", state, asked_ms: 1 });
+  const old = build("01KCZ3M9Q8T0V7Y4W2N6R5P1H1", "failed");
+  let builds = [old];
+  let built = false;
+  let asks = 0;
+  await page.route("**/api/v1/builds", (route) => {
+    asks += 1;
+    return route.fulfill({ json: builds });
+  });
+  await page.route("**/api/v1/pipelines/count/1.0/builds", (route) =>
+    route.fulfill({ json: route.request().method() === "GET" ? { built: built ? count : [], missing: built ? [] : count } : { building: count, built: [] } }),
+  );
+  await page.goto("/pipelines/count/1.0?tab=images");
+  const image = page.locator('[data-image-of="count"]');
+  const button = page.getByRole("button", { name: "Build images" });
+  await expect(image).toContainText("Failed");
+  await button.click();
+  await expect(image).toContainText("Waiting");
+  await expect(button).toHaveCount(0);
+  // Still not recorded when the page asks again.
+  const before = asks;
+  await expect.poll(() => asks).toBeGreaterThan(before + 1);
+  await expect(image).toContainText("Waiting");
+  builds = [build("01KCZ3M9Q8T0V7Y4W2N6R5P1H2", "building"), old];
+  await expect(image).toContainText("Building");
+  builds = [build("01KCZ3M9Q8T0V7Y4W2N6R5P1H2", "succeeded"), old];
+  built = true;
+  await expect(image.getByText("Built", { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("a_version_without_pixi_steps_has_no_build_button", async ({ page }) => {
-  await page.goto("/pipelines/fanout/1.0");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("fanout 1.0");
+  await page.goto("/pipelines/fanout/1.0?tab=images");
+  await expect(page.locator('[data-image-of="report"]')).toBeVisible();
   await expect(page.getByRole("button", { name: "Build images" })).toHaveCount(0);
 });

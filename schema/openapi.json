@@ -2390,6 +2390,13 @@
       "GraphNode": {
         "description": "An input, a table or a step.",
         "properties": {
+          "commands": {
+            "description": "What a step runs, with its placeholders: one command, or one for each\nof its variants that has its own.",
+            "items": {
+              "$ref": "#/components/schemas/StepCommand"
+            },
+            "type": "array"
+          },
           "for_each": {
             "anyOf": [
               {
@@ -3912,6 +3919,14 @@
       "PipelineVersionView": {
         "description": "A catalogue version with its graph of steps\n(`GET /api/v1/pipelines/{name}/{version}`).",
         "properties": {
+          "added_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "added_ms": {
+            "description": "When it joined the catalogue, in milliseconds since the Unix epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
           "default": {
             "type": "boolean"
           },
@@ -3960,6 +3975,8 @@
           "retired",
           "tree",
           "source",
+          "added_ms",
+          "added_by",
           "options",
           "graph"
         ],
@@ -5164,7 +5181,7 @@
           "versions": {
             "description": "The versions that were run, the one run last first; `draft` for files\nthat were not a version in the catalogue.",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/RunVersion"
             },
             "type": "array"
           }
@@ -5408,6 +5425,30 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "RunVersion": {
+        "description": "A version that was run.",
+        "properties": {
+          "last_ms": {
+            "description": "When the last of them started, in milliseconds since the Unix epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "runs": {
+            "description": "How many runs it has had.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "runs",
+          "last_ms"
+        ],
         "type": "object"
       },
       "RunView": {
@@ -6090,6 +6131,26 @@
         ],
         "type": "object"
       },
+      "StepCommand": {
+        "description": "A step's command, as the pipeline writes it.",
+        "properties": {
+          "command": {
+            "description": "A shell script, or a command's words with spaces between them, in\nquotes where a shell would read more into one.",
+            "type": "string"
+          },
+          "variant": {
+            "description": "The variant it is for, if not every task runs it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "type": "object"
+      },
       "StepCount": {
         "description": "A step and how many times it would run.",
         "properties": {
@@ -6711,9 +6772,40 @@
         ],
         "type": "object"
       },
+      "VersionImages": {
+        "description": "Which of the images that a pipeline version builds are there\n(`GET /api/v1/pipelines/{name}/{version}/builds`).",
+        "properties": {
+          "built": {
+            "items": {
+              "$ref": "#/components/schemas/ImageWait"
+            },
+            "type": "array"
+          },
+          "missing": {
+            "description": "Not built, or being built.",
+            "items": {
+              "$ref": "#/components/schemas/ImageWait"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "built",
+          "missing"
+        ],
+        "type": "object"
+      },
       "VersionListing": {
         "description": "One version of a pipeline: its options, or why it cannot be launched.",
         "properties": {
+          "added_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "added_ms": {
+            "description": "When it joined the catalogue, in milliseconds since the Unix epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
           "default": {
             "type": "boolean"
           },
@@ -6755,6 +6847,8 @@
           "retired",
           "tree",
           "source",
+          "added_ms",
+          "added_by",
           "options"
         ],
         "type": "object"
@@ -8792,6 +8886,62 @@
       }
     },
     "/api/v1/pipelines/{name}/{version}/builds": {
+      "get": {
+        "operationId": "version_images",
+        "parameters": [
+          {
+            "description": "A pipeline's name, such as rnaseq",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "One of its versions, such as 1.0",
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionImages"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          }
+        },
+        "summary": "Which of the images that a pipeline version builds are there, and which are not"
+      },
       "post": {
         "operationId": "build_images",
         "parameters": [

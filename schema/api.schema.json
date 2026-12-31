@@ -223,6 +223,9 @@
     "upgrade": {
       "$ref": "#/$defs/Upgrade"
     },
+    "version_images": {
+      "$ref": "#/$defs/VersionImages"
+    },
     "waiting": {
       "description": "A `waiting` message of a run's stream.",
       "$ref": "#/$defs/StreamWaiting"
@@ -257,6 +260,7 @@
     "builds",
     "launch_view",
     "images_building",
+    "version_images",
     "build",
     "request_answer",
     "request_answered",
@@ -2686,6 +2690,13 @@
       "description": "An input, a table or a step.",
       "type": "object",
       "properties": {
+        "commands": {
+          "description": "What a step runs, with its placeholders: one command, or one for each\nof its variants that has its own.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StepCommand"
+          }
+        },
         "for_each": {
           "description": "The samplesheet a step runs once per row of; the first, for a step\nrun once per combination of several.",
           "anyOf": [
@@ -4208,6 +4219,14 @@
       "description": "A catalogue version with its graph of steps\n(`GET /api/v1/pipelines/{name}/{version}`).",
       "type": "object",
       "properties": {
+        "added_by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "added_ms": {
+          "description": "When it joined the catalogue, in milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
         "default": {
           "type": "boolean"
         },
@@ -4256,6 +4275,8 @@
         "retired",
         "tree",
         "source",
+        "added_ms",
+        "added_by",
         "options",
         "graph"
       ]
@@ -5461,7 +5482,7 @@
           "description": "The versions that were run, the one run last first; `draft` for files\nthat were not a version in the catalogue.",
           "type": "array",
           "items": {
-            "type": "string"
+            "$ref": "#/$defs/RunVersion"
           }
         }
       },
@@ -5704,6 +5725,30 @@
         }
       },
       "additionalProperties": false
+    },
+    "RunVersion": {
+      "description": "A version that was run.",
+      "type": "object",
+      "properties": {
+        "last_ms": {
+          "description": "When the last of them started, in milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "runs": {
+          "description": "How many runs it has had.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "runs",
+        "last_ms"
+      ]
     },
     "RunView": {
       "description": "A whole run.",
@@ -6385,6 +6430,26 @@
         "location"
       ]
     },
+    "StepCommand": {
+      "description": "A step's command, as the pipeline writes it.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "A shell script, or a command's words with spaces between them, in\nquotes where a shell would read more into one.",
+          "type": "string"
+        },
+        "variant": {
+          "description": "The variant it is for, if not every task runs it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ]
+    },
     "StepCount": {
       "description": "A step and how many times it would run.",
       "type": "object",
@@ -7006,10 +7071,41 @@
         "rerun"
       ]
     },
+    "VersionImages": {
+      "description": "Which of the images that a pipeline version builds are there\n(`GET /api/v1/pipelines/{name}/{version}/builds`).",
+      "type": "object",
+      "properties": {
+        "built": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageWait"
+          }
+        },
+        "missing": {
+          "description": "Not built, or being built.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImageWait"
+          }
+        }
+      },
+      "required": [
+        "built",
+        "missing"
+      ]
+    },
     "VersionListing": {
       "description": "One version of a pipeline: its options, or why it cannot be launched.",
       "type": "object",
       "properties": {
+        "added_by": {
+          "$ref": "#/$defs/Actor"
+        },
+        "added_ms": {
+          "description": "When it joined the catalogue, in milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        },
         "default": {
           "type": "boolean"
         },
@@ -7051,6 +7147,8 @@
         "retired",
         "tree",
         "source",
+        "added_ms",
+        "added_by",
         "options"
       ]
     }

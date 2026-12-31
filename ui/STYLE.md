@@ -68,7 +68,7 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 | Block | What it is |
 |---|---|
 | `AppShell` | The sidebar (Runs, Pipelines) and the page beside it; a menu button on a phone |
-| `PageHeader` | Breadcrumbs, the title with a short description beside it, a status badge, actions or steps on the right, and a line of facts; it stays in view as the page scrolls, and names the browser's tab |
+| `PageHeader` | Breadcrumbs, the title with a short description beside it, a status badge, actions or steps on the right, a line of facts, and the page's tabs; it stays in view as the page scrolls, and names the browser's tab |
 | `AddButton` | The button in a page's header that opens a form for adding something, with `useAdding`; the page opens on what is there already |
 | `Button` | `primary` (one per page), `secondary`, or a link styled as a button |
 | `Badge` | A state in words with its dot, such as "Failed" |
@@ -76,7 +76,9 @@ Each is one file in `ui/src/components/ui/`, shown on the `/style` page.
 | `Banner` | A message across a page, by tone, such as failures |
 | `AskFirst` | A question over the page before something hard to undo: what will happen, a button that does it, and one that changes nothing |
 | `Chips` | Filters that choose one of a few, such as "All 96 / Failed 3" |
-| `Picker` | A small list to choose one thing from, for a toolbar; what is chosen stands out |
+| `Picker` | A small list to choose one thing from, for a toolbar; what is chosen stands out. Without a first entry that chooses nothing, one is always chosen, such as a version |
+| `Tabs` | The parts of one thing's page, each with its own address |
+| `Facts` | What is known about one thing, a label and its value to a line |
 | `Applied` | The filters in use, each taken off with a press, and "Clear all" |
 | `ScrollTable` | Rows under a fixed header, scrolling inside a box of a set height; where there is no room for columns, as on a phone, each row is a block with its labels, and a column's `narrow` says which heads it. A column with `sort` has a button for a header, which orders the rows. A `wide` one, with many columns, needs more room before it shows them |
 | `StepRows` | One row per step with its state, a progress bar, counts and time; a row opens to show what is inside it |
