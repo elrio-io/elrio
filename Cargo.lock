@@ -994,6 +994,7 @@ dependencies = [
  "aws-sdk-ssm",
  "aws-sdk-sts",
  "axum",
+ "blake3",
  "cas",
  "clap",
  "core-types",

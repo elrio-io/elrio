@@ -321,6 +321,32 @@ Your browser opens and asks you to allow it. That creates a key, which goes into
 Keychain on a Mac or the Credential Manager on Windows. Linux usually has neither, so
 there it goes into a file that only you can read.
 
+Your terminal can then show what is on the server. Name the server once, and the commands
+that only look go there:
+
+```sh
+export ELRIO_API=https://elrio.example.com
+elrio runs
+elrio watch RNASEQ-14
+elrio logs star[WT_REP1] --run RNASEQ-14 --follow
+elrio cat <fingerprint> > counts.tsv
+```
+
+To do this for one command, add `--api https://elrio.example.com` to it. `elrio
+status`, `compare`, `provenance`, `pipelines`, `builds`, `projects`, `analyses` and
+`accounts` work the same way. You need no database password and no AWS access, and you
+see only the runs that the web pages would show you. So nobody has to share the password
+to the database, which would let anyone who has it read every project.
+
+From a terminal you can only look. To start a run, sign one off or change anything else on
+a server, use the browser. An agent that can type in your terminal could use your login
+too, and the history would then say that you did it. The one exception is `elrio
+pipelines add --api`, which waits until you approve it in the browser. A command that
+would change something stops and says so, and does not run on your own computer instead,
+because its results would then be missing from the server. `elrio pipelines history` can't
+read a server's history yet. The pipeline's page has its versions. To work on your own
+computer again, run `unset ELRIO_API`.
+
 An agent acts for the person who made its key. It sees only what they see, and can't do
 more than their role allows. What it asks for waits on the Requests page. The menu shows how many wait for your answer. Keys stop
 working after 30 days, so a key you forgot about doesn't work forever. You can cancel
@@ -387,6 +413,10 @@ Before anyone rejects a run without a reason, update every computer and server t
 shares your database. One such rejection stops elrio 0.3.0 and older from showing its
 list of runs, that run and its analysis. No data is damaged, and updating that elrio
 fixes it.
+
+In versions after 0.3.0, `--api` is an option of every command. A pipeline with an input or
+samplesheet named `api` can no longer be started, because its option would have the same
+name. Rename it in the pipeline.
 
 ## Windows
 

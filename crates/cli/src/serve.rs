@@ -4707,6 +4707,8 @@ async fn start_run(
         // Not an argument: it holds the password, and anyone on the machine
         // can list what each process was started with.
         .env("ELRIO_DB", &cli.db)
+        // It runs here, whatever the commands typed here look at.
+        .env_remove(crate::through::ADDRESS)
         .args(["--queue-name", &cli.queue_name])
         .args(["--runtime", &cli.runtime]);
     if let Some(cas) = &cli.cas {

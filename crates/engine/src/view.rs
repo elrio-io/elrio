@@ -1165,7 +1165,8 @@ impl RunFold {
 
     /// Applies a reading of a running attempt. Readings of an attempt
     /// other than the step's current one, or older ones, are ignored.
-    pub fn apply_reading(&mut self, r: LiveReading) {
+    pub fn apply_reading(&mut self, r: impl Into<ReadingView>) {
+        let r = r.into();
         let Some(step) = self.step_of.get(&r.attempt) else {
             return;
         };
@@ -1175,7 +1176,7 @@ impl RunFold {
         if s.current().map(|a| a.id) == Some(r.attempt)
             && s.reading.as_ref().is_none_or(|old| old.seq < r.seq)
         {
-            s.reading = Some(r.into());
+            s.reading = Some(r);
         }
     }
 

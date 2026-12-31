@@ -276,6 +276,8 @@ struct Scan {
     connection: Vec<String>,
     lockfile: bool,
     help: bool,
+    /// `--api`: the server that the command names.
+    api: Option<String>,
 }
 
 /// The options [`Scan::connection`] keeps.
@@ -346,10 +348,12 @@ fn scan(args: &[OsString]) -> Option<Scan> {
                 Some((n, v)) => (n, Some(v.to_owned())),
                 None => (long, tokens.get(j + 1).cloned()),
             };
-            if CONNECTION.contains(&name)
-                && let Some(v) = value
-            {
-                scan.connection.extend([format!("--{name}"), v]);
+            if let Some(v) = value {
+                if name == "api" {
+                    scan.api = Some(v);
+                } else if CONNECTION.contains(&name) {
+                    scan.connection.extend([format!("--{name}"), v]);
+                }
             }
         }
         match t.as_str() {
@@ -390,8 +394,18 @@ pub fn parse(
     let mut found = None;
     let scanned = scan(&args);
     let command = scanned.as_ref().map_or("run", |s| s.command);
+    // Refused before the catalogue here is read, which would start a database.
+    let server = scanned
+        .as_ref()
+        .and_then(|s| crate::through::address(s.api.as_deref()));
+    if let (Some(server), Some(false)) = (&server, scanned.as_ref().map(|s| s.help)) {
+        return Err(fail(crate::through::only_looks(
+            server,
+            &format!("elrio {command}"),
+        )));
+    }
     if let Some(scan) = scanned
-        && let Some(target) = scan.target.filter(|_| !scan.lockfile)
+        && let Some(target) = scan.target.filter(|_| !scan.lockfile && server.is_none())
     {
         // Where to look it up: elrio's connection options, with their
         // settings and defaults, on a command that takes no other options.

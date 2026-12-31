@@ -17,6 +17,7 @@ use executor_local::{
 };
 
 use crate::launch::{LaunchArgs, Target};
+use crate::through::Server;
 use crate::{Cli, CloudAction, Command, PipelinesAction, ReuseArgs};
 
 fn container_runtime(cli: &Cli) -> Result<Option<ContainerRuntime>> {
@@ -52,10 +53,12 @@ fn needs_database(command: &Command) -> bool {
     )
 }
 
-pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
+pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
     if let Command::Serve { stop: true, .. } = cli.command {
         return crate::local::stop_command();
     }
+    let server = crate::through::server_for(&mut cli)?;
+    let server = server.as_ref();
     // Held before the database starts, which can take minutes, so that a
     // second agent waits for this server instead of starting another.
     let _held = match cli.command {
@@ -67,7 +70,7 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
         },
         _ => None,
     };
-    if needs_database(&cli.command) {
+    if server.is_none() && needs_database(&cli.command) {
         // A new server machine adds its first admin before it serves.
         let sets_up_a_server = matches!(
             cli.command,
@@ -174,8 +177,11 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
             )
             .await
         }
-        Command::Status { ref run } => status(&cli, run.as_deref()).await,
-        Command::Watch { ref run } => crate::live::watch(&cli, run.as_deref()).await,
+        Command::Status { ref run } => status(&cli, server, run.as_deref()).await,
+        Command::Watch { ref run } => match server {
+            Some(s) => crate::live::watch_through(&cli, s, run.as_deref()).await,
+            None => crate::live::watch(&cli, run.as_deref()).await,
+        },
         Command::Logs {
             ref step,
             ref run,
@@ -189,13 +195,19 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
                 (_, true) => Some(core_types::logs::Stream::Stderr),
                 _ => None,
             };
-            crate::live::logs(&cli, step, run.as_deref(), attempt.as_deref(), only, follow).await
+            let (run, attempt) = (run.as_deref(), attempt.as_deref());
+            match server {
+                Some(s) => {
+                    crate::live::logs_through(&cli, s, step, run, attempt, only, follow).await
+                }
+                None => crate::live::logs(&cli, step, run, attempt, only, follow).await,
+            }
         }
         Command::Provenance {
             ref blob,
             recursive,
-        } => crate::commands::provenance(&cli, blob, recursive).await,
-        Command::Compare { ref a, ref b } => compare(&cli, a, b).await,
+        } => provenance(&cli, server, blob, recursive).await,
+        Command::Compare { ref a, ref b } => compare(&cli, server, a, b).await,
         Command::Runs {
             ref action,
             limit,
@@ -210,14 +222,14 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
                     analysis,
                     ..Default::default()
                 };
-                runs(&cli, limit, &filter).await
+                runs(&cli, server, limit, &filter).await
             }
         },
-        Command::Analyses { ref action } => analyses(&cli, action.as_ref()).await,
-        Command::Projects { ref action } => projects(&cli, action.as_ref()).await,
-        Command::Builds { ref action } => builds(&cli, action.as_ref()).await,
-        Command::Accounts { ref action } => accounts(&cli, action.as_ref()).await,
-        Command::Pipelines { ref action } => pipelines_command(&cli, action.as_ref()).await,
+        Command::Analyses { ref action } => analyses(&cli, server, action.as_ref()).await,
+        Command::Projects { ref action } => projects(&cli, server, action.as_ref()).await,
+        Command::Builds { ref action } => builds(&cli, server, action.as_ref()).await,
+        Command::Accounts { ref action } => accounts(&cli, server, action.as_ref()).await,
+        Command::Pipelines { ref action } => pipelines_command(&cli, server, action.as_ref()).await,
         Command::Mcp { ref api, ref agent } => {
             crate::mcp::serve(&cli, api.as_deref(), agent.as_deref()).await
         }
@@ -240,7 +252,7 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
             let api = api.clone().unwrap_or_else(crate::local::address);
             approve(&api, request.as_deref(), no).await
         }
-        Command::Cat { ref blob } => cat(&cli, blob).await,
+        Command::Cat { ref blob } => cat(&cli, server, blob).await,
         Command::Schema { ref out } => schema(out),
         Command::Serve {
             ref listen,
@@ -537,8 +549,8 @@ async fn approve(api: &str, request: Option<&str>, no: bool) -> Result<ExitCode>
         anyhow::anyhow!("cannot reach elrio serve at {api}: {e}. Is it running?")
     };
     let Some(request) = request else {
-        let all: Vec<serde_json::Value> = http
-            .get(format!("{api}/api/v1/requests"))
+        let asked = http.get(format!("{api}/api/v1/requests"));
+        let all: Vec<serde_json::Value> = crate::login::signed_in(asked, api)
             .send()
             .await
             .map_err(unreachable)?
@@ -574,8 +586,8 @@ async fn approve(api: &str, request: Option<&str>, no: bool) -> Result<ExitCode>
         }
         return Ok(ExitCode::SUCCESS);
     };
-    let res = http
-        .post(format!("{api}/api/v1/requests/{request}/answer"))
+    let answer = http.post(format!("{api}/api/v1/requests/{request}/answer"));
+    let res = crate::login::signed_in(answer, api)
         .json(&serde_json::json!({ "approved": !no, "by": { "type": "operator" } }))
         .send()
         .await
@@ -1174,7 +1186,8 @@ struct SourceProgress {
     fetched_bytes: u64,
 }
 
-async fn status(cli: &Cli, run: Option<&str>) -> Result<ExitCode> {
+/// A run as it stands now, from this computer's database.
+async fn run_here(cli: &Cli, run: Option<&str>) -> Result<engine::view::RunView> {
     let engine = open_engine(cli, 1).await?;
     let run_id: RunId = match run {
         Some(r) => resolve_run(engine.log(), r).await?,
@@ -1195,6 +1208,22 @@ async fn status(cli: &Cli, run: Option<&str>) -> Result<ExitCode> {
     fold.apply_waiting(&engine.log().waiting_attempts(&[run_id]).await?);
     let mut view = fold.into_view();
     engine::view::place(engine.log(), &mut view).await?;
+    if view.status.is_none()
+        && view.lost.is_none()
+        && let Some((host, ago)) = engine.log().run_last_seen(run_id).await?
+    {
+        view.host = Some(host);
+        view.last_seen_s = Some(ago);
+    }
+    Ok(view)
+}
+
+async fn status(cli: &Cli, server: Option<&Server>, run: Option<&str>) -> Result<ExitCode> {
+    let view = match server {
+        Some(s) => s.run(&s.run_named(run).await?).await?,
+        None => run_here(cli, run).await?,
+    };
+    let run_id = view.run_id;
     let status = view.status;
     let lost = view.lost.as_ref().map(|l| (l.host.clone(), l.last_seen_ms));
     let sources = SourceProgress {
@@ -1210,7 +1239,7 @@ async fn status(cli: &Cli, run: Option<&str>) -> Result<ExitCode> {
             let ago = (engine::live::now_ms() - last_seen_ms) as f64 / 1000.0;
             Some((host, ago.max(engine::run::RUN_LOST_AFTER.as_secs_f64())))
         }
-        (None, None) => engine.log().run_last_seen(run_id).await?,
+        (None, None) => view.host.clone().zip(view.last_seen_s),
     };
     let liveness = seen.as_ref().map(|(_, ago)| {
         if *ago < engine::run::RUN_LOST_AFTER.as_secs_f64() {
@@ -1307,10 +1336,24 @@ fn human_duration(secs: f64) -> String {
     }
 }
 
-pub async fn provenance(cli: &Cli, blob: &str, recursive: bool) -> Result<ExitCode> {
+async fn provenance(
+    cli: &Cli,
+    server: Option<&Server>,
+    blob: &str,
+    recursive: bool,
+) -> Result<ExitCode> {
     let blob: core_types::Digest = blob.parse()?;
-    let engine = open_engine(cli, 1).await?;
-    let prov = engine.provenance(blob, recursive).await?;
+    let prov = match server {
+        Some(s) => {
+            let recursive = recursive.to_string();
+            let path = ["files", &blob.to_string(), "provenance"];
+            s.get(&path, &[("recursive", &recursive)]).await?
+        }
+        None => {
+            let engine = open_engine(cli, 1).await?;
+            engine.provenance(blob, recursive).await?
+        }
+    };
     if cli.json {
         print_json(&prov)?;
     } else if prov.producers.is_empty() {
@@ -1381,22 +1424,31 @@ fn how_it_ended(s: engine::view::StepState) -> &'static str {
     }
 }
 
-async fn compare(cli: &Cli, a: &str, b: &str) -> Result<ExitCode> {
+async fn compare(cli: &Cli, server: Option<&Server>, a: &str, b: &str) -> Result<ExitCode> {
     use engine::compare::StepStatus;
     use engine::view::StepState;
-    let engine = open_engine(cli, 1).await?;
-    let (a, b) = (
-        resolve_run(engine.log(), a).await?,
-        resolve_run(engine.log(), b).await?,
-    );
-    let report = match engine.compare(a, b, u64::MAX).await {
-        Ok(r) => r,
-        Err(engine::run::EngineError::RunNotFound(run)) => {
-            eprintln!("error: run {run} not found");
-            return Ok(ExitCode::from(2));
+    let report = match server {
+        Some(s) => {
+            let (a, b) = (s.run_named(Some(a)).await?, s.run_named(Some(b)).await?);
+            let found: engine::compare::RunComparison =
+                s.get(&["runs", &a, "compare", &b], &[]).await?;
+            found.report
         }
-        Err(e) => return Err(e.into()),
+        None => {
+            let engine = open_engine(cli, 1).await?;
+            let a = resolve_run(engine.log(), a).await?;
+            let b = resolve_run(engine.log(), b).await?;
+            match engine.compare(a, b, u64::MAX).await {
+                Ok(r) => r,
+                Err(engine::run::EngineError::RunNotFound(run)) => {
+                    eprintln!("error: run {run} not found");
+                    return Ok(ExitCode::from(2));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
     };
+    let (a, b) = (report.a, report.b);
     if cli.json {
         print_json(&report)?;
     } else {
@@ -1466,25 +1518,62 @@ async fn compare(cli: &Cli, a: &str, b: &str) -> Result<ExitCode> {
     })
 }
 
-async fn runs(cli: &Cli, limit: i64, filter: &engine::view::RunFilter) -> Result<ExitCode> {
-    let engine = open_engine(cli, 1).await?;
-    if let Some(p) = &filter.project
-        && !engine.log().projects().exists(p).await?
-    {
-        bail!("there is no project {p}; `elrio projects` lists them");
+/// Where `elrio runs` reads from.
+enum Runs<'a> {
+    Through(&'a Server),
+    Here(Box<Engine>),
+}
+
+async fn runs(
+    cli: &Cli,
+    server: Option<&Server>,
+    limit: i64,
+    filter: &engine::view::RunFilter,
+) -> Result<ExitCode> {
+    let limit = limit.max(1);
+    let from = match server {
+        Some(s) => Runs::Through(s),
+        None => Runs::Here(Box::new(open_engine(cli, 1).await?)),
+    };
+    if let Some(p) = &filter.project {
+        let exists = match &from {
+            Runs::Through(s) => s
+                .get::<Vec<engine::projects::ProjectView>>(&["projects"], &[])
+                .await?
+                .iter()
+                .any(|v| v.key == *p),
+            Runs::Here(e) => e.log().projects().exists(p).await?,
+        };
+        if !exists {
+            bail!("there is no project {p}; `elrio projects` lists them");
+        }
     }
-    if let Some(a) = filter.analysis
-        && engine.log().analyses().get(a).await?.is_none()
-    {
-        bail!("there is no analysis {a}; `elrio analyses` lists them");
+    if let Some(a) = filter.analysis {
+        let exists = match &from {
+            Runs::Through(s) => s
+                .get::<Vec<engine::analyses::AnalysisSummary>>(&["analyses"], &[])
+                .await?
+                .iter()
+                .any(|v| v.number == a),
+            Runs::Here(e) => e.log().analyses().get(a).await?.is_some(),
+        };
+        if !exists {
+            bail!("there is no analysis {a}; `elrio analyses` lists them");
+        }
     }
-    let runs = engine::view::list_runs(&engine, None, limit.max(1), filter).await?;
+    let runs = match &from {
+        Runs::Through(s) => s.runs(usize::try_from(limit)?, filter).await?,
+        Runs::Here(e) => engine::view::list_runs(e, None, limit, filter).await?,
+    };
     if cli.json {
         print_json(&runs)?;
         return Ok(ExitCode::SUCCESS);
     }
     let sources: Vec<RunId> = runs.iter().filter_map(|r| r.reuse_from).collect();
-    let names = engine.log().run_numbers(&sources).await?;
+    let names = match &from {
+        Runs::Through(s) => s.numbers(&sources, &runs).await?,
+        Runs::Here(e) => e.log().run_numbers(&sources).await?,
+    };
     let name_of = |r: &engine::view::RunSummary| {
         r.number
             .as_ref()
@@ -1652,7 +1741,18 @@ fn role_words(role: core_types::account::Role) -> String {
 
 /// `elrio accounts` (ARCHITECTURE.md §19), on the server machine, recorded
 /// as the operator.
-async fn accounts(cli: &Cli, action: Option<&crate::AccountsAction>) -> Result<ExitCode> {
+async fn accounts(
+    cli: &Cli,
+    server: Option<&Server>,
+    action: Option<&crate::AccountsAction>,
+) -> Result<ExitCode> {
+    let Some(action) = action else {
+        let list = match server {
+            Some(s) => s.get(&["accounts"], &[]).await?,
+            None => open_engine(cli, 1).await?.log().accounts().list().await?,
+        };
+        return print_accounts(cli, &list);
+    };
     let engine = open_engine(cli, 1).await?;
     let accounts = engine.log().accounts();
     let find = |s: String| {
@@ -1668,14 +1768,14 @@ async fn accounts(cli: &Cli, action: Option<&crate::AccountsAction>) -> Result<E
         }
     };
     match action {
-        Some(crate::AccountsAction::Add {
+        crate::AccountsAction::Add {
             if_no_admin: true, ..
-        }) if accounts.has_admin().await? => {
+        } if accounts.has_admin().await? => {
             outln!("There is an admin already: nobody was added.")?;
         }
-        Some(crate::AccountsAction::Add {
+        crate::AccountsAction::Add {
             email, name, role, ..
-        }) => {
+        } => {
             let p = accounts.add(email, name, *role, Actor::Operator).await?;
             let with = match role {
                 core_types::account::Role::Admin => "an admin".to_owned(),
@@ -1688,12 +1788,12 @@ async fn accounts(cli: &Cli, action: Option<&crate::AccountsAction>) -> Result<E
                 p.number
             )?;
         }
-        Some(crate::AccountsAction::Role { account, role }) => {
+        crate::AccountsAction::Role { account, role } => {
             let p = find(account.clone()).await?;
             accounts.set_role(p.number, *role, Actor::Operator).await?;
             outln!("{} (account {}) {}.", p.name, p.number, role_words(*role))?;
         }
-        Some(crate::AccountsAction::Remove { account }) => {
+        crate::AccountsAction::Remove { account } => {
             let p = find(account.clone()).await?;
             accounts.remove(p.number, Actor::Operator).await?;
             outln!(
@@ -1702,42 +1802,53 @@ async fn accounts(cli: &Cli, action: Option<&crate::AccountsAction>) -> Result<E
                 p.number
             )?;
         }
-        None => {
-            let list = accounts.list().await?;
-            if cli.json {
-                print_json(&list)?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            if list.is_empty() {
-                outln!(
-                    "Nobody yet. Add the first admin with elrio accounts add <email> --name <name> --role admin."
-                )?;
-            }
-            let width = |f: &dyn Fn(&engine::accounts::Account) -> usize| {
-                list.iter().map(f).max().unwrap_or(0)
-            };
-            let numw = width(&|p| p.number.to_string().len());
-            let nw = width(&|p| p.name.chars().count());
-            let ew = width(&|p| p.email.chars().count());
-            for p in &list {
-                let role = if p.removed {
-                    "removed".to_owned()
-                } else {
-                    p.role.to_string()
-                };
-                outln!(
-                    "{:<numw$}  {:<nw$}  {:<ew$}  {role}",
-                    p.number,
-                    p.name,
-                    p.email
-                )?;
-            }
-        }
     }
     Ok(ExitCode::SUCCESS)
 }
 
-async fn analyses(cli: &Cli, action: Option<&crate::AnalysesAction>) -> Result<ExitCode> {
+fn print_accounts(cli: &Cli, list: &[engine::accounts::Account]) -> Result<ExitCode> {
+    if cli.json {
+        print_json(&list)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if list.is_empty() {
+        outln!(
+            "Nobody yet. Add the first admin with elrio accounts add <email> --name <name> --role admin."
+        )?;
+    }
+    let width =
+        |f: &dyn Fn(&engine::accounts::Account) -> usize| list.iter().map(f).max().unwrap_or(0);
+    let numw = width(&|p| p.number.to_string().len());
+    let nw = width(&|p| p.name.chars().count());
+    let ew = width(&|p| p.email.chars().count());
+    for p in list {
+        let role = if p.removed {
+            "removed".to_owned()
+        } else {
+            p.role.to_string()
+        };
+        outln!(
+            "{:<numw$}  {:<nw$}  {:<ew$}  {role}",
+            p.number,
+            p.name,
+            p.email
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn analyses(
+    cli: &Cli,
+    server: Option<&Server>,
+    action: Option<&crate::AnalysesAction>,
+) -> Result<ExitCode> {
+    let Some(action) = action else {
+        let list = match server {
+            Some(s) => s.get(&["analyses"], &[]).await?,
+            None => open_engine(cli, 1).await?.log().analyses().list().await?,
+        };
+        return print_analyses(cli, &list);
+    };
     let engine = open_engine(cli, 1).await?;
     let log = engine.log();
     let analyses = log.analyses();
@@ -1748,7 +1859,7 @@ async fn analyses(cli: &Cli, action: Option<&crate::AnalysesAction>) -> Result<E
             .map_or_else(|| key.to_string(), |p| format!("{key}, {}", p.name))
     };
     match action {
-        Some(crate::AnalysesAction::Add { name, project }) => {
+        crate::AnalysesAction::Add { name, project } => {
             let n = analyses
                 .create(name, project.as_ref(), Some(Actor::Operator))
                 .await?;
@@ -1757,17 +1868,17 @@ async fn analyses(cli: &Cli, action: Option<&crate::AnalysesAction>) -> Result<E
                 None => outln!("Added analysis {n}, {}.", name.trim())?,
             }
         }
-        Some(crate::AnalysesAction::Rename { analysis, name }) => {
+        crate::AnalysesAction::Rename { analysis, name } => {
             analyses
                 .rename(*analysis, name, Some(Actor::Operator))
                 .await?;
             outln!("Analysis {analysis} is now named {}.", name.trim())?;
         }
-        Some(crate::AnalysesAction::File {
+        crate::AnalysesAction::File {
             analysis,
             project,
             no_project,
-        }) => {
+        } => {
             let to = if *no_project { None } else { project.as_ref() };
             let changed = analyses.file(*analysis, to, Some(Actor::Operator)).await?;
             let projects = log.projects().list().await?;
@@ -1787,70 +1898,85 @@ async fn analyses(cli: &Cli, action: Option<&crate::AnalysesAction>) -> Result<E
                 outln!("Analysis {analysis} is already in {place}.")?;
             }
         }
-        None => {
-            let list = analyses.list().await?;
-            if cli.json {
-                print_json(&list)?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            if list.is_empty() {
-                outln!("No analyses yet.")?;
-            }
-            let project = |v: &engine::analyses::AnalysisSummary| {
-                v.project
-                    .as_ref()
-                    .map_or_else(|| "–".to_owned(), ToString::to_string)
-            };
-            let numw = list
-                .iter()
-                .map(|v| v.number.to_string().len())
-                .max()
-                .unwrap_or(0);
-            let nw = list
-                .iter()
-                .map(|v| v.name.chars().count())
-                .max()
-                .unwrap_or(0);
-            let pw = list
-                .iter()
-                .map(|v| project(v).chars().count())
-                .max()
-                .unwrap_or(0);
-            for v in &list {
-                let runs = if v.runs == 1 { "run" } else { "runs" };
-                let p = project(v);
-                let ppad = pw.saturating_sub(p.chars().count());
-                let npad = nw.saturating_sub(v.name.chars().count());
-                outln!(
-                    "{:<numw$}  {}{}  {p}{}  {} {runs}",
-                    v.number.to_string(),
-                    v.name,
-                    " ".repeat(npad),
-                    " ".repeat(ppad),
-                    v.runs
-                )?;
-            }
-        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_analyses(cli: &Cli, list: &[engine::analyses::AnalysisSummary]) -> Result<ExitCode> {
+    if cli.json {
+        print_json(&list)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if list.is_empty() {
+        outln!("No analyses yet.")?;
+    }
+    let project = |v: &engine::analyses::AnalysisSummary| {
+        v.project
+            .as_ref()
+            .map_or_else(|| "–".to_owned(), ToString::to_string)
+    };
+    let numw = list
+        .iter()
+        .map(|v| v.number.to_string().len())
+        .max()
+        .unwrap_or(0);
+    let nw = list
+        .iter()
+        .map(|v| v.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let pw = list
+        .iter()
+        .map(|v| project(v).chars().count())
+        .max()
+        .unwrap_or(0);
+    for v in list {
+        let runs = if v.runs == 1 { "run" } else { "runs" };
+        let p = project(v);
+        let ppad = pw.saturating_sub(p.chars().count());
+        let npad = nw.saturating_sub(v.name.chars().count());
+        outln!(
+            "{:<numw$}  {}{}  {p}{}  {} {runs}",
+            v.number.to_string(),
+            v.name,
+            " ".repeat(npad),
+            " ".repeat(ppad),
+            v.runs
+        )?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
 /// `elrio projects` and its subcommands (ARCHITECTURE.md §18).
-async fn projects(cli: &Cli, action: Option<&crate::ProjectsAction>) -> Result<ExitCode> {
+async fn projects(
+    cli: &Cli,
+    server: Option<&Server>,
+    action: Option<&crate::ProjectsAction>,
+) -> Result<ExitCode> {
+    let Some(action) = action else {
+        let list = match server {
+            Some(s) => s.get(&["projects"], &[]).await?,
+            None => open_engine(cli, 1).await?.log().projects().list().await?,
+        };
+        return print_projects(cli, &list);
+    };
+    if let Some(s) = server {
+        return project_through(s, action).await;
+    }
     let engine = open_engine(cli, 1).await?;
     let projects = engine.log().projects();
     match action {
-        Some(crate::ProjectsAction::Add { name, key }) => {
+        crate::ProjectsAction::Add { name, key } => {
             let key = projects
                 .create(name, key.clone(), Some(Actor::Operator))
                 .await?;
             outln!("Added project {key}, {}.", name.trim())?;
         }
-        Some(crate::ProjectsAction::Rename { key, name }) => {
+        crate::ProjectsAction::Rename { key, name } => {
             projects.rename(key, name, Some(Actor::Operator)).await?;
             outln!("Project {key} is now called {}.", name.trim())?;
         }
-        Some(crate::ProjectsAction::Folders { key, action }) => {
+        crate::ProjectsAction::Folders { key, action } => {
             if !projects.exists(key).await? {
                 bail!("there is no project {key}; `elrio projects` lists them");
             }
@@ -1867,15 +1993,13 @@ async fn projects(cli: &Cli, action: Option<&crate::ProjectsAction>) -> Result<E
                     outln!("{folder} is {state} a folder of {key}.")?;
                 }
                 None => {
-                    for f in projects.folders().await? {
-                        if f.project == *key {
-                            outln!("{}", f.folder)?;
-                        }
-                    }
+                    let mut folders = projects.folders().await?;
+                    folders.retain(|f| f.project == *key);
+                    print_folders(&folders)?;
                 }
             }
         }
-        Some(crate::ProjectsAction::Members { key, action }) => {
+        crate::ProjectsAction::Members { key, action } => {
             if !projects.exists(key).await? {
                 bail!("there is no project {key}; `elrio projects` lists them");
             }
@@ -1906,43 +2030,92 @@ async fn projects(cli: &Cli, action: Option<&crate::ProjectsAction>) -> Result<E
                     outln!("{} is {state} a member of {key}.", who.name)?;
                 }
                 None => {
+                    let mut members = Vec::new();
                     for n in projects.members(key).await? {
-                        if let Some(a) = accounts.get(n).await? {
-                            outln!("{}  {}  {}", a.number, a.name, a.email)?;
-                        }
+                        members.extend(accounts.get(n).await?);
                     }
+                    print_members(&members)?;
                 }
-            }
-        }
-        None => {
-            let list = projects.list().await?;
-            if cli.json {
-                print_json(&list)?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            let kw = list.iter().map(|p| p.key.as_str().len()).max().unwrap_or(0);
-            let nw = list
-                .iter()
-                .map(|p| p.name.chars().count())
-                .max()
-                .unwrap_or(0);
-            for p in &list {
-                let runs = if p.runs == 1 { "run" } else { "runs" };
-                outln!(
-                    "{:<kw$}  {:<nw$}  {} {runs}",
-                    p.key.as_str(),
-                    p.name,
-                    p.runs
-                )?;
             }
         }
     }
     Ok(ExitCode::SUCCESS)
 }
 
+/// A project's members or folders, from a server. What changes either never
+/// gets here ([`crate::through::server_for`]).
+async fn project_through(server: &Server, action: &crate::ProjectsAction) -> Result<ExitCode> {
+    match action {
+        crate::ProjectsAction::Members { key, action: None } => {
+            let path = ["projects", key.as_str(), "members"];
+            print_members(&server.get::<Vec<_>>(&path, &[]).await?)?;
+        }
+        crate::ProjectsAction::Folders { key, action: None } => {
+            let path = ["projects", key.as_str(), "folders"];
+            print_folders(&server.get::<Vec<_>>(&path, &[]).await?)?;
+        }
+        _ => bail!(crate::through::only_looks(
+            server.address(),
+            "elrio projects"
+        )),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_members(members: &[engine::accounts::Account]) -> Result<()> {
+    for a in members {
+        outln!("{}  {}  {}", a.number, a.name, a.email)?;
+    }
+    Ok(())
+}
+
+fn print_folders(folders: &[engine::projects::ProjectFolder]) -> Result<()> {
+    for f in folders {
+        outln!("{}", f.folder)?;
+    }
+    Ok(())
+}
+
+fn print_projects(cli: &Cli, list: &[engine::projects::ProjectView]) -> Result<ExitCode> {
+    if cli.json {
+        print_json(&list)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let kw = list.iter().map(|p| p.key.as_str().len()).max().unwrap_or(0);
+    let nw = list
+        .iter()
+        .map(|p| p.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    for p in list {
+        let runs = if p.runs == 1 { "run" } else { "runs" };
+        outln!(
+            "{:<kw$}  {:<nw$}  {} {runs}",
+            p.key.as_str(),
+            p.name,
+            p.runs
+        )?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `elrio pipelines` and its subcommands: the catalogue (ARCHITECTURE.md
 /// §17).
-async fn pipelines_command(cli: &Cli, action: Option<&PipelinesAction>) -> Result<ExitCode> {
+async fn pipelines_command(
+    cli: &Cli,
+    server: Option<&Server>,
+    action: Option<&PipelinesAction>,
+) -> Result<ExitCode> {
+    if let Some(s) = server {
+        return match action {
+            None => print_pipelines(cli, &s.get::<Vec<_>>(&["pipelines"], &[]).await?),
+            Some(PipelinesAction::History { name }) => bail!(
+                "`elrio pipelines history` can't read a server's history yet: see its versions at {}/pipelines/{name}?tab=versions",
+                s.address()
+            ),
+            Some(_) => bail!(crate::through::only_looks(s.address(), "elrio pipelines")),
+        };
+    }
     if let Some(PipelinesAction::Add {
         name,
         source,
@@ -1971,48 +2144,7 @@ async fn pipelines_command(cli: &Cli, action: Option<&PipelinesAction>) -> Resul
         None => {
             let listed =
                 crate::launch::listing(&catalogue.pipelines().await?, &catalogue.list().await?);
-            if cli.json {
-                print_json(&listed)?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            if listed.is_empty() {
-                outln!(
-                    "the catalogue is empty; add a pipeline with `elrio pipelines new` or `elrio pipelines add`"
-                )?;
-            }
-            for p in &listed {
-                if p.versions.is_empty() {
-                    outln!("{} ({})  no versions yet", p.name, p.code)?;
-                }
-                for v in &p.versions {
-                    let mut tags = Vec::new();
-                    if v.default {
-                        tags.push("default");
-                    }
-                    if v.retired {
-                        tags.push("retired");
-                    }
-                    let tags = if tags.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({})", tags.join(", "))
-                    };
-                    outln!(
-                        "{} ({}) {}{tags}  from {}",
-                        p.name,
-                        p.code,
-                        v.version,
-                        source_text(&v.source)
-                    )?;
-                    if let Some(d) = &v.description {
-                        outln!("  {d}")?;
-                    }
-                    match &v.error {
-                        Some(e) => outln!("  cannot be launched: {e}")?,
-                        None => outln!("{}", crate::launch::describe(&v.options))?,
-                    }
-                }
-            }
+            print_pipelines(cli, &listed)?;
         }
         // `--api` and `new` were handled above.
         Some(PipelinesAction::New { .. }) => {}
@@ -2103,6 +2235,52 @@ async fn pipelines_command(cli: &Cli, action: Option<&PipelinesAction>) -> Resul
                     E::DefaultChanged { version, .. } => outln!("{when}  default is {version}")?,
                     E::VersionRetired { version, .. } => outln!("{when}  retired {version}")?,
                 }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_pipelines(cli: &Cli, listed: &[engine::pipelines::PipelineListing]) -> Result<ExitCode> {
+    if cli.json {
+        print_json(&listed)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if listed.is_empty() {
+        outln!(
+            "the catalogue is empty; add a pipeline with `elrio pipelines new` or `elrio pipelines add`"
+        )?;
+    }
+    for p in listed {
+        if p.versions.is_empty() {
+            outln!("{} ({})  no versions yet", p.name, p.code)?;
+        }
+        for v in &p.versions {
+            let mut tags = Vec::new();
+            if v.default {
+                tags.push("default");
+            }
+            if v.retired {
+                tags.push("retired");
+            }
+            let tags = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", tags.join(", "))
+            };
+            outln!(
+                "{} ({}) {}{tags}  from {}",
+                p.name,
+                p.code,
+                v.version,
+                source_text(&v.source)
+            )?;
+            if let Some(d) = &v.description {
+                outln!("  {d}")?;
+            }
+            match &v.error {
+                Some(e) => outln!("  cannot be launched: {e}")?,
+                None => outln!("{}", crate::launch::describe(&v.options))?,
             }
         }
     }
@@ -2364,10 +2542,12 @@ async fn add_through_serve(
 }
 
 /// `elrio builds` (ARCHITECTURE.md §6.7).
-async fn builds(cli: &Cli, action: Option<&crate::BuildsAction>) -> Result<ExitCode> {
+async fn builds(
+    cli: &Cli,
+    server: Option<&Server>,
+    action: Option<&crate::BuildsAction>,
+) -> Result<ExitCode> {
     use engine::builds::BuildView;
-    let engine = open_engine(cli, 1).await?;
-    let history = engine.log().builds();
     let line = |b: &BuildView| {
         let what = b
             .pipeline
@@ -2386,7 +2566,10 @@ async fn builds(cli: &Cli, action: Option<&crate::BuildsAction>) -> Result<ExitC
     };
     match action {
         None => {
-            let all = history.list().await?;
+            let all = match server {
+                Some(s) => s.get(&["builds"], &[]).await?,
+                None => open_engine(cli, 1).await?.log().builds().list().await?,
+            };
             if cli.json {
                 print_json(&all)?;
             } else if all.is_empty() {
@@ -2398,10 +2581,20 @@ async fn builds(cli: &Cli, action: Option<&crate::BuildsAction>) -> Result<ExitC
             }
         }
         Some(crate::BuildsAction::Show { build }) => {
-            let Some(b) = history.get(*build).await? else {
-                bail!("there is no build {build}; `elrio builds` lists them");
+            let (b, log) = match server {
+                Some(s) => {
+                    let found: engine::builds::BuildDetail =
+                        s.get(&["builds", &build.to_string()], &[]).await?;
+                    (found.build, Some(found.log).filter(|l| !l.is_empty()))
+                }
+                None => {
+                    let engine = open_engine(cli, 1).await?;
+                    let Some(b) = engine.log().builds().get(*build).await? else {
+                        bail!("there is no build {build}; `elrio builds` lists them");
+                    };
+                    (b, engine.build_log(*build).await?)
+                }
             };
-            let log = engine.build_log(*build).await?;
             if cli.json {
                 print_json(&serde_json::json!({ "build": b, "log": log }))?;
             } else {
@@ -2422,6 +2615,7 @@ async fn builds(cli: &Cli, action: Option<&crate::BuildsAction>) -> Result<ExitC
             }
         }
         Some(crate::BuildsAction::Start { pipeline }) => {
+            let engine = open_engine(cli, 1).await?;
             let mut launch = LaunchArgs::default();
             let target = target_of(cli, pipeline, &mut launch).await?;
             let (dir, _) = target.prepare(engine.blobs(), &cli.store).await?;
@@ -2451,9 +2645,38 @@ async fn builds(cli: &Cli, action: Option<&crate::BuildsAction>) -> Result<ExitC
     Ok(ExitCode::SUCCESS)
 }
 
-async fn cat(cli: &Cli, blob: &str) -> Result<ExitCode> {
+/// Writes a server's file to stdout. It can come straight from S3, by a
+/// signed link, so its bytes are checked against its fingerprint here.
+async fn cat_through(server: &Server, digest: core_types::Digest) -> Result<ExitCode> {
+    use tokio::io::AsyncWriteExt;
+    let path = ["files", &digest.to_string(), "download"];
+    let mut res = server.open(&path, &[]).await?;
+    let mut stdout = tokio::io::stdout();
+    let mut hasher = blake3::Hasher::new();
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .with_context(|| format!("{digest} broke off before its end"))?
+    {
+        hasher.update(&chunk);
+        stdout.write_all(&chunk).await?;
+    }
+    stdout.flush().await?;
+    if hasher.finalize().to_hex().as_str() != digest.to_hex() {
+        bail!(
+            "what {} sent is not {digest}: do not use it",
+            server.address()
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn cat(cli: &Cli, server: Option<&Server>, blob: &str) -> Result<ExitCode> {
     use tokio::io::AsyncWriteExt;
     let digest: core_types::Digest = blob.parse()?;
+    if let Some(s) = server {
+        return cat_through(s, digest).await;
+    }
     let engine = open_engine(cli, 1).await?;
     let mut reader = engine.store_for(digest).await?.open(&digest).await?;
     let mut stdout = tokio::io::stdout();

@@ -19,6 +19,7 @@ aws-sdk-ssm.workspace = true
 aws-sdk-route53.workspace = true
 aws-sdk-sts.workspace = true
 axum.workspace = true
+blake3.workspace = true
 cas.workspace = true
 clap.workspace = true
 core-types.workspace = true

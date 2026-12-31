@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use core_types::event::{Event, RunStatus};
+use core_types::event::{Event, LoggedEvent, RunStatus};
 use core_types::exec::CancellationToken;
 use core_types::ids::{AttemptId, RunId};
 use core_types::logs::Stream;
@@ -15,10 +15,14 @@ use core_types::usage::Usage;
 use engine::live::{TimedReading, parse_readings, read_saved};
 use engine::logread::{LogEnd, LogRequest, read_log};
 use engine::run::{Engine, EngineError};
-use engine::view::{InputProgress, ReadingView, RunFold, RunView, StepState};
+use engine::view::{
+    InputProgress, LogLine, ReadingView, RunFold, RunState, RunView, StepState, StreamReading,
+    StreamWaiting,
+};
 use serde_json::json;
 
 use crate::Cli;
+use crate::through::{Message, Server};
 
 /// How often both commands look for news.
 const POLL: Duration = Duration::from_secs(1);
@@ -159,13 +163,8 @@ pub async fn logs(
         } => {
             if saved {
                 if !saved_text && !live_text && !cli.json {
-                    eprintln!(
-                        "{step} wrote nothing to its {}",
-                        match only {
-                            Some(s) => format!("{s} stream"),
-                            None => "output or error streams".into(),
-                        }
-                    );
+                    let only = only.map(|s| s.to_string());
+                    eprintln!("{}", wrote_nothing(step, only.as_deref()));
                 }
                 printer.end(complete, left_out_bytes)?;
             } else if no_log_kept {
@@ -176,6 +175,73 @@ pub async fn logs(
             }
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+/// `elrio logs` through an `elrio serve`.
+pub async fn logs_through(
+    cli: &Cli,
+    server: &Server,
+    step: &str,
+    run: Option<&str>,
+    attempt: Option<&str>,
+    only: Option<Stream>,
+    follow: bool,
+) -> Result<ExitCode> {
+    let run = server.run_named(run).await?;
+    let only = only.map(|s| s.to_string());
+    let mut query = Vec::new();
+    if let Some(a) = attempt {
+        query.push(("attempt", a));
+    }
+    if let Some(s) = &only {
+        query.push(("stream", s.as_str()));
+    }
+    if follow {
+        query.push(("follow", "true"));
+    }
+    let printer = Printer { json: cli.json };
+    let mut lines = server.log(&run, step, &query).await?;
+    let mut any = false;
+    while let Some(some) = lines.next().await? {
+        for line in some {
+            match line {
+                LogLine::Output {
+                    stream,
+                    ts_ms,
+                    text,
+                } => {
+                    any = any || !text.is_empty();
+                    printer.output(stream, ts_ms, text.as_bytes())?;
+                }
+                LogLine::End {
+                    complete,
+                    left_out_bytes,
+                } => {
+                    if complete && !any && !cli.json {
+                        eprintln!("{}", wrote_nothing(step, only.as_deref()));
+                    }
+                    printer.end(complete, left_out_bytes)?;
+                    return Ok(ExitCode::SUCCESS);
+                }
+                LogLine::None { why } => {
+                    eprintln!("{why}");
+                    return Ok(ExitCode::from(1));
+                }
+            }
+        }
+    }
+    // The server says how a log ends, so this one was cut short.
+    bail!(
+        "{} stopped sending the log before its end: it was stopped, or you may no longer see this run",
+        server.address()
+    )
+}
+
+fn wrote_nothing(step: &str, only: Option<&str>) -> String {
+    match only {
+        Some(s) => format!("{step} wrote nothing to its {s} stream"),
+        None => format!("{step} wrote nothing to its output or error streams"),
     }
 }
 
@@ -337,30 +403,147 @@ struct Item {
     line: serde_json::Value,
 }
 
+/// Shows a run as it goes, from wherever its history comes.
+struct Screen {
+    json: bool,
+    tty: bool,
+    first: bool,
+    /// What was shown last.
+    steps: BTreeMap<String, StepView>,
+    inputs: InputProgress,
+}
+
+impl Screen {
+    fn new(json: bool) -> Self {
+        Self {
+            json,
+            tty: !json && std::io::stdout().is_terminal(),
+            first: true,
+            steps: BTreeMap::new(),
+            inputs: InputProgress::default(),
+        }
+    }
+
+    fn show(&mut self, view: &RunView, mut items: Vec<Item>, lost: bool) -> Result<()> {
+        let steps = step_views(view);
+        let first = self.first;
+        let status = view.status;
+        let reason = view.reason.clone();
+        let stop = view.stop.clone();
+        let inputs = &view.inputs;
+        let name = view
+            .number
+            .as_ref()
+            .map_or_else(|| view.run_id.to_string(), ToString::to_string);
+
+        let now = engine::live::now_ms();
+        if self.json {
+            items.sort_by_key(|i| i.ts_ms);
+            let mut out = std::io::stdout().lock();
+            for i in items {
+                writeln!(out, "{}", i.line)?;
+            }
+            if lost {
+                writeln!(out, "{}", json!({"type": "lost"}))?;
+            }
+            out.flush()?;
+        } else if self.tty {
+            let mut out = std::io::stdout().lock();
+            write!(
+                out,
+                "\x1b[H\x1b[2J{}",
+                header(&name, &steps, status, lost, stop.is_some())
+            )?;
+            for line in input_lines(inputs) {
+                writeln!(out, "{line}")?;
+            }
+            for (step, v) in &steps {
+                writeln!(out, "{}", step_line(step, v, now))?;
+            }
+            if let Some(r) = &reason {
+                writeln!(out, "  why: {r}")?;
+            }
+            if let Some(s) = &stop {
+                writeln!(out, "  {}", s.words(status))?;
+            }
+            out.flush()?;
+        } else {
+            let mut out = std::io::stdout().lock();
+            if first {
+                write!(
+                    out,
+                    "{}",
+                    header(&name, &steps, status, lost, stop.is_some())
+                )?;
+            }
+            if first || *inputs != self.inputs {
+                for line in input_lines(inputs) {
+                    writeln!(out, "{line}")?;
+                }
+            }
+            for (step, v) in &steps {
+                if self.steps.get(step) != Some(v) {
+                    writeln!(out, "{}", step_line(step, v, now))?;
+                }
+            }
+            if let Some(ended) = status {
+                writeln!(out, "{ended:?}")?;
+                if let Some(r) = &reason {
+                    writeln!(out, "  why: {r}")?;
+                }
+                if let Some(s) = &stop {
+                    writeln!(out, "  {}", s.words(status))?;
+                }
+            } else if lost {
+                writeln!(
+                    out,
+                    "lost: the orchestrator stopped before the run finished"
+                )?;
+            }
+            out.flush()?;
+        }
+        self.first = false;
+        self.inputs = inputs.clone();
+        self.steps = steps;
+        Ok(())
+    }
+}
+
+/// The exit code of `watch`, once the run has ended.
+fn ended(status: Option<RunStatus>, lost: bool) -> Option<ExitCode> {
+    match (status, lost) {
+        (Some(RunStatus::Succeeded), _) => Some(ExitCode::SUCCESS),
+        (Some(_), _) => Some(ExitCode::from(1)),
+        (None, true) => Some(ExitCode::from(2)),
+        (None, false) => None,
+    }
+}
+
+/// A history entry, as `watch --json` prints it.
+fn entry_item(e: &LoggedEvent) -> Item {
+    Item {
+        ts_ms: e.ts_ms,
+        line: json!({"type": "event", "seq": e.seq, "ts_ms": e.ts_ms, "event": e.event}),
+    }
+}
+
 pub async fn watch(cli: &Cli, run: Option<&str>) -> Result<ExitCode> {
     // Whoever follows a run stops it themselves; a database restart does not.
     let engine = crate::commands::open_engine(cli, 1)
         .await?
         .patient(CancellationToken::new());
     let run = resolve_run(&engine, run).await?;
-    let tty = !cli.json && std::io::stdout().is_terminal();
+    let mut screen = Screen::new(cli.json);
     let mut fold = RunFold::new(run);
-    let mut steps: BTreeMap<String, StepView> = BTreeMap::new();
     let mut emitted: BTreeSet<(AttemptId, i32)> = BTreeSet::new();
-    let mut first = true;
     loop {
         let new = engine.log().run_events_since(run, fold.last_seq()).await?;
-        if first && new.is_empty() {
+        if screen.first && new.is_empty() {
             bail!("run {run} not found");
         }
-        let before = std::mem::take(&mut steps);
-        let inputs_before = fold.view().inputs.clone();
         let mut items: Vec<Item> = Vec::new();
         for e in &new {
-            items.push(Item {
-                ts_ms: e.ts_ms,
-                line: json!({"type": "event", "seq": e.seq, "ts_ms": e.ts_ms, "event": e.event}),
-            });
+            items.push(entry_item(e));
             fold.apply(e)?;
             if let Event::AttemptLogged {
                 attempt,
@@ -401,98 +584,173 @@ pub async fn watch(cli: &Cli, run: Option<&str>) -> Result<ExitCode> {
         if !fold.under_way().is_empty() {
             fold.apply_waiting(&engine.log().waiting_attempts(&[run]).await?);
         }
-        steps = step_views(fold.view());
         let view = fold.view();
-        let status = view.status;
-        let reason = view.reason.clone();
-        let stop = view.stop.clone();
-        let recorded_lost = view.lost.is_some();
-        let inputs = &view.inputs;
-        let name = view
-            .number
-            .as_ref()
-            .map_or_else(|| run.to_string(), ToString::to_string);
-
         // A recorded loss, or else what the liveness table says.
-        let lost = status.is_none()
-            && (recorded_lost
+        let lost = view.status.is_none()
+            && (view.lost.is_some()
                 || match engine.log().run_last_seen(run).await? {
                     Some((_, age)) => age > engine::run::RUN_LOST_AFTER.as_secs_f64(),
                     None => true,
                 });
-        let now = engine::live::now_ms();
-        if cli.json {
-            items.sort_by_key(|i| i.ts_ms);
-            let mut out = std::io::stdout().lock();
-            for i in items {
-                writeln!(out, "{}", i.line)?;
-            }
-            if lost {
-                writeln!(out, "{}", json!({"type": "lost"}))?;
-            }
-            out.flush()?;
-        } else if tty {
-            let mut out = std::io::stdout().lock();
-            write!(
-                out,
-                "\x1b[H\x1b[2J{}",
-                header(&name, &steps, status, lost, stop.is_some())
-            )?;
-            for line in input_lines(inputs) {
-                writeln!(out, "{line}")?;
-            }
-            for (step, v) in &steps {
-                writeln!(out, "{}", step_line(step, v, now))?;
-            }
-            if let Some(r) = &reason {
-                writeln!(out, "  why: {r}")?;
-            }
-            if let Some(s) = &stop {
-                writeln!(out, "  {}", s.words(status))?;
-            }
-            out.flush()?;
-        } else {
-            let mut out = std::io::stdout().lock();
-            if first {
-                write!(
-                    out,
-                    "{}",
-                    header(&name, &steps, status, lost, stop.is_some())
-                )?;
-            }
-            if first || *inputs != inputs_before {
-                for line in input_lines(inputs) {
-                    writeln!(out, "{line}")?;
-                }
-            }
-            for (step, v) in &steps {
-                if before.get(step) != Some(v) {
-                    writeln!(out, "{}", step_line(step, v, now))?;
-                }
-            }
-            if let Some(ended) = status {
-                writeln!(out, "{ended:?}")?;
-                if let Some(r) = &reason {
-                    writeln!(out, "  why: {r}")?;
-                }
-                if let Some(s) = &stop {
-                    writeln!(out, "  {}", s.words(status))?;
-                }
-            } else if lost {
-                writeln!(
-                    out,
-                    "lost: the orchestrator stopped before the run finished"
-                )?;
-            }
-            out.flush()?;
+        screen.show(view, items, lost)?;
+        match ended(view.status, lost) {
+            Some(code) => return Ok(code),
+            None => tokio::time::sleep(POLL).await,
         }
-        first = false;
-        match (status, lost) {
-            (Some(RunStatus::Succeeded), _) => return Ok(ExitCode::SUCCESS),
-            (Some(_), _) => return Ok(ExitCode::from(1)),
-            (None, true) => return Ok(ExitCode::from(2)),
-            (None, false) => tokio::time::sleep(POLL).await,
+    }
+}
+
+/// A run as its stream tells it.
+struct Followed<'a> {
+    server: &'a Server,
+    run: String,
+    json: bool,
+    fold: RunFold,
+    /// The steps that wait for a machine.
+    waiting: BTreeSet<String>,
+    /// The readings printed so far, which a stream opened again repeats.
+    emitted: BTreeSet<(AttemptId, i32)>,
+    items: Vec<Item>,
+}
+
+impl Followed<'_> {
+    async fn take(&mut self, m: &Message) -> Result<()> {
+        let bad = || self.server.other_version();
+        match m.name.as_str() {
+            "entry" => {
+                let e: LoggedEvent = serde_json::from_str(&m.data).with_context(bad)?;
+                self.items.push(entry_item(&e));
+                self.fold.apply(&e)?;
+                if self.json
+                    && let Event::AttemptLogged {
+                        attempt,
+                        readings: Some(saved),
+                        ..
+                    } = &e.event
+                {
+                    self.saved(*attempt, &saved.key).await;
+                }
+            }
+            "reading" => {
+                let r: StreamReading = serde_json::from_str(&m.data).with_context(bad)?;
+                let v = r.reading;
+                let timed = TimedReading {
+                    ts_ms: v.ts_ms,
+                    reading: v.reading.clone(),
+                };
+                self.reading(&r.step, v.attempt, v.seq, &timed);
+                self.fold.apply_reading(v);
+            }
+            "waiting" => {
+                let w: StreamWaiting = serde_json::from_str(&m.data).with_context(bad)?;
+                self.waiting = w.steps.into_iter().collect();
+            }
+            // A newer server's, which this elrio can do without.
+            _ => {}
         }
+        Ok(())
+    }
+
+    fn reading(&mut self, step: &str, attempt: AttemptId, seq: i32, r: &TimedReading) {
+        if self.json && self.emitted.insert((attempt, seq)) {
+            self.items.push(reading_item(step, attempt, seq, r));
+        }
+    }
+
+    /// The saved readings of a finished attempt, for a late watcher.
+    async fn saved(&mut self, attempt: AttemptId, key: &str) {
+        let step = self.fold.step_of(attempt).unwrap_or_default().to_owned();
+        let id = attempt.to_string();
+        let saved = match self.server.readings(&self.run, &step, &id).await {
+            Ok(r) => r.readings,
+            Err(e) => {
+                tracing::warn!(error = %e, "reading saved readings failed");
+                return;
+            }
+        };
+        for (i, r) in saved.into_iter().enumerate() {
+            let nth = i32::try_from(i + 1).unwrap_or(i32::MAX);
+            let seq = engine::live::row_of_saved(attempt, key, nth);
+            let timed = TimedReading {
+                ts_ms: r.ts_ms,
+                reading: r.reading,
+            };
+            self.reading(&step, attempt, seq, &timed);
+        }
+    }
+
+    /// Shows what has come since, once anything has.
+    fn show(&mut self, screen: &mut Screen, lost: bool) -> Result<()> {
+        if self.fold.last_seq() == 0 {
+            return Ok(());
+        }
+        // The stream does not say since when a step waits, so it counts from
+        // when the step was given to the queue.
+        let steps = self.fold.view().steps.values();
+        let since = steps
+            .filter(|s| self.waiting.contains(&s.name))
+            .filter_map(|s| s.current().map(|a| (a.id, a.started_ms)))
+            .collect();
+        self.fold.apply_waiting(&since);
+        screen.show(self.fold.view(), std::mem::take(&mut self.items), lost)
+    }
+}
+
+/// `elrio watch` through an `elrio serve`: its stream has the history and the
+/// readings, and a lost connection is taken up again after the last entry.
+pub async fn watch_through(cli: &Cli, server: &Server, run: Option<&str>) -> Result<ExitCode> {
+    // By its run id, which the entries name.
+    let run = server.run(&server.run_named(run).await?).await?.run_id;
+    let mut screen = Screen::new(cli.json);
+    let mut followed = Followed {
+        server,
+        run: run.to_string(),
+        json: cli.json,
+        fold: RunFold::new(run),
+        waiting: BTreeSet::new(),
+        emitted: BTreeSet::new(),
+        items: Vec::new(),
+    };
+    let mut away = false;
+    loop {
+        let after = followed.fold.last_seq();
+        let Some(mut stream) = server.events(&followed.run, after).await? else {
+            if !std::mem::replace(&mut away, true) {
+                eprintln!(
+                    "cannot reach elrio serve at {}: trying again until it answers",
+                    server.address()
+                );
+            }
+            tokio::time::sleep(POLL).await;
+            continue;
+        };
+        away = false;
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + POLL, POLL);
+        loop {
+            tokio::select! {
+                some = stream.next() => match some {
+                    Some(messages) => {
+                        for m in &messages {
+                            followed.take(m).await?;
+                        }
+                    }
+                    None => break,
+                },
+                _ = tick.tick() => followed.show(&mut screen, false)?,
+            }
+        }
+        // The stream ends with the run, and breaks off with the server.
+        let status = followed.fold.view().status;
+        let lost = status.is_none()
+            && server
+                .run_if_there(&followed.run)
+                .await?
+                .is_some_and(|v| v.state == RunState::Lost);
+        followed.show(&mut screen, lost)?;
+        if let Some(code) = ended(status, lost) {
+            return Ok(code);
+        }
+        tokio::time::sleep(POLL).await;
     }
 }
 
