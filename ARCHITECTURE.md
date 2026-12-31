@@ -1443,21 +1443,33 @@ launches once.
 
 **Machines on which elrio never ran.** A worker's id is its machine's, so the
 pool compares the cloud's list with the database (`engine::machines`): a
-machine is at work if its worker has a row in `elrio_workers`, whose row stays
-until it signs off, or holds a claimed job, or if it is tagged as finishing.
-Any other is ended once it is 20 minutes old and has been missing for 2
+machine is at work if its worker has said within 6 minutes that it is alive
+(its row in `elrio_workers`, gone once it signs off), or that it still has a
+claimed job (its heartbeat). Any other is ended once it has been missing for 2
 minutes, because a worker that leaves signs off a moment before its machine
-goes. Nothing is judged until the database has been within reach for 3
-minutes, and the 2 minutes start again after it was away. The database is
-asked last, after the pool's turn has come and the machines are listed, so
-that a worker that signed on meanwhile is seen. Machines seen at work, those
-ended without ever working, and those launched in their place are kept in
-`/run/elrio/pool-starts.json`: a machine that once worked is no failed start.
-If a replacement never works either, the pool launches no more of that version
+goes. One on which elrio has yet to run must also be 20 minutes old. Nothing is
+judged until the database has been within reach for 3 minutes, and the 2
+minutes start again after it was away. They are counted from when the database
+answered, because one that hangs without restarting keeps the workers waiting
+as well as the pool. The database is asked last, after the pool's turn has come
+and the machines are listed, so that a worker that signed on meanwhile is seen.
+Machines seen at work, those ended without ever working, and those launched in
+their place are kept in `/run/elrio/pool-starts.json`: a machine that once
+worked is no failed start. Nor is one that still has a row or a claimed job in
+the database, which counts when a restart of the server has emptied `/run`. If
+a replacement never works either, the pool launches no more of that version
 while one of its machines takes steps, and one an hour when none does, so that
-a run never waits for ever for a person. A replacement
-that works, a new run (`RunStarted`) or a launch by hand (`set N`) lifts that. `elrio serve` looks every 2
-minutes on a machine that has `pool.json`, and launches nothing.
+a run never waits for ever for a person. A replacement that works, a new run
+(`RunStarted`) or a launch by hand (`set N`) lifts that. `elrio serve` looks
+every 2 minutes on a machine that has `pool.json`, and launches nothing.
+
+A machine that freezes says neither that it is alive nor that it has its job,
+so the same rule ends it, tagged as finishing or not, after about 8 minutes (6
+of silence, then the 2 minutes), and the scale hook launches another if steps
+wait. Waiting for its time to pass took a day or more, during which a run whose
+only machine it was stood still. Little is lost if only its network was down:
+its jobs could go to any other worker once their leases ran out, after 2
+minutes.
 
 **A machine's fault is not the step's.** An attempt that ends with
 `MachineFault` (§7), or an input copy that ends with `Local`, is handed back
