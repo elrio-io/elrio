@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime};
 /// Where the files are, unless `ELRIO_RUN_DIR` names another folder. A
 /// machine that starts again starts without them.
 pub const RUN_DIR: &str = "/run/elrio";
-/// While it is fresh, new runs wait: this machine is being replaced.
+/// While it is fresh, new runs wait: an upgrade is replacing this
+/// machine, or getting the bucket ready to keep deleted files.
 pub const HELD: &str = "launches-held";
 /// How long `HELD` lasts unless it is renewed, so that an upgrade whose
 /// laptop went away does not hold runs for ever.

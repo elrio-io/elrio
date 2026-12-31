@@ -882,7 +882,7 @@ async fn run(
     // A run that `elrio serve` starts has its ID already, and waited there.
     if target.start.run_id.is_none() && crate::machine::launches_held() {
         bail!(
-            "elrio is being upgraded: this machine is about to be replaced, which would end the run. \
+            "elrio is being upgraded, and a run started now could fail or be ended. \
              Start it again once `elrio cloud upgrade` is done"
         );
     }

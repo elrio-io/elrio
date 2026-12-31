@@ -271,11 +271,63 @@ fn changes_settings(changes: &[Change]) -> bool {
     !replaces_server(changes) && changes.iter().any(|c| c.kind == SERVER)
 }
 
-/// Whether the upgrade holds new runs and waits for those in progress: it
-/// never stops one. When the server machine stays, they carry on through the
-/// upgrade. On a machine that cannot be reached there is nothing to wait for.
-fn waits_for_runs(replaces_server: bool, machine: &Machine) -> bool {
-    replaces_server && *machine != Machine::Unseen
+/// Whether the change makes the bucket keep deleted and replaced files, which
+/// it did not until now. The template is the one it changes to: an older one
+/// stops keeping them, and that needs no wait.
+fn starts_keeping_files(changes: &[Change], template: &[u8]) -> bool {
+    let Some(c) = changes.iter().find(|c| {
+        c.kind == "AWS::S3::Bucket" && c.what.iter().any(|w| w == "VersioningConfiguration")
+    }) else {
+        return false;
+    };
+    serde_json::from_slice::<serde_json::Value>(template).is_ok_and(|t| {
+        t["Resources"][&c.id]["Properties"]["VersioningConfiguration"]["Status"] == "Enabled"
+    })
+}
+
+/// How long S3 may take to be ready once a bucket starts keeping deleted and
+/// replaced files. Until then it can answer that a file just written is not
+/// there, which would fail a step, or the start of a new server machine. AWS
+/// says to write nothing meanwhile
+/// (<https://docs.aws.amazon.com/AmazonS3/latest/userguide/manage-versioning-examples.html>).
+const BUCKET_READY: Duration = Duration::from_secs(15 * 60);
+
+/// What an upgrade does to the server machine and the bucket, which decides
+/// whether runs can carry on through it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Effect {
+    new_server: bool,
+    keeps_files: bool,
+}
+
+impl Effect {
+    fn of(changes: Option<&[Change]>, template: Option<&[u8]>) -> Self {
+        let changes = changes.unwrap_or_default();
+        Self {
+            new_server: replaces_server(changes),
+            keeps_files: template.is_some_and(|t| starts_keeping_files(changes, t)),
+        }
+    }
+
+    /// Whether the upgrade holds new runs and waits for those in progress: it
+    /// never stops one. Otherwise they carry on through the upgrade.
+    fn runs_wait(self) -> bool {
+        self.new_server || self.keeps_files
+    }
+
+    /// The same, but on a machine that cannot be reached there is nothing to
+    /// wait for.
+    fn waits_on(self, machine: &Machine) -> bool {
+        self.runs_wait() && *machine != Machine::Unseen
+    }
+
+    /// Whether runs may start again on the held machine once the change
+    /// ended: always if it stays. If it was to be replaced, only when that
+    /// did not work, and not while AWS may still be doing it, because a run
+    /// started there would end with it.
+    fn lets_runs_start(self, changed: &Result<()>) -> bool {
+        !self.new_server || changed.as_ref().is_err_and(|e| !still_changing(e))
+    }
 }
 
 /// What `up` finds in AWS.
@@ -467,6 +519,9 @@ fn property(name: &str) -> String {
         "AliasTarget" => "where it points",
         "LaunchTemplateData" => "what workers start with",
         "Tags" => "its labels",
+        "VersioningConfiguration" => "whether it keeps deleted and replaced files",
+        "LifecycleConfiguration" => "how long it keeps them",
+        "DeletionProtection" => "whether it can be deleted",
         other => other,
     }
     .to_owned()
@@ -605,6 +660,7 @@ fn preview(
     to: &str,
     running: &[String],
     setup: Option<&[Change]>,
+    effect: Effect,
 ) -> String {
     let from = from.unwrap_or("the version its last deploy installed");
     let version = if from == to {
@@ -613,8 +669,7 @@ fn preview(
         format!("elrio {from} → {to}")
     };
     let changes = setup.unwrap_or_default();
-    let new_server = replaces_server(changes);
-    let runs = match (running.len(), new_server) {
+    let runs = match (running.len(), effect.runs_wait()) {
         (0, _) => "No runs are in progress.".to_owned(),
         (n, false) => format!(
             "{n} {} in progress ({}): {} on {from}.",
@@ -659,7 +714,13 @@ fn preview(
             s.push_str(&format!("  Stays as it is: {list}.\n"));
         }
     }
-    if new_server {
+    if effect.keeps_files {
+        s.push_str(
+            "  The bucket starts keeping deleted and replaced files. AWS needs 15 minutes for\n\
+             \x20 that, this once, and runs started until the upgrade is done wait.\n",
+        );
+    }
+    if effect.new_server {
         s.push_str(
             "  The server machine is replaced. The old one stays until the new one answers,\n\
              \x20 so its pages are away for about a minute. Runs started until then wait, and\n\
@@ -775,15 +836,23 @@ pub async fn up(a: &UpArgs) -> Result<ExitCode> {
     }
     if plan == UpPlan::Create {
         eprintln!("Setting up the network, the bucket, the database and the sign-ins.");
+        let started = Instant::now();
         aws.create(&a.at.stack, template, &first).await?;
+        // The bucket was made at the start, and is ready 15 minutes later.
+        let left = BUCKET_READY.saturating_sub(started.elapsed());
+        if !left.is_zero() {
+            eprintln!(
+                "Waiting until the new bucket is ready: about {} minutes.",
+                left.as_secs().div_ceil(60)
+            );
+            tokio::time::sleep(left).await;
+        }
     }
     let stack = aws
         .stack(&a.at.stack)
         .await?
         .ok_or_else(|| anyhow!("the install {} is not there", a.at.stack))?;
     let setup = stack.setup(&a.at.stack)?;
-    aws.install_release(&setup, &target, &files).await?;
-    eprintln!("Starting the server machine.");
     let running = parameters(
         &names,
         Some(&stack.params),
@@ -792,7 +861,8 @@ pub async fn up(a: &UpArgs) -> Result<ExitCode> {
         None,
         true,
     )?;
-    if let Some(changes) = aws.change_set(&a.at.stack, template, &running).await? {
+    let changes = aws.change_set(&a.at.stack, template, &running).await?;
+    if let Some(changes) = &changes {
         let refused = refusals(&changes.changes);
         if !refused.is_empty() {
             aws.drop_change_set(&changes.arn).await;
@@ -801,6 +871,14 @@ pub async fn up(a: &UpArgs) -> Result<ExitCode> {
                 refused.join("\n  ")
             );
         }
+        // An install taken down by an elrio from before its bucket did this.
+        if starts_keeping_files(&changes.changes, template) {
+            aws.keep_files(&setup, BUCKET_READY).await?;
+        }
+    }
+    aws.install_release(&setup, &target, &files).await?;
+    eprintln!("Starting the server machine.");
+    if let Some(changes) = &changes {
         aws.execute(&a.at.stack, &changes.arn).await?;
     }
     let stack = aws
@@ -959,6 +1037,7 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
         Machine::Seen(runs) => runs.clone(),
         Machine::Unseen => Vec::new(),
     };
+    let effect = Effect::of(setup_changes, files.template.as_deref());
     eprint!(
         "{}",
         preview(
@@ -970,10 +1049,11 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
             current.as_deref(),
             &target,
             &running,
-            setup_changes
+            setup_changes,
+            effect
         )
     );
-    let new_server = setup_changes.is_some_and(replaces_server);
+    let new_server = effect.new_server;
     if silent {
         eprint!("{}", repair_words(&machine, new_server));
     }
@@ -985,15 +1065,16 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
         return Ok(ExitCode::from(1));
     }
     // Before a new server machine: no run may be on the old one, and none
-    // may start there, until it is gone.
+    // may start there, until it is gone. Nor may one write files while the
+    // bucket gets ready to keep deleted ones.
     let mut hold = None;
     let changed = async {
-        if waits_for_runs(new_server, &machine) {
+        if effect.waits_on(&machine) {
             hold = Some(Hold::start(&ssm, &server).await?);
         }
         if hold.is_some() {
             if !running.is_empty() {
-                eprintln!("Runs started from now on wait for the new server machine.");
+                eprintln!("Runs started from now on wait until the upgrade is done.");
             }
             let list = async || match &machine {
                 Machine::NotLooked => runs_in_progress(&api).await,
@@ -1001,9 +1082,13 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
             };
             until_no_runs(list, Duration::from_secs(60), Duration::from_secs(30)).await?;
         }
+        // Before the release is copied, which a new machine reads.
+        if effect.keeps_files {
+            aws.keep_files(&setup, BUCKET_READY).await?;
+        }
         aws.install_release(&setup, &target, &files).await?;
         if let Some(c) = &changes {
-            if let Some(h) = &mut hold {
+            if let Some(h) = hold.as_mut().filter(|_| new_server) {
                 h.for_the_change().await?;
             }
             eprintln!("Changing the setup.");
@@ -1015,10 +1100,8 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
     .await;
     let unknown = changed.as_ref().is_err_and(still_changing);
     if let Some(h) = hold {
-        // Once the change worked, the held machine is gone. While AWS may
-        // still be replacing it, a run started there would end with it.
-        h.end(changed.is_err() && !unknown).await;
-        if unknown {
+        h.end(effect.lets_runs_start(&changed)).await;
+        if unknown && new_server {
             eprintln!(
                 "Runs started from now on wait for the new server machine. If AWS puts the old one back, they start there within 2 hours."
             );
@@ -1761,6 +1844,32 @@ impl Aws {
         self.set_version(setup, version).await
     }
 
+    /// Makes the bucket keep deleted and replaced files, and waits until S3 is
+    /// `ready` for it. The setup's change says the same, but too late: by then
+    /// a new machine reads the release, and runs start on it. Whoever stops
+    /// this half-way waits again the next time, because the setup still says
+    /// that the bucket does not keep them.
+    async fn keep_files(&self, setup: &Setup, ready: Duration) -> Result<()> {
+        use aws_sdk_s3::types::{BucketVersioningStatus, VersioningConfiguration};
+        aws_sdk_s3::Client::new(&self.conf)
+            .put_bucket_versioning()
+            .bucket(&setup.bucket)
+            .versioning_configuration(
+                VersioningConfiguration::builder()
+                    .status(BucketVersioningStatus::Enabled)
+                    .build(),
+            )
+            .send()
+            .await
+            .with_context(|| format!("cannot make {} keep deleted files", setup.bucket))?;
+        eprintln!(
+            "The bucket now keeps deleted and replaced files. Waiting {} minutes until AWS is ready.",
+            ready.as_secs() / 60
+        );
+        tokio::time::sleep(ready).await;
+        Ok(())
+    }
+
     /// Makes `version` the one machines that start from now on load.
     async fn set_version(&self, setup: &Setup, version: &str) -> Result<()> {
         aws_sdk_ssm::Client::new(&self.conf)
@@ -1923,10 +2032,11 @@ fn hold_script(ahead: Duration) -> String {
     )
 }
 
-/// Holds new runs on the server machine while it is being replaced
-/// (`crate::machine`), until ended. It lapses by itself after this command
-/// goes away: in 15 minutes, or once AWS is replacing the machine, in 2 hours,
-/// since AWS carries on without this command.
+/// Holds new runs on the server machine while it is being replaced, or the
+/// bucket gets ready to keep deleted files (`crate::machine`), until ended. It
+/// lapses by itself after this command goes away: in 15 minutes, or once AWS
+/// is replacing the machine, in 2 hours, since AWS carries on without this
+/// command.
 struct Hold {
     ssm: aws_sdk_ssm::Client,
     server: String,
@@ -2070,7 +2180,7 @@ async fn until_no_runs(
                 (none, failed) = (false, 0);
                 if runs != said {
                     eprintln!(
-                        "Waiting for {} to finish before replacing the server machine.",
+                        "Waiting for {} to finish before changing the setup.",
                         runs.join(", ")
                     );
                     said = runs;
@@ -2481,6 +2591,7 @@ mod tests {
             "0.1.234",
             &["RNASEQ-14".to_owned(), "SAREK-3".to_owned()],
             None,
+            Effect::of(None, None),
         );
         assert!(
             p.starts_with("Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):"),
@@ -2493,7 +2604,7 @@ mod tests {
             p.contains("2 runs are in progress (RNASEQ-14, SAREK-3): they finish on 0.1.230."),
             "{p}"
         );
-        let none = preview(&here, None, "0.1.234", &[], None);
+        let none = preview(&here, None, "0.1.234", &[], None, Effect::of(None, None));
         assert!(
             none.contains("the version its last deploy installed → 0.1.234"),
             "{none}"
@@ -2594,7 +2705,14 @@ mod tests {
                 &[],
             ),
         ];
-        let p = preview(&here, Some("0.1.327"), "0.1.333", &[], Some(&setup));
+        let p = preview(
+            &here,
+            Some("0.1.327"),
+            "0.1.333",
+            &[],
+            Some(&setup),
+            Effect::of(Some(&setup), None),
+        );
         let want = "\
 Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
   elrio 0.1.327 → 0.1.333
@@ -2620,6 +2738,7 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
             "0.1.333",
             &["RNASEQ-14".to_owned()],
             Some(&setup),
+            Effect::of(Some(&setup), None),
         );
         assert!(
             p.contains(
@@ -2783,11 +2902,94 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
         )];
         assert!(replaces_server(&new_server));
         assert!(!replaces_server(&same_server));
-        assert!(waits_for_runs(true, &Machine::NotLooked));
-        assert!(waits_for_runs(true, &Machine::Seen(Vec::new())));
+        let effect = |changes: &[Change]| Effect::of(Some(changes), None);
+        assert!(effect(&new_server).waits_on(&Machine::NotLooked));
+        assert!(effect(&new_server).waits_on(&Machine::Seen(Vec::new())));
         // With the server machine staying, runs carry on through the upgrade.
-        assert!(!waits_for_runs(false, &Machine::NotLooked));
-        assert!(!waits_for_runs(true, &Machine::Unseen));
+        assert!(!effect(&same_server).waits_on(&Machine::NotLooked));
+        assert!(!effect(&new_server).waits_on(&Machine::Unseen));
+    }
+
+    /// A template whose bucket keeps deleted files, or does not.
+    fn bucket_template(keeps: bool) -> Vec<u8> {
+        let versioning = if keeps {
+            serde_json::json!({ "Status": "Enabled" })
+        } else {
+            serde_json::Value::Null
+        };
+        serde_json::json!({ "Resources": { "Store1D2A845B": {
+            "Type": "AWS::S3::Bucket",
+            "Properties": { "VersioningConfiguration": versioning },
+        } } })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn upgrade_waits_for_runs_when_the_bucket_starts_keeping_deleted_files() {
+        let changes = [
+            modify(
+                "Store1D2A845B",
+                "AWS::S3::Bucket",
+                "False",
+                &["VersioningConfiguration", "LifecycleConfiguration"],
+            ),
+            modify(
+                "Db5D02A0A9",
+                "AWS::RDS::DBInstance",
+                "False",
+                &["DeletionProtection"],
+            ),
+        ];
+        assert!(refusals(&changes).is_empty(), "changed in place");
+        let effect = Effect::of(Some(&changes), Some(&bucket_template(true)));
+        assert!(!effect.new_server);
+        assert!(effect.waits_on(&Machine::NotLooked));
+        // The machine stays, so its runs start again however the change ended.
+        assert!(effect.lets_runs_start(&Ok(())));
+        assert!(effect.lets_runs_start(&Err(anyhow!("no"))));
+        let new_server = Effect {
+            new_server: true,
+            ..effect
+        };
+        assert!(!new_server.lets_runs_start(&Ok(())));
+        assert!(new_server.lets_runs_start(&Err(anyhow!("no"))));
+        let unknown = Err(anyhow!(StillChanging(String::new())));
+        assert!(!new_server.lets_runs_start(&unknown));
+
+        let here = Install {
+            api: "https://elrio.example.com",
+            stack: "Elrio",
+            region: "eu-west-1",
+        };
+        let run = ["RNASEQ-14".to_owned()];
+        let p = preview(&here, Some("0.3.0"), "0.4.0", &run, Some(&changes), effect);
+        let want = "\
+Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
+  elrio 0.3.0 → 0.4.0
+  What changes in AWS:
+    changed   the bucket: whether it keeps deleted and replaced files, how long it keeps them
+    changed   the database: whether it can be deleted
+  Stays as it is: people's accounts and the network.
+  The bucket starts keeping deleted and replaced files. AWS needs 15 minutes for
+  that, this once, and runs started until the upgrade is done wait.
+  The server machine stays; its pages are away for about 10 seconds.
+  1 run is in progress (RNASEQ-14): the upgrade waits for it to finish first.
+";
+        assert_eq!(p, want);
+
+        // Going back to a release that does not keep them, or changing only
+        // for how long, needs no wait. Nor does any later upgrade.
+        assert!(!Effect::of(Some(&changes), Some(&bucket_template(false))).keeps_files);
+        let days = [modify(
+            "Store1D2A845B",
+            "AWS::S3::Bucket",
+            "False",
+            &["LifecycleConfiguration"],
+        )];
+        assert!(!Effect::of(Some(&days), Some(&bucket_template(true))).keeps_files);
+        assert!(!Effect::of(Some(&changes[1..]), Some(&bucket_template(true))).keeps_files);
+        assert!(!Effect::of(None, Some(&bucket_template(true))).keeps_files);
     }
 
     /// Runs `until_no_runs` over these answers, and says how many it took.
@@ -2847,6 +3049,7 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
             "0.1.9",
             &["RNASEQ-14".to_owned()],
             Some(&tags),
+            Effect::of(Some(&tags), None),
         );
         assert!(
             p.contains("changed   the server machine: its settings"),
@@ -3149,6 +3352,10 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
                         let rest = text.split_once(mark)?.1;
                         Some(rest.split_once(end)?.0.trim().to_owned())
                     };
+                    // S3 has only the address.
+                    if text.starts_with("PUT ") && text.contains("?versioning") {
+                        break "PutBucketVersioning".to_owned();
+                    }
                     if let Some(a) = after("AmazonSSM.", '\n').or_else(|| after("Action=", '&')) {
                         break a;
                     }
@@ -3208,6 +3415,25 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
         };
         aws.change_setup("Elrio", &setup, "arn:change", Some("0.1.0"))
             .await
+    }
+
+    #[tokio::test]
+    async fn the_bucket_has_time_to_get_ready_before_anything_is_written_to_it() {
+        let setup = Setup {
+            bucket: "elrio-store".to_owned(),
+            ..Setup::default()
+        };
+        let (aws, asked) = fake_aws(|_, _| Some(String::new())).await;
+        let started = Instant::now();
+        aws.keep_files(&setup, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert_eq!(*asked.lock().unwrap(), ["PutBucketVersioning"]);
+        // Nothing goes on if the bucket cannot keep them.
+        let (aws, _) = fake_aws(|_, _| None).await;
+        let e = aws.keep_files(&setup, Duration::ZERO).await.unwrap_err();
+        assert!(e.to_string().contains("elrio-store"), "{e:#}");
     }
 
     #[tokio::test]

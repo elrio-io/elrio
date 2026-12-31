@@ -35,6 +35,13 @@ export const BOUNDARY = "elrio-boundary";
 export const KEPT = ["Store", "Db", "ElrioDbSecret", "Users", "FirstAdmin", "Vpc"];
 
 /**
+ * How long a deleted or replaced file can still be got back, in days: a
+ * mistake with results that are rarely opened can go unnoticed for weeks.
+ * After that the old copy is gone, so that deleting files does free storage.
+ */
+export const OLD_COPIES_DAYS = 90;
+
+/**
  * A fragment of the template that CDK has no construct for: AWS's own
  * `Fn::ForEach`, which makes one resource per item of a list parameter.
  */
@@ -220,7 +227,17 @@ export class ElrioStack extends cdk.Stack {
       // The install's data: never deleted with the setup
       // (ARCHITECTURE.md §14.7).
       removalPolicy: cdk.RemovalPolicy.RETAIN,
-      lifecycleRules: [{ abortIncompleteMultipartUploadAfter: cdk.Duration.days(1) }],
+      // A deleted or replaced file stays as an old copy, which can be got
+      // back (README.md, "Get a deleted file back").
+      versioned: true,
+      lifecycleRules: [
+        {
+          abortIncompleteMultipartUploadAfter: cdk.Duration.days(1),
+          noncurrentVersionExpiration: cdk.Duration.days(OLD_COPIES_DAYS),
+          // The mark S3 leaves for a deleted file, once its old copies are gone.
+          expiredObjectDeleteMarker: true,
+        },
+      ],
     });
 
     const machineSg = new ec2.SecurityGroup(this, "MachineSg", {
@@ -247,7 +264,8 @@ export class ElrioStack extends cdk.Stack {
       // Every run's history: kept with the setup gone, backed up daily. At
       // 20 GB the backups cost nothing (ARCHITECTURE.md §14.7).
       backupRetention: cdk.Duration.days(7),
-      deletionProtection: false,
+      // AWS refuses to delete it, for anyone, until this is switched off.
+      deletionProtection: true,
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
     // Its password, kept with it. `db.secret` is the attachment; the secret
@@ -264,6 +282,15 @@ export class ElrioStack extends cdk.Stack {
     });
     // Trusted team (ARCHITECTURE.md §14.6): machines read and write the store.
     store.grantReadWrite(role);
+    // They may delete a file, which leaves an old copy, but never that copy:
+    // grantReadWrite allows s3:DeleteObject*.
+    role.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.DENY,
+        actions: ["s3:DeleteObjectVersion"],
+        resources: [store.arnForObjects("*")],
+      }),
+    );
     db.secret!.grantRead(role);
     role.addToPolicy(
       new iam.PolicyStatement({

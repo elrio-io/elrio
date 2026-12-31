@@ -68,3 +68,44 @@ test("the list of what an upgrade may never replace names real resources", () =>
     assert.ok(ids.includes(id), `${id}: the first install has it under this name`);
   }
 });
+
+test("the database cannot be deleted until someone switches its protection off", () => {
+  synth().hasResourceProperties("AWS::RDS::DBInstance", { DeletionProtection: true });
+});
+
+test("a deleted or replaced file can be got back for 90 days", () => {
+  type Rule = Record<string, unknown> & { Status: string };
+  const buckets = Object.values(synth().findResources("AWS::S3::Bucket"));
+  assert.equal(buckets.length, 1);
+  const props = buckets[0].Properties as {
+    VersioningConfiguration?: unknown;
+    LifecycleConfiguration: { Rules: Rule[] };
+  };
+  assert.deepEqual(props.VersioningConfiguration, { Status: "Enabled" });
+  const rules = props.LifecycleConfiguration.Rules.filter((r) => r.Status === "Enabled");
+  const old = rules.filter((r) => r.NoncurrentVersionExpiration);
+  assert.deepEqual(old.map((r) => r.NoncurrentVersionExpiration), [{ NoncurrentDays: 90 }]);
+  // No rule ends a file that is in use, or an old copy any sooner.
+  for (const r of rules) {
+    for (const p of ["ExpirationInDays", "ExpirationDate", "NoncurrentVersionExpirationInDays"]) {
+      assert.equal(r[p], undefined, p);
+    }
+  }
+});
+
+test("the machines cannot delete a file's old copies", () => {
+  // Otherwise a fault in elrio, or a broken-into worker, could delete a file
+  // for good, and keeping old copies would protect nothing.
+  type Statement = { Effect: string; Action: string | string[]; Resource: unknown };
+  const store = Object.keys(synth().findResources("AWS::S3::Bucket"))[0];
+  const all = Object.values(synth().findResources("AWS::IAM::Policy")).flatMap(
+    (p) => p.Properties.PolicyDocument.Statement as Statement[],
+  );
+  const denied = all.filter((s) => s.Effect === "Deny" && [s.Action].flat().includes("s3:DeleteObjectVersion"));
+  assert.equal(denied.length, 1);
+  assert.deepEqual(denied[0].Resource, { "Fn::Join": ["", [{ "Fn::GetAtt": [store, "Arn"] }, "/*"]] });
+  // Nor change how long they are kept, or stop keeping them.
+  for (const a of all.filter((s) => s.Effect === "Allow").flatMap((s) => [s.Action].flat())) {
+    assert.ok(!/^(\*|s3:\*|s3:Put\*|s3:PutBucket.*|s3:PutLifecycle.*)$/.test(a), a);
+  }
+});
