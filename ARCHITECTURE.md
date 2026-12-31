@@ -855,8 +855,10 @@ one `Wanted` per folder, with the steps that use it) and calls
   background and lists them in `PipelineAdded.building`. `POST
   /api/v1/pipelines/{name}/{version}/builds` (`--allow-launch`, the
   `start-run` role, since builds use machines) starts those not built yet
-  and answers `ImagesBuilding {building, built}`; the version's page has a
-  Build images button for a version with pixi steps. All use
+  and answers `ImagesBuilding {building, built}`. `GET` on the same address
+  builds nothing and answers `VersionImages {built, missing}`, which the Images
+  tab of the pipeline's page shows, with a Build images button if any is
+  missing. All use
   `commands::version_images` and `commands::start_builds`.
 
 ### 6.8 Memory and stopping, without workers
@@ -1857,7 +1859,7 @@ for anything missing and 400 for a malformed id.
 |---|---|
 | `GET /api/v1/runs?before=&limit=&order=&state=` | `RunSummary[]`, newest first unless `order` says otherwise, paged, each with its counts of tasks; `state` lists only the runs that stand there now, such as `failed`, and the filters below narrow it further |
 | `GET /api/v1/runs/counts` | `RunCounts`: how many runs there are and at each state, since a page of the list cannot say; the same filters, but for `state` |
-| `GET /api/v1/runs/choices` | `RunChoices`: the pipelines, versions and people that the runs the caller sees can be narrowed to |
+| `GET /api/v1/runs/choices` | `RunChoices`: the pipelines, versions and people that the runs the caller sees can be narrowed to, with how many runs each version has had and when the last started |
 | `GET /api/v1/runs/{run}` | `RunView`; `order` has its steps in the order the history first names them, and `numbers` the numbers of the other runs it names, of those the caller sees |
 | `GET /api/v1/runs/{run}/events` | Server-Sent Events: `entry` (id = `seq`, resumable with `Last-Event-ID`), `reading`, `waiting` (`StreamWaiting`: the steps that wait for a worker machine, each time that changes), and a comment every 15 s |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/log` | a log, streamed; `?attempt=&stream=&follow=` |
@@ -1876,6 +1878,7 @@ for anything missing and 400 for a malformed id.
 | `POST /api/v1/runs` | with `--allow-launch`: starts a preview, `201 LaunchStarted {run_id, starting, …}` within about 10 s; `started_by` absent (the operator) or `web_page`; for an agent, `202 LaunchWaiting` or `403` (§15.1) |
 | `POST /api/v1/runs/{run}/stop` | with `--allow-launch`: stops a run, `RunStopping {run_id, number}`; for an agent, `202 LaunchWaiting` (§15.2) |
 | `GET /api/v1/permissions` | `Permissions`: every `Action` with its rule (§15.1) |
+| `GET /api/v1/pipelines/{name}/{version}/builds` | `VersionImages {built, missing}`: which of the images that the version builds are there |
 | `POST /api/v1/pipelines/{name}/{version}/builds` | with `--allow-launch`: starts builds of the version's images not built yet; `ImagesBuilding {building, built}` (§6.7) |
 | `GET /api/v1/launches/{run_id}` | `LaunchView`: a launch that did not start at once: waiting for its images (§6.7), starting, started, failed or stopped |
 | `GET /api/v1/builds` | `BuildView[]`: image builds, newest first, from the build history (§6.7) |
@@ -2002,7 +2005,7 @@ name. A `LaunchRequest` may give `tables: {option: csv}` instead of a location:
 names its fingerprint. `elrio mcp` has `table_from_folder`, and
 `preview_launch` takes `tables`. `LaunchOption.from_folder` tells the
 launch wizard which tables offer it, and `LaunchOption.columns` (the same
-`columns(spec, table)`) lets the form and the Pipelines page name the columns
+`columns(spec, table)`) lets the form and the pipeline's page name the columns
 that a samplesheet needs.
 
 **Tasks, not samples**.
@@ -2037,7 +2040,8 @@ from a catalogue version's spec, never from a plan, so it needs no
 samplesheet and reads no file. Its nodes are the spec's inputs
 (`inputs.<name>`), tables (`tables.<name>`) and steps
 (`steps.<name>`), in that order and each by name; a step node carries its
-kind, `for_each`, variants' `by`, image, resources and outputs. An edge
+kind, `for_each`, variants' `by`, image, resources, outputs and `commands` (its
+own, and one for each variant that has another, with their placeholders). An edge
 runs from what a step reads to the step, one per kind of link between the
 same two nodes, naming the step's inputs it feeds: `one` (a source input,
 a whole table, or a step that runs once into any step), `rows` (a table's
@@ -2047,7 +2051,18 @@ column), `each_row` (`Select::Same` between two steps that fan out),
 step's. `elrio mcp`'s `get_pipeline` reads the same endpoint. The page
 lays the graph out in the browser with our own layered layout
 (`ui/src/lib/layout.ts`: longest path from the inputs, then a few sweeps
-ordering each layer by its neighbours), drawn as SVG.
+ordering each layer by its neighbours), drawn as SVG. The graph is one picture
+to a screen reader. The keyboard, screen readers and phones use the list of
+steps in `StepsCard`, which chooses the same step.
+
+**A pipeline's page** (`/pipelines/<name>/<version>`) has a tab for each of
+Overview, Runs, Versions and Images, named by `?tab=` so that each has an
+address. A `VersionListing` carries `added_ms` and `added_by`, the latter from the
+version's `VersionAdded` event. How many runs a version has had comes from
+`GET /api/v1/runs/choices` and not from the listing: that answer already leaves
+out the runs of projects that the caller can't see, so the counts reveal nothing.
+A build is shown without a version, because versions with the same `pixi.lock`
+share one image.
 
 Live updates poll the history and readings once a second, as `elrio watch`
 does, reading only what is new. Logs and blobs are streamed, never held

@@ -1,89 +1,113 @@
-// Every pipeline in the catalogue: its versions, which is the default,
-// where each came from, and what a launch of it needs.
+// Every pipeline in the catalogue, a row to each. Its versions and the rest
+// are on its own page.
 import { useState, type FormEvent } from "react";
-import { addVersion, allowed, getPermissions, listPipelines, whyNotStart, type PipelineListing } from "../api/client";
-import type { LaunchOption, PipelineSource } from "../api/types";
+import { Link } from "react-router";
+import { addVersion, allowed, getPermissions, listPipelines, runChoices, whyNotStart, type PipelineListing } from "../api/client";
+import type { RunPipeline } from "../api/types";
 import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { AddButton, useAdding } from "../components/ui/AddButton";
-import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Field, inputClass } from "../components/ui/Field";
 import { PageHeader } from "../components/ui/PageHeader";
+import { ScrollTable } from "../components/ui/ScrollTable";
+import { cx } from "../lib/cx";
+import { day } from "../lib/format";
+import { pipelineAddress } from "../lib/pipeline";
 
-export function source(s: PipelineSource): string {
-  if (s.type === "local") return `the folder ${s.path}`;
-  const folder = s.folder ? `//${s.folder}` : "";
-  return `${s.repository}${folder}, ${s.asked_for} (commit ${s.commit.slice(0, 12)})`;
-}
+/** The version its page opens at: the default, else the newest. */
+const opens = (p: PipelineListing) => p.versions.find((v) => v.default) ?? p.versions[p.versions.length - 1];
 
-/** What a run of a pipeline needs, and what the pipeline brings itself. */
-function Needs({ options }: { options: LaunchOption[] }) {
-  const sheets = options.filter((o) => o.samplesheet != null).length;
-  const list = (some: LaunchOption[], a: string) =>
-    some.map((o, i) => (
-      <span key={o.option}>
-        {i > 0 && (i === some.length - 1 ? " and " : ", ")}
-        {o.samplesheet == null ? (
-          <Mono>{o.option.replace(/^--/, "")}</Mono>
-        ) : (
-          <>
-            {a}samplesheet{" "}
-            {sheets > 1 && (
-              <>
-                <Mono>{o.samplesheet}</Mono>{" "}
-              </>
-            )}
-            (columns <Mono>{(o.columns ?? []).map((c) => c.name).join(", ")}</Mono>)
-          </>
-        )}
-      </span>
-    ));
-  const needed = options.filter((o) => o.must_be_given);
-  const own = options.filter((o) => !o.must_be_given);
+function Rows({ pipelines, ran, start }: { pipelines: PipelineListing[]; ran: RunPipeline[] | undefined; start: boolean }) {
+  const runs = (p: PipelineListing) => ran && (ran.find((r) => r.name === p.name)?.versions ?? []);
   return (
-    <p data-field="needs" className="text-ink-2">
-      {needed.length > 0 ? <>A run needs {list(needed, "a ")}.</> : "A run needs nothing from you."}
-      {own.length > 0 && <> The pipeline has its own {list(own, "")}, which you can replace.</>}
-    </p>
-  );
-}
-
-/** What a pipeline says it does: its default version's words, else its
- * newest's. */
-function described(p: PipelineListing): string | null | undefined {
-  return (p.versions.find((v) => v.default) ?? p.versions[p.versions.length - 1])?.description;
-}
-
-function Versions({ p, start }: { p: PipelineListing; start: boolean }) {
-  return (
-    <ul>
-      {p.versions.map((v) => {
-        const at = `/pipelines/${encodeURIComponent(p.name)}/${encodeURIComponent(v.version)}`;
-        return (
-          <li key={v.version} data-version={v.version} className="grid gap-1 border-b border-line px-4 py-3 last:border-b-0">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <span className="font-mono font-semibold">{v.version}</span>
-              {v.default && <Badge tone="ok">default</Badge>}
-              {v.retired && <Badge tone="wait">retired</Badge>}
-              <div className="ml-auto flex flex-wrap gap-2">
-                <Button variant="quiet" to={at}>
-                  Graph of steps
-                </Button>
-                {start && !v.retired && !v.error && <Button to={`${at}/start`}>New run</Button>}
-              </div>
-            </div>
-            <p className="text-xs wrap-anywhere text-muted">From {source(v.source)}</p>
-            {v.error ? (
-              <p className="wrap-anywhere text-bad-ink">Cannot be launched: {v.error}</p>
-            ) : (
-              <Needs options={v.options} />
-            )}
-          </li>
-        );
-      })}
-    </ul>
+    <Card label="Pipelines" flush>
+      <ScrollTable
+        label="Pipelines"
+        height="none"
+        rows={pipelines}
+        rowKey={(p) => p.name}
+        rowProps={(p) => ({ "data-pipeline": p.name })}
+        columns={[
+          {
+            key: "name",
+            label: "Name",
+            narrow: "title",
+            width: 3,
+            cell: (p) => {
+              const v = opens(p);
+              const what = v?.description;
+              return (
+                <span className="grid gap-0.5">
+                  {v ? (
+                    <Link to={pipelineAddress(p.name, v.version)} className="font-mono font-semibold wrap-anywhere text-ink hover:underline">
+                      {p.name}
+                    </Link>
+                  ) : (
+                    <span className="font-mono font-semibold wrap-anywhere">{p.name}</span>
+                  )}
+                  <span data-field="description" className={cx("wrap-anywhere", what ? "text-ink-2" : "text-muted")}>
+                    {what || "No description"}
+                  </span>
+                </span>
+              );
+            },
+          },
+          {
+            key: "default",
+            label: "Default version",
+            cell: (p) => {
+              const v = p.versions.find((x) => x.default);
+              return (
+                <span data-field="default-version" className="wrap-anywhere">
+                  {v ? v.version : <span className="text-muted">None</span>}
+                  {v?.error && (
+                    <span className="block text-bad-ink" title={v.error}>
+                      Cannot be launched
+                    </span>
+                  )}
+                </span>
+              );
+            },
+          },
+          {
+            key: "last",
+            label: "Last run",
+            width: 1.3,
+            cell: (p) => {
+              const last = Math.max(0, ...(runs(p) ?? []).map((r) => r.last_ms));
+              return <span className="text-ink-2">{last ? day(last) : "–"}</span>;
+            },
+          },
+          {
+            key: "runs",
+            label: "Runs",
+            width: 0.5,
+            align: "end",
+            cell: (p) => (
+              <span data-field="runs" className="tabular-nums">
+                {runs(p)?.reduce((n, r) => n + r.runs, 0) ?? "…"}
+              </span>
+            ),
+          },
+          ...(start
+            ? [
+                {
+                  key: "start",
+                  label: "",
+                  align: "end" as const,
+                  narrow: "whole" as const,
+                  cell: (p: PipelineListing) => {
+                    const v = p.versions.find((x) => x.default && !x.retired && !x.error);
+                    return v && <Button to={`${pipelineAddress(p.name, v.version)}/start`}>New run</Button>;
+                  },
+                },
+              ]
+            : []),
+        ]}
+      />
+    </Card>
   );
 }
 
@@ -149,6 +173,7 @@ function AddVersion({ onAdded, onCancel }: { onAdded: (what: string) => void; on
 
 export function Pipelines() {
   const pipelines = useFetch("pipelines", (signal) => listPipelines(signal));
+  const choices = useFetch("run-choices:{}", (signal) => runChoices({}, signal));
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const mayAdd = !!permissions.data?.adds_versions && allowed(permissions.data, "publish-version");
   const start = !!permissions.data && whyNotStart(permissions.data) !== "role";
@@ -186,18 +211,8 @@ export function Pipelines() {
           </p>
         </Card>
       )}
-      {pipelines.data?.map((p) => (
-        <div key={p.name} data-pipeline={p.name}>
-          <Card title={<span className="font-mono">{p.name}</span>} flush>
-            {described(p) && (
-              <p data-field="description" className="border-b border-line px-4 py-3 wrap-anywhere">
-                {described(p)}
-              </p>
-            )}
-            <Versions p={p} start={start} />
-          </Card>
-        </div>
-      ))}
+      {choices.error && <Problem error={choices.error} />}
+      {!!pipelines.data?.length && <Rows pipelines={pipelines.data} ran={choices.data?.pipelines} start={start} />}
     </section>
   );
 }

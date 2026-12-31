@@ -20,7 +20,7 @@ use core_types::project::{AnalysisNumber, PipelineCode, ProjectKey, RunKind, Run
 use core_types::reuse::Actor;
 use tokio_postgres::Row;
 
-use crate::run_filter::{RunChoices, RunFilter, RunPipeline, RunStarter};
+use crate::run_filter::{RunChoices, RunFilter, RunPipeline, RunStarter, RunVersion};
 
 /// Where to file a run (ARCHITECTURE.md §18).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1034,7 +1034,12 @@ impl EventLog {
         let mut out = RunChoices::default();
         let q = filter.pipelines();
         for r in self.client.query(&q.sql, &q.values()).await.map_err(db)? {
-            let (name, version): (String, String) = (r.get(0), r.get(1));
+            let name: String = r.get(0);
+            let version = RunVersion {
+                version: r.get(1),
+                runs: r.get(2),
+                last_ms: r.get(3),
+            };
             match out.pipelines.last_mut() {
                 Some(p) if p.name == name => p.versions.push(version),
                 _ => out.pipelines.push(RunPipeline {

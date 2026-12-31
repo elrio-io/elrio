@@ -734,6 +734,7 @@ pub struct ApiTypes {
     pub builds: Vec<crate::builds::BuildView>,
     pub launch_view: crate::launch::LaunchView,
     pub images_building: crate::launch::ImagesBuilding,
+    pub version_images: crate::launch::VersionImages,
     pub build: crate::builds::BuildDetail,
     pub request_answer: crate::launch::RequestAnswer,
     pub request_answered: crate::launch::RequestAnswered,

@@ -1,5 +1,5 @@
 // The interface's pages (ARCHITECTURE.md §15): runs, the projects and
-// each project's runs, the analyses and each analysis's runs, a run, a step, a file, the pipelines, a pipeline's graph of steps, its launch form,
+// each project's runs, the analyses and each analysis's runs, a run, a step, a file, the pipelines, each pipeline's page, its launch form,
 // the image builds and one build, and the style guide, each at its own
 // address, inside the sidebar.
 import { Route, Routes, useLocation } from "react-router";

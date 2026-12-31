@@ -458,6 +458,17 @@ fn asking_for_a_versions_images_builds_those_not_built() {
     let sb = Sandbox::new();
     sb.version_needing_a_build();
     let server = Server::start(&sb);
+    // Looking builds nothing.
+    for _ in 0..2 {
+        let (status, v) = server.send("GET", "/api/v1/pipelines/count/1.0/builds", None);
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(
+            v["missing"][0]["steps"],
+            serde_json::json!(["count"]),
+            "{v}"
+        );
+        assert_eq!(v["built"], serde_json::json!([]), "{v}");
+    }
     let (status, v) = server.send("POST", "/api/v1/pipelines/count/1.0/builds", None);
     assert_eq!(status, 200, "{v}");
     assert_eq!(
@@ -475,6 +486,9 @@ fn asking_for_a_versions_images_builds_those_not_built() {
         assert!(Instant::now() < deadline, "{builds}");
         std::thread::sleep(Duration::from_millis(500));
     }
+    let (_, v) = server.send("GET", "/api/v1/pipelines/count/1.0/builds", None);
+    assert_eq!(v["missing"], serde_json::json!([]), "{v}");
+    assert_eq!(v["built"][0]["steps"], serde_json::json!(["count"]), "{v}");
     // Asked again, it is built already.
     let (_, v) = server.send("POST", "/api/v1/pipelines/count/1.0/builds", None);
     assert_eq!(v["building"], serde_json::json!([]), "{v}");

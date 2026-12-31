@@ -1,84 +1,271 @@
-// One version of a pipeline: its graph of steps, the steps in order, and
-// the chosen step's container, resources and inputs.
+// One pipeline, with a tab for each thing people come to its page for: what a
+// run needs and its steps, its runs, its versions, and its images. The
+// address has the version, and `?tab=` the tab.
 import { useState } from "react";
-import { Link, useParams } from "react-router";
-import { allowed, buildImages, getPermissions, getPipeline, whyNotStart, type GraphNode, type ImagesBuilding, type PipelineVersionView } from "../api/client";
-import { useFetch } from "../api/useFetch";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
+import {
+  allowed,
+  buildImages,
+  getPermissions,
+  getPipeline,
+  listAccounts,
+  listBuilds,
+  listPipelines,
+  listRuns,
+  runAddress,
+  runChoices,
+  runName,
+  versionImages,
+  whyNotStart,
+  type GraphNode,
+  type ImagesBuilding,
+  type PipelineListing,
+  type PipelineVersionView,
+} from "../api/client";
+import type { RunVersion } from "../api/types";
+import { useFetch, useInterval } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
-import { PipelineGraph } from "../components/PipelineGraph";
+import { RunList } from "../components/RunList";
+import { StepsCard } from "../components/StepsCard";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
+import { Facts } from "../components/ui/Facts";
 import { PageHeader } from "../components/ui/PageHeader";
+import { Picker } from "../components/ui/Picker";
+import { ScrollTable } from "../components/ui/ScrollTable";
 import { Split } from "../components/ui/Split";
-import { cx } from "../lib/cx";
-import { after, inOrder, inputSource, resources } from "../lib/pipeline";
-import { source } from "./Pipelines";
+import { Tabs } from "../components/ui/Tabs";
+import { BUILD_STATE, buildRunning, buildTook } from "../lib/builds";
+import { day, who } from "../lib/format";
+import { holds, pipelineAddress, Source, steps } from "../lib/pipeline";
 
-function Details({ view, step }: { view: PipelineVersionView; step: GraphNode | undefined }) {
-  if (!step) return <p className="text-muted">Choose a step in the graph or the list to see its details.</p>;
-  const g = view.graph;
-  const into = g.edges.filter((e) => e.to === step.id);
-  const gate = into.find((e) => e.kind === "only_if");
+const TABS = { overview: "Overview", runs: "Runs", versions: "Versions", images: "Images" };
+type TabName = keyof typeof TABS;
+
+const total = (versions: RunVersion[]) => versions.reduce((n, v) => n + v.runs, 0);
+
+/** Its samplesheets with their columns, then its other inputs. */
+function NeedsCard({ view }: { view: PipelineVersionView }) {
+  const sheets = view.options.filter((o) => o.samplesheet != null);
+  const inputs = view.options.filter((o) => o.samplesheet == null);
+  const own = <span className="text-muted">The pipeline has its own, which you can replace.</span>;
   return (
-    <div className="grid gap-2">
-      <p>{step.for_each ? `Runs once per row of ${step.for_each}.` : "Runs once."}</p>
-      {step.kind === "decision" && <p>Records a decision that later steps depend on.</p>}
-      {gate?.kind === "only_if" && (
-        <p>
-          Runs only if {g.nodes.find((n) => n.id === gate.from)?.name} decided {gate.equals}.
-        </p>
-      )}
-      {step.variants_by && (
-        <p>
-          Variants chosen by <Mono>{step.variants_by}</Mono>.
-        </p>
-      )}
-      <p className="break-words">
-        {step.image ? (
-          <>
-            Runs in the container <Mono>{step.image}</Mono>.
-          </>
-        ) : (
-          "Runs as a host process."
-        )}
-      </p>
-      <p>Asks for {resources(step)}.</p>
-      <h3 className="mt-2 font-semibold">Inputs</h3>
-      <ul className="grid gap-1">
-        {into
-          .filter((e) => e.kind !== "only_if")
-          .flatMap((e) =>
-            e.inputs.length
-              ? e.inputs.map((input) => (
-                  <li key={`${e.from}:${input}`} data-input={input}>
-                    <Mono>{input}</Mono> from {inputSource(g, e)}
-                  </li>
-                ))
-              : [
-                  <li key={e.from} className="text-muted">
-                    Its rows come from {inputSource(g, e)}.
-                  </li>,
-                ],
-          )}
-      </ul>
-      <h3 className="mt-2 font-semibold">Outputs</h3>
-      <p>
-        {(step.outputs ?? []).map((o, i) => (
-          <span key={o}>
-            {i > 0 && ", "}
-            <Mono>{o}</Mono>
-          </span>
+    <Card title="What a run needs">
+      <div data-field="needs" className="grid gap-4">
+        {view.options.length === 0 && <p>Nothing from you.</p>}
+        {sheets.map((o) => (
+          <div key={o.option} data-need={o.option.replace(/^--/, "")} className="grid gap-2">
+            <div>
+              <h3 className="font-semibold">Samplesheet{sheets.length > 1 && ` ${o.samplesheet}`}</h3>
+              {o.description && <p className="wrap-anywhere text-ink-2">{o.description}</p>}
+              <p>{o.must_be_given ? <span className="text-muted">A table with these columns.</span> : own}</p>
+            </div>
+            <Facts facts={(o.columns ?? []).map((c) => ({ label: <span className="font-mono text-ink">{c.name}</span>, value: holds(c, true) }))} />
+          </div>
         ))}
-      </p>
-    </div>
+        {inputs.length > 0 && (
+          <div className="grid gap-2">
+            <h3 className="font-semibold">Inputs</h3>
+            <Facts
+              facts={inputs.map((o) => ({
+                label: <span className="font-mono text-ink">{o.option.replace(/^--/, "")}</span>,
+                value: (
+                  <span data-need={o.option.replace(/^--/, "")}>
+                    {o.description ?? (o.must_be_given && <span className="text-muted">No description</span>)} {!o.must_be_given && own}
+                  </span>
+                ),
+              }))}
+            />
+          </div>
+        )}
+      </div>
+    </Card>
   );
 }
 
-/** Starts builds of the version's images that are not built yet, so that
- * its launches need not wait (ARCHITECTURE.md §6.7). */
-function BuildImages({ name, version }: { name: string; version: string }) {
+/** Whether a step's image is one that elrio builds from a pixi.lock. */
+const builds = (n: GraphNode) => !!n.image?.endsWith("pixi.lock");
+
+/** Which of the version's images are built, asked again while one is being
+ * built. */
+function useImages(v: PipelineVersionView) {
+  const any = steps(v.graph).some(builds);
+  const images = useFetch(`images:${v.name}:${v.version}:${any}`, (signal) =>
+    any ? versionImages(v.name, v.version, signal) : Promise.resolve({ built: [], missing: [] }),
+  );
+  const all = useFetch("builds", (signal) => listBuilds(signal));
+  const missing = images.data?.missing ?? [];
+  // The newest build of an image that is not there yet.
+  const latest = (tag: string) => all.data?.find((b) => b.tag === tag);
+  const running = missing.some((m) => {
+    const b = latest(m.tag);
+    return b && buildRunning(b);
+  });
+  const reload = () => {
+    images.reload();
+    all.reload();
+  };
+  useInterval(
+    () => {
+      images.poll();
+      all.poll();
+    },
+    2_000,
+    running,
+  );
+  return { any, images, missing, latest, running, reload, past: all };
+}
+
+function DetailsCard({
+  view,
+  listing,
+  ran,
+  images,
+  at,
+}: {
+  view: PipelineVersionView;
+  listing: PipelineListing | undefined;
+  ran: RunVersion[] | undefined;
+  images: ReturnType<typeof useImages>;
+  at: (tab: TabName) => string;
+}) {
+  const accounts = useFetch("accounts", (signal) => listAccounts(signal));
+  const newest = useFetch(`newest-run:${view.name}`, (signal) => listRuns({ pipeline: view.name, limit: 1 }, signal));
+  const all = steps(view.graph);
+  const perRow = all.filter((s) => s.for_each).length;
+  const last = newest.data?.[0];
+  const words = () => {
+    if (!images.any) return all.some((s) => s.image) ? "All ready-made" : "None: its steps run as host processes";
+    if (images.images.error) return "Not known";
+    if (!images.images.data) return "…";
+    if (images.running) return "Being built";
+    const n = images.missing.length;
+    return n === 0 ? "All built" : `${n} not built yet`;
+  };
+  return (
+    <Card title="Details">
+      <Facts
+        facts={[
+          {
+            label: "Version",
+            value: (
+              <>
+                {view.version}
+                {view.default && ", the default"}
+                {view.retired && ", retired: no new run can use it"}
+                {listing && listing.versions.length > 1 && (
+                  <>
+                    {" "}
+                    <Link to={at("versions")} className="text-link underline">
+                      See all {listing.versions.length}
+                    </Link>
+                  </>
+                )}
+              </>
+            ),
+          },
+          { label: "Added", field: "added", value: `${day(view.added_ms)}, by ${who(view.added_by, accounts.data) ?? "–"}` },
+          { label: "Source", field: "source", value: <Source source={view.source} /> },
+          { label: "Steps", field: "steps", value: `${all.length}${perRow ? `, of which ${perRow} ${perRow === 1 ? "runs" : "run"} once per row` : ""}` },
+          {
+            label: "Images",
+            field: "images",
+            value: (
+              <Link to={at("images")} className="text-link hover:underline">
+                {words()}
+              </Link>
+            ),
+          },
+          {
+            label: "Runs",
+            field: "runs",
+            value: ran ? `${ran.find((r) => r.version === view.version)?.runs ?? 0} of this version, ${total(ran)} in all` : "…",
+          },
+          {
+            label: "Last run",
+            field: "last-run",
+            value: last ? (
+              <>
+                <Link to={runAddress(last)} className="font-mono text-link underline">
+                  {runName(last)}
+                </Link>
+                , {day(last.started_ms)}
+              </>
+            ) : newest.data ? (
+              "None yet"
+            ) : (
+              "…"
+            ),
+          },
+        ]}
+      />
+    </Card>
+  );
+}
+
+function Versions({ listing, ran }: { listing: PipelineListing | undefined; ran: RunVersion[] | undefined }) {
+  const accounts = useFetch("accounts", (signal) => listAccounts(signal));
+  if (!listing) return <Loading />;
+  return (
+    <Card label="Versions" flush>
+      <ScrollTable
+        label="Versions"
+        height="none"
+        // The newest first.
+        rows={[...listing.versions].reverse()}
+        rowKey={(v) => v.version}
+        rowProps={(v) => ({ "data-version": v.version })}
+        empty="No versions yet."
+        columns={[
+          {
+            key: "version",
+            label: "Version",
+            narrow: "title",
+            cell: (v) => (
+              <span className="flex flex-wrap items-center gap-2">
+                <Link to={pipelineAddress(listing.name, v.version)} className="font-mono font-semibold text-ink hover:underline">
+                  {v.version}
+                </Link>
+                {v.default && <Badge tone="ok">default</Badge>}
+                {v.retired && <Badge tone="wait">retired</Badge>}
+                {v.error && <Badge tone="bad">cannot be launched</Badge>}
+              </span>
+            ),
+          },
+          {
+            key: "added",
+            label: "Added",
+            width: 1.4,
+            cell: (v) => (
+              <span className="grid">
+                {day(v.added_ms)}
+                <span className="wrap-anywhere text-muted">{who(v.added_by, accounts.data) ?? "–"}</span>
+              </span>
+            ),
+          },
+          { key: "source", label: "Source", narrow: "whole", width: 2.4, cell: (v) => <Source source={v.source} /> },
+          {
+            key: "runs",
+            label: "Runs",
+            width: 0.5,
+            align: "end",
+            cell: (v) => (
+              <span data-field="runs" className="tabular-nums">
+                {ran ? (ran.find((r) => r.version === v.version)?.runs ?? 0) : "…"}
+              </span>
+            ),
+          },
+        ]}
+      />
+    </Card>
+  );
+}
+
+/** Each step's image, whether it is built, and the builds so far
+ * (ARCHITECTURE.md §6.7). */
+function Images({ view, images, mayBuild }: { view: PipelineVersionView; images: ReturnType<typeof useImages>; mayBuild: boolean }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<ImagesBuilding>();
   const [error, setError] = useState<Error>();
@@ -86,111 +273,178 @@ function BuildImages({ name, version }: { name: string; version: string }) {
     setBusy(true);
     setError(undefined);
     try {
-      setDone(await buildImages(name, version));
+      setDone(await buildImages(view.name, view.version));
+      images.reload();
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)));
     } finally {
       setBusy(false);
     }
   };
-  const steps = (l: ImagesBuilding["building"]) => l.map((w) => w.steps.join(", ")).join("; ");
+  const state = (s: GraphNode) => {
+    if (!s.image) return <span className="text-muted">None needed</span>;
+    if (!builds(s)) return <span className="text-muted">Ready-made</span>;
+    if (images.images.error) return <span className="text-muted">Not known</span>;
+    if (!images.images.data) return <span className="text-muted">…</span>;
+    const missing = images.missing.find((m) => m.steps.includes(s.name));
+    if (!missing) return <Badge tone="ok">Built</Badge>;
+    const b = images.latest(missing.tag);
+    // A build whose image has been removed since says nothing about now.
+    if (!b || b.state === "succeeded") return <Badge tone="wait">Not built</Badge>;
+    return (
+      <Link to={`/builds/${b.build}`} className="hover:underline">
+        <Badge tone={BUILD_STATE[b.state].tone}>{BUILD_STATE[b.state].words}</Badge>
+      </Link>
+    );
+  };
+  const past = (images.past.data ?? []).filter((b) => b.pipeline === view.name);
   return (
-    <Card title="Images">
-      <div className="grid gap-2">
-        <p className="text-ink-2">Some steps run in images built from their pixi.lock. Building them now means its runs need not wait.</p>
-        <div>
-          <Button disabled={busy} onClick={() => void ask()}>
-            Build images
-          </Button>
-        </div>
-        {done && (
-          <p data-field="build-images-result" className="text-ink-2">
-            {done.building.length > 0 ? `Building the images of ${steps(done.building)}. ` : "Its images are built. "}
-            <Link to="/builds" className="underline-offset-2 hover:underline">
-              See the builds
-            </Link>
+    <>
+      {images.images.error && <Problem error={images.images.error} />}
+      {error && <Problem error={error} />}
+      {done && (
+        <p data-field="build-images-result" role="status" className="text-ink-2">
+          {done.building.length > 0 ? `Building the images of ${done.building.map((w) => w.steps.join(", ")).join("; ")}.` : "Its images are built."}
+        </p>
+      )}
+      <Card
+        title={`Images of ${view.version}`}
+        flush
+        actions={
+          mayBuild && images.missing.length > 0 && !images.running ? (
+            <Button disabled={busy} onClick={() => void ask()}>
+              Build images
+            </Button>
+          ) : undefined
+        }
+      >
+        {images.any && (
+          <p className="border-b border-line px-4 py-3 text-ink-2">
+            elrio builds some of these from a step's pixi.lock, the list of its software. A run waits until its images are built, so building them now
+            lets it start at once.
           </p>
         )}
-        {error && <Problem error={error} />}
-      </div>
-    </Card>
+        <ScrollTable
+          label="Images"
+          height="none"
+          rows={steps(view.graph)}
+          rowKey={(s) => s.id}
+          rowProps={(s) => ({ "data-image-of": s.name })}
+          columns={[
+            { key: "step", label: "Step", narrow: "title", cell: (s) => <span className="font-mono wrap-anywhere">{s.name}</span> },
+            {
+              key: "image",
+              label: "Image",
+              narrow: "whole",
+              width: 3,
+              cell: (s) => (s.image ? builds(s) ? `B${s.image.slice(1).replace("uilt from", "uilt by elrio from")}` : <Mono>{s.image}</Mono> : "Runs as a host process"),
+            },
+            { key: "state", label: "State", cell: state },
+          ]}
+        />
+      </Card>
+      {(past.length > 0 || images.any) && (
+        <Card
+          title="Past builds"
+          flush
+          actions={
+            <Link to="/builds" className="text-link hover:underline">
+              Builds of every pipeline
+            </Link>
+          }
+        >
+          <ScrollTable
+            label="Past builds"
+            height="none"
+            rows={past}
+            rowKey={(b) => b.build}
+            rowProps={(b) => ({ "data-build": b.build })}
+            empty="No builds yet."
+            columns={[
+              {
+                key: "step",
+                label: "Step",
+                narrow: "title",
+                cell: (b) => (
+                  <Link to={`/builds/${b.build}`} className="font-mono wrap-anywhere text-ink hover:underline">
+                    {b.steps.join(", ")}
+                  </Link>
+                ),
+              },
+              { key: "state", label: "State", cell: (b) => <Badge tone={BUILD_STATE[b.state].tone}>{BUILD_STATE[b.state].words}</Badge> },
+              { key: "asked", label: "Asked for", width: 1.4, cell: (b) => day(b.requested_ms) },
+              { key: "took", label: "Took", width: 0.6, align: "end", cell: (b) => buildTook(b) ?? "–" },
+            ]}
+          />
+        </Card>
+      )}
+    </>
+  );
+}
+
+function Shown({ v }: { v: PipelineVersionView }) {
+  const [at] = useSearchParams();
+  const navigate = useNavigate();
+  const permissions = useFetch("permissions", (signal) => getPermissions(signal));
+  const pipelines = useFetch("pipelines", (signal) => listPipelines(signal));
+  const choices = useFetch(`run-choices:of:${v.name}`, (signal) => runChoices({ pipeline: v.name }, signal));
+  const images = useImages(v);
+  const asked = at.get("tab") ?? "";
+  const tab: TabName = Object.hasOwn(TABS, asked) ? (asked as TabName) : "overview";
+  const address = (t: TabName, version = v.version) => pipelineAddress(v.name, version) + (t === "overview" ? "" : `?tab=${t}`);
+  const listing = pipelines.data?.find((p) => p.name === v.name);
+  const ran = choices.data && (choices.data.pipelines.find((p) => p.name === v.name)?.versions ?? []);
+  const start = !v.retired && !v.error && permissions.data && whyNotStart(permissions.data) !== "role";
+  const mayBuild = !v.retired && !!permissions.data?.can_change && (!permissions.data.account || allowed(permissions.data, "start-run"));
+  return (
+    <section className="grid gap-4">
+      <PageHeader
+        crumbs={[{ label: "Pipelines", to: "/pipelines" }, { label: v.name }]}
+        title={v.name}
+        tab={`${v.name} ${v.version}`}
+        badge={
+          <Picker
+            label="Version"
+            value={v.version}
+            onChange={(version) => void navigate(address(tab, version))}
+            options={[...(listing?.versions ?? [v])]
+              .reverse()
+              .map((o) => ({ value: o.version, label: `${o.version}${o.default ? " (default)" : o.retired ? " (retired)" : ""}` }))}
+          />
+        }
+        actions={
+          start ? (
+            <Button variant="primary" to={`${pipelineAddress(v.name, v.version)}/start`}>
+              New run
+            </Button>
+          ) : undefined
+        }
+        facts={v.description ? [<span data-field="description" className="wrap-anywhere">{v.description}</span>] : []}
+        tabs={
+          <Tabs
+            label="Parts of this pipeline"
+            tabs={(Object.keys(TABS) as TabName[]).map((t) => ({ label: TABS[t], to: address(t), here: t === tab }))}
+          />
+        }
+      />
+      {v.error && <Problem error={new Error(`Cannot be launched: ${v.error}`)} />}
+      {tab === "overview" && (
+        <>
+          <Split main={<NeedsCard view={v} />} side={<DetailsCard view={v} listing={listing} ran={ran} images={images} at={address} />} />
+          <StepsCard graph={v.graph} />
+        </>
+      )}
+      {tab === "runs" && <RunList pipeline={v.name} />}
+      {tab === "versions" && (pipelines.error ? <Problem error={pipelines.error} /> : <Versions listing={listing} ran={ran} />)}
+      {tab === "images" && <Images key={v.version} view={v} images={images} mayBuild={mayBuild} />}
+    </section>
   );
 }
 
 export function Pipeline() {
   const { name = "", version = "default" } = useParams();
   const view = useFetch(`pipeline:${name}:${version}`, (signal) => getPipeline(name, version, signal));
-  const permissions = useFetch("permissions", (signal) => getPermissions(signal));
-  const [chosen, setChosen] = useState<string>();
-  const v = view.data;
   if (view.error) return <ErrorPage error={view.error} what="pipeline" name={`${name} ${version}`} on={{ label: "See all pipelines", to: "/pipelines" }} />;
-  if (!v) return <Loading />;
-  const ordered = inOrder(v.graph);
-  const step = ordered.find((s) => s.name === chosen);
-  const at = `/pipelines/${encodeURIComponent(v.name)}/${encodeURIComponent(v.version)}`;
-  return (
-    <section className="grid gap-4">
-      <PageHeader
-        crumbs={[{ label: "Pipelines", to: "/pipelines" }, { label: v.name }]}
-        title={`${v.name} ${v.version}`}
-        badge={v.retired ? <Badge tone="wait">retired</Badge> : v.default ? <Badge tone="ok">default</Badge> : undefined}
-        actions={
-          !v.retired && !v.error && permissions.data && whyNotStart(permissions.data) !== "role" ? (
-            <Button variant="primary" to={`${at}/start`}>
-              New run
-            </Button>
-          ) : undefined
-        }
-        facts={[
-          <span className="wrap-anywhere">
-            {v.retired ? "Retired: it cannot be launched. " : ""}From {source(v.source)}
-          </span>,
-        ]}
-      />
-      {v.description && (
-        <p data-field="description" className="wrap-anywhere">
-          {v.description}
-        </p>
-      )}
-      <Card title="Graph of steps" flush>
-        <PipelineGraph graph={v.graph} selected={chosen} onSelect={setChosen} />
-      </Card>
-      {!v.retired &&
-        permissions.data?.can_change &&
-        (!permissions.data.account || allowed(permissions.data, "start-run")) &&
-        v.graph.nodes.some((n) => n.image?.endsWith("pixi.lock")) && <BuildImages name={v.name} version={v.version} />}
-      <Split
-        main={
-          <Card title="Steps in order">
-            <ol className="grid gap-1">
-              {ordered.map((s) => {
-                const runsAfter = after(v.graph, s);
-                return (
-                  <li key={s.id} data-step-item={s.name}>
-                    <button
-                      type="button"
-                      onClick={() => setChosen(s.name)}
-                      aria-pressed={chosen === s.name}
-                      className={cx("text-left", chosen === s.name && "font-semibold")}
-                    >
-                      <span className="font-mono text-link">{s.name}</span>
-                      {s.for_each && <span> · once per row of {s.for_each}</span>}
-                      {runsAfter && <span className="text-muted"> · after {runsAfter}</span>}
-                    </button>
-                  </li>
-                );
-              })}
-            </ol>
-          </Card>
-        }
-        side={
-          <div data-field="step-details" aria-live="polite">
-            <Card title={step ? <span className="font-mono">{step.name}</span> : "Choose a step"}>
-              <Details view={v} step={step} />
-            </Card>
-          </div>
-        }
-      />
-    </section>
-  );
+  if (!view.data) return <Loading />;
+  return <Shown v={view.data} />;
 }

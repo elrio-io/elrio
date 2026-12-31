@@ -93,6 +93,9 @@ pub struct VersionListing {
     pub description: Option<String>,
     pub tree: core_types::Digest,
     pub source: core_types::catalogue::PipelineSource,
+    /// When it joined the catalogue, in milliseconds since the Unix epoch.
+    pub added_ms: i64,
+    pub added_by: core_types::reuse::Actor,
     pub options: Vec<LaunchOption>,
     pub error: Option<String>,
 }
@@ -127,6 +130,8 @@ pub fn listing(
             description: shown(e.spec.description.as_deref()),
             tree: e.tree,
             source: e.source.clone(),
+            added_ms: e.added_ms,
+            added_by: e.added_by.clone(),
             options,
             error,
         };
@@ -275,6 +280,20 @@ pub struct GraphNode {
     /// A step's outputs, by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<Name>,
+    /// What a step runs, with its placeholders: one command, or one for each
+    /// of its variants that has its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<StepCommand>,
+}
+
+/// A step's command, as the pipeline writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StepCommand {
+    /// The variant it is for, if not every task runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// A shell script, or a command's words with spaces between them.
+    pub command: String,
 }
 
 /// How a step reads what an edge comes from.
@@ -306,6 +325,35 @@ pub struct GraphEdge {
     pub inputs: Vec<Name>,
 }
 
+fn commands(step: &core_types::spec::SpecStep) -> Vec<StepCommand> {
+    use core_types::spec::CommandTemplate;
+    let words = |c: &CommandTemplate| match c {
+        CommandTemplate::Script(s) => s.clone(),
+        CommandTemplate::Argv(words) => {
+            let quoted = words.iter().map(|w| {
+                let plain = !w.is_empty() && !w.contains(|c: char| c.is_whitespace() || c == '\'');
+                match plain {
+                    true => w.clone(),
+                    false => format!("'{}'", w.replace('\'', r"'\''")),
+                }
+            });
+            quoted.collect::<Vec<_>>().join(" ")
+        }
+    };
+    let shared = step.command.iter().map(|c| StepCommand {
+        variant: None,
+        command: words(c),
+    });
+    let own = step.variants.iter().flat_map(|v| &v.cases);
+    let own = own.filter_map(|(case, v)| {
+        Some(StepCommand {
+            variant: Some(case.clone()),
+            command: words(v.command.as_ref()?),
+        })
+    });
+    shared.chain(own).collect()
+}
+
 /// The graph of a pipeline's steps, from its spec alone: no samplesheet is
 /// read, so a step run once per sample is one node.
 pub fn graph(spec: &Spec) -> PipelineGraph {
@@ -320,6 +368,7 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
         image: None,
         resources: None,
         outputs: Vec::new(),
+        commands: Vec::new(),
     };
     for name in spec.inputs.keys() {
         nodes.push(plain(format!("inputs.{name}"), name, NodeKind::Input));
@@ -430,6 +479,7 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
             },
             resources: Some(step.resources.clone()),
             outputs,
+            commands: commands(step),
         });
     }
     PipelineGraph { nodes, edges }
@@ -504,6 +554,39 @@ mod tests {
                     vec![]
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn a_steps_commands_are_shown_as_its_pipeline_writes_them() {
+        let g = graph(&spec(json!({
+            "scheme": 1,
+            "inputs": {"a": {}},
+            "tables": {"samples": {"key": "sample"}},
+            "steps": {
+                "trim": {
+                    "env": {"process": {}},
+                    "for_each": "samples",
+                    "command": {"argv": ["trim", "it's {row.sample}", "", "{outputs.out}"]},
+                    "outputs": {"out": {"path": "out"}},
+                    "variants": {"by": "row.mode", "cases": {
+                        "fast": {"command": {"script": "trim --fast\ntouch out"}},
+                        "plain": {}
+                    }}
+                }
+            }
+        })));
+        let commands = |id: &str| {
+            let n = g.nodes.iter().find(|n| n.id == id).unwrap();
+            serde_json::to_value(&n.commands).unwrap()
+        };
+        assert_eq!(commands("inputs.a"), json!([]));
+        assert_eq!(
+            commands("steps.trim"),
+            json!([
+                {"command": r"trim 'it'\''s {row.sample}' '' {outputs.out}"},
+                {"variant": "fast", "command": "trim --fast\ntouch out"},
+            ])
         );
     }
 

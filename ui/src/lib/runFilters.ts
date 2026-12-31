@@ -42,11 +42,12 @@ function daysAgo(days: number): number {
 const known = <T extends string>(all: Record<T, unknown>, v: string): v is T => Object.hasOwn(all, v);
 
 /** What the address asks for. A word it doesn't know asks for nothing. */
-function read(at: URLSearchParams): Filters {
+function read(at: URLSearchParams, pipeline?: string): Filters {
   const f = Object.fromEntries(NAMES.map((n) => [n, at.get(n) ?? ""])) as Filters;
   if (!known(STATE, f.status)) f.status = "";
   if (!known(SIGN_OFF, f["sign-off"])) f["sign-off"] = "";
   if (!known(STARTED, f.started)) f.started = "";
+  if (pipeline) f.pipeline = pipeline;
   if (!f.pipeline) f.version = "";
   for (const day of ["from", "to"] as const) if (f.started || midnight(f[day]) === undefined) f[day] = "";
   return f;
@@ -70,9 +71,10 @@ function asked(f: Filters, order: Order): RunQuery {
   };
 }
 
-export function useRunFilters() {
+/** `pipeline`, where the page is about one, always narrows the list. */
+export function useRunFilters(pipeline?: string) {
   const [at, setAt] = useSearchParams();
-  const filters = read(at);
+  const filters = read(at, pipeline);
   const order = ORDERS.find((o) => o === at.get("order")) ?? "newest";
   const change = (some: Partial<Record<FilterName | "order", string>>) =>
     setAt(

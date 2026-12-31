@@ -618,6 +618,15 @@ pub struct PipelineAdded {
     pub building: Vec<ImageWait>,
 }
 
+/// Which of the images that a pipeline version builds are there
+/// (`GET /api/v1/pipelines/{name}/{version}/builds`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VersionImages {
+    pub built: Vec<ImageWait>,
+    /// Not built, or being built.
+    pub missing: Vec<ImageWait>,
+}
+
 /// Builds asked for a pipeline version's images
 /// (`POST /api/v1/pipelines/{name}/{version}/builds`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

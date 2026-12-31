@@ -1,6 +1,6 @@
-// The pipelines page and a version's graph of steps, over the fixture's
+// The list of pipelines and each one's page, over the fixture's
 // catalogue: `fanout` 1.0 (the default) and 2.0, and `gated` 1.0.
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, noBrowserErrors, signIn } from "./fixture";
 
 async function box(l: Locator) {
@@ -9,30 +9,103 @@ async function box(l: Locator) {
   return b;
 }
 
-test("the_pipelines_page_lists_every_pipeline_and_its_versions", async ({ page }) => {
+/** The parts of a pipeline's page. */
+const tab = (page: Page, name: string) => page.getByRole("navigation", { name: "Parts of this pipeline" }).getByRole("link", { name });
+
+test("the_pipelines_page_has_one_row_for_each_pipeline", async ({ page }) => {
   const errors = noBrowserErrors(page);
   await page.goto("/");
   await page.getByRole("link", { name: "Pipelines" }).click();
   await expect(page).toHaveURL(/\/pipelines$/);
+  // Two versions, and one row, with the version that a new run uses.
   const fanout = page.locator('[data-pipeline="fanout"]');
-  await expect(fanout.locator('[data-version="1.0"]')).toContainText("default");
-  await expect(fanout.locator('[data-version="2.0"]')).not.toContainText("default");
-  // What a launch needs: the samplesheet and the prefix, which has a file
-  // of its own in the pipeline.
-  await expect(fanout.locator('[data-version="1.0"]')).toContainText("samplesheet");
-  await expect(fanout.locator('[data-version="1.0"]')).toContainText("prefix");
-  await expect(page.locator('[data-pipeline="gated"]')).toBeVisible();
-  await fanout.locator('[data-version="2.0"]').getByRole("link", { name: "Graph of steps" }).click();
-  await expect(page).toHaveURL(/\/pipelines\/fanout\/2\.0$/);
-  await expect(page.locator('[data-node="steps.report"]')).toBeVisible();
+  await expect(fanout).toHaveCount(1);
+  await expect(fanout.locator('[data-field="default-version"]')).toHaveText("1.0");
+  await expect(fanout).not.toContainText("2.0");
+  // As many runs as its own list of them says.
+  const runs = Number(await fanout.locator('[data-field="runs"]').textContent());
+  expect(runs).toBeGreaterThan(0);
+  await expect(fanout.getByRole("link", { name: "New run" })).toHaveAttribute("href", "/pipelines/fanout/1.0/start");
+  await fanout.getByRole("link", { name: "fanout", exact: true }).click();
+  await expect(page).toHaveURL(/\/pipelines\/fanout\/1\.0$/);
+  await expect(page.locator('[data-field="runs"]')).toContainText(`${runs} in all`);
+  await tab(page, "Runs").click();
+  await expect(page.locator('[data-field="how-many"]')).toHaveText(`${runs} ${runs === 1 ? "run" : "runs"}`);
   expect(errors).toEqual([]);
+});
+
+test("a_pipelines_page_opens_on_what_a_run_needs_and_where_it_came_from", async ({ page }) => {
+  await page.goto("/pipelines/fanout/1.0");
+  const needs = page.locator('[data-field="needs"]');
+  for (const [column, what] of [
+    ["sample", "a name for the row"],
+    ["reads", "a file"],
+    ["mode", "lower or upper"],
+  ] as const) {
+    await expect(needs.locator('[data-need="samplesheet"] dl > div').filter({ hasText: column }).filter({ hasText: what })).toBeVisible();
+  }
+  await expect(needs.locator('[data-need="prefix"]')).toContainText("The pipeline has its own, which you can replace.");
+  await expect(needs).not.toContainText("--");
+  await expect(page.locator('[data-field="source"]')).toContainText("The folder /");
+  await expect(page.locator('[data-field="added"]')).toContainText("by a person");
+  await expect(page.locator('[data-field="steps"]')).toHaveText("5, of which 3 run once per row");
+  await expect(page.locator('[data-field="images"]')).toHaveText("None: its steps run as host processes");
+  await page.locator('[data-field="last-run"]').getByRole("link").click();
+  await expect(page).toHaveURL(/\/runs\//);
+  // One that must be given files says what they are.
+  await page.goto("/pipelines/gated/1.0");
+  await expect(needs.locator('[data-need="data"]')).toHaveText(/^The text to count\.\s*$/);
+});
+
+test("each_part_of_a_pipelines_page_has_its_own_address", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  await page.goto("/pipelines/fanout/1.0");
+  await expect(tab(page, "Overview")).toHaveAttribute("aria-current", "page");
+  await tab(page, "Versions").click();
+  await expect(page).toHaveURL(/\?tab=versions$/);
+  await expect(page.locator('[data-field="graph"]')).toHaveCount(0);
+  const two = page.locator('[data-version="2.0"]');
+  await expect(page.locator("[data-version]").first()).toHaveAttribute("data-version", "2.0");
+  await expect(page.locator('[data-version="1.0"]')).toContainText("default");
+  await expect(two).not.toContainText("default");
+  await expect(two).toContainText("The folder /");
+  await expect(two.locator('[data-field="runs"]')).toHaveText(/^\d+$/);
+  await page.goBack();
+  await expect(page.locator('[data-field="graph"]')).toBeVisible();
+  // Another version, on the same part of the page.
+  await page.goto("/pipelines/fanout/1.0?tab=images");
+  await expect(page.locator('[data-image-of="merge"]')).toContainText("Runs as a host process");
+  await page.getByLabel("Version", { exact: true }).selectOption({ label: "2.0" });
+  await expect(page).toHaveURL(/\/pipelines\/fanout\/2\.0\?tab=images$/);
+  await expect(page.getByRole("heading", { name: "Images of 2.0" })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("a_pipelines_runs_are_only_its_own_and_can_be_narrowed", async ({ page }) => {
+  await page.goto("/pipelines/fanout/1.0?tab=runs");
+  await expect(page.locator("[data-run]").first()).toBeVisible();
+  await expect(page.getByLabel("Pipeline", { exact: true })).toHaveCount(0);
+  const names = await page.locator('[data-run] [data-field="number"]').allTextContents();
+  expect(names.filter((n) => !n.startsWith("FANOUT"))).toEqual([]);
+  // The list's own version filter, and not the page's version.
+  const filters = page.getByRole("search", { name: "Filter the runs" });
+  await filters.getByLabel("Version").selectOption("1.0");
+  await expect(page).toHaveURL(/tab=runs&version=1\.0$/);
+  await expect(page.getByRole("button", { name: /Version: 1\.0/ })).toBeVisible();
+  await expect(page.locator('[data-run] [data-field="pipeline"]').first()).toHaveText("1.0");
+  // Taking every filter off leaves the pipeline's runs.
+  await filters.getByLabel("Status").selectOption("failed");
+  await page.getByRole("button", { name: "Clear all" }).click();
+  await expect(page).toHaveURL(/\?tab=runs$/);
+  await expect(page.locator('[data-field="number"]').first()).toContainText("FANOUT");
 });
 
 test("a_versions_page_draws_its_graph_of_steps", async ({ page }) => {
   const errors = noBrowserErrors(page);
   // Without a version: the default one.
   await page.goto("/pipelines/fanout");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("fanout 1.0");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("fanout");
+  await expect(page.getByLabel("Version", { exact: true })).toHaveValue("1.0");
   const node = (id: string) => page.locator(`[data-node="${id}"]`);
   // Steps run once per row are drawn as stacks.
   await expect(node("steps.merge")).toHaveAttribute("data-stack", "true");
@@ -86,19 +159,31 @@ test("the_steps_are_listed_in_order_with_what_they_run_after", async ({ page }) 
 test("choosing_a_step_shows_its_container_resources_and_inputs", async ({ page }) => {
   await page.goto("/pipelines/fanout/1.0");
   const details = page.locator('[data-field="step-details"]');
+  // The first step is chosen already.
+  await expect(details.getByRole("heading", { level: 3 })).toHaveText("merge");
   await page.locator('[data-node="steps.transform"]').click();
-  await expect(details.getByRole("heading", { level: 2 })).toHaveText("transform");
+  await expect(details.getByRole("heading", { level: 3 })).toHaveText("transform");
   await expect(details).toContainText("Runs once per row of samples");
   await expect(details).toContainText("Variants chosen by row.mode");
-  await expect(details).toContainText("Runs as a host process");
+  await expect(details).toContainText("it runs as a host process");
   await expect(details).toContainText("1 CPU, 1,024 MB");
   await expect(details.locator('[data-input="src"]')).toContainText("merge, each row");
   await expect(details.locator('[data-input="prefix"]')).toContainText("prefix");
   await expect(details).toContainText("out");
-  // From the keyboard too.
-  await page.locator('[data-node="steps.report"]').focus();
+  // Beside the graph, and as high.
+  const [graph, side] = [await box(page.locator('[data-field="graph"]')), await box(details)];
+  expect(side.x).toBeGreaterThanOrEqual(graph.x + graph.width - 1);
+  expect(Math.abs(side.y - graph.y)).toBeLessThanOrEqual(1);
+  // What it runs, for each of its variants.
+  await expect(details.locator('[data-field="command"]').first()).toBeHidden();
+  await details.getByText("Show").click();
+  await expect(details.locator('[data-field="command"]').filter({ hasText: "upper" }).first()).toBeVisible();
+  // From the keyboard too, in a list that shows itself there.
+  const report = page.locator('[data-step-item="report"]').getByRole("button");
+  await report.focus();
+  await expect.poll(async () => (await box(report)).height).toBeGreaterThan(10);
   await page.keyboard.press("Enter");
-  await expect(details.getByRole("heading", { level: 2 })).toHaveText("report");
+  await expect(details.getByRole("heading", { level: 3 })).toHaveText("report");
   await expect(details.locator('[data-input="counts"]')).toContainText("count, all rows");
 });
 
@@ -122,9 +207,13 @@ test("an_admin_adds_a_pipeline_version_from_git_on_the_pipelines_page", async ({
   await expect(page.locator('[data-field="version-added"]')).toContainText("Added greeting 1.0");
   await expect(form).toHaveCount(0);
   // Listed at once, ready to launch.
-  const added = page.locator('[data-pipeline="greeting"] [data-version="1.0"]');
-  await expect(added).toContainText("greeting-v1");
+  const added = page.locator('[data-pipeline="greeting"]');
+  await expect(added.locator('[data-field="default-version"]')).toHaveText("1.0");
   await expect(added.getByRole("link", { name: "New run" })).toBeVisible();
+  // Its page says who added it, and from where.
+  await added.getByRole("link", { name: "greeting" }).click();
+  await expect(page.locator('[data-field="added"]')).toContainText("by Priya");
+  await expect(page.locator('[data-field="source"]')).toContainText("greeting-v1");
   expect(errors).toEqual([]);
 });
 
@@ -137,7 +226,7 @@ test("a_version_that_cannot_be_fetched_says_why", async ({ page }) => {
   await form.getByLabel("From git").fill(fixture().git_source.replace("greeting-v1", "no-such-tag"));
   await form.getByRole("button", { name: "Add" }).click();
   await expect(form.getByRole("alert")).toContainText("no-such-tag");
-  await expect(page.locator('[data-pipeline="greeting"] [data-version="9.9"]')).toHaveCount(0);
+  await expect(page.locator('[data-field="default-version"]').filter({ hasText: "9.9" })).toHaveCount(0);
 });
 
 test("only_an_admin_sees_how_to_add_a_version", async ({ page }) => {
@@ -146,26 +235,24 @@ test("only_an_admin_sees_how_to_add_a_version", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Add a version" })).toHaveCount(0);
 });
 
-test("a_pipeline_says_what_a_run_needs_in_words", async ({ page }) => {
-  await page.goto("/pipelines");
-  const needs = page.locator('[data-field="needs"]');
-  await expect(needs.filter({ hasText: "sample, reads" }).first()).toHaveText(
-    "A run needs nothing from you. The pipeline has its own samplesheet (columns sample, reads, mode) and prefix, which you can replace.",
-  );
-  await expect(page.locator('[data-pipeline="gated"]').locator(needs)).toHaveText("A run needs data.");
-  await expect(page.locator("main")).not.toContainText("--samplesheet");
-});
-
 test("a_pipeline_and_its_inputs_say_what_they_are", async ({ page }) => {
   const what = "Counts a text, if it is written in capitals.";
   await page.goto("/pipelines");
   await expect(page.locator('[data-pipeline="gated"]')).toContainText(what);
-  // One without a description says nothing in its place.
-  await expect(page.locator('[data-pipeline="fanout"]')).toBeVisible();
-  await expect(page.locator('[data-pipeline="fanout"] [data-field="description"]')).toHaveCount(0);
+  await expect(page.locator('[data-pipeline="fanout"] [data-field="description"]')).toHaveText("No description");
   await page.goto("/pipelines/gated/1.0");
   await expect(page.locator('[data-field="description"]')).toHaveText(what);
   await page.getByRole("link", { name: "New run" }).click();
   await expect(page.locator('[data-field="pipeline-description"]')).toHaveText(what);
   await expect(page.locator('[data-option="data"]')).toContainText("The text to count.");
+});
+
+test("on_a_phone_the_steps_are_a_list_and_not_a_graph", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto("/pipelines/fanout/1.0");
+  await expect(page.locator("[data-step-item]")).toHaveCount(5);
+  await expect(page.locator('[data-field="graph"]')).toBeHidden();
+  await page.locator('[data-step-item="count"]').getByRole("button").click();
+  await expect(page.locator('[data-field="step-details"]').getByRole("heading", { level: 3 })).toHaveText("count");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

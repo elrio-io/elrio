@@ -151,19 +151,22 @@ function PipelineOf({ run: r }: { run: RunSummary }) {
 export function RunList({
   project,
   analysis,
+  pipeline,
   nameOf,
 }: {
   /** Only a project's runs, by its key. */
   project?: string;
   /** Only an analysis's runs, by its number. */
   analysis?: number;
+  /** Only a pipeline's runs, by its name. */
+  pipeline?: string;
   /** A run's name from its ID, where the page knows it. */
   nameOf?: (run: string) => string;
 }) {
-  const { filters: f, order, query, set, setOrder, clear } = useRunFilters();
-  const here = { project, analysis };
+  const { filters: f, order, query, set, setOrder, clear } = useRunFilters(pipeline);
+  const here = { project, analysis, pipeline };
   const everywhere = project === undefined && analysis === undefined;
-  const all: RunQuery = { ...query, ...(everywhere ? {} : here) };
+  const all: RunQuery = { ...query, ...(everywhere ? {} : { project, analysis }) };
   const projects = useFetch("projects", (signal) => listProjects(signal));
   const accounts = useFetch("accounts", (signal) => listAccounts(signal));
   const { list, runs, showMore, busy } = useRuns(all);
@@ -210,7 +213,7 @@ export function RunList({
     to: dayOnly(f.to),
   };
   const applied = (Object.keys(LABEL) as FilterName[])
-    .filter((k) => f[k] && (everywhere || k !== "project"))
+    .filter((k) => f[k] && (everywhere || k !== "project") && (!pipeline || k !== "pipeline"))
     .map((k) => ({
       key: k,
       label: `${LABEL[k]}: ${words[k]}`,
@@ -231,7 +234,8 @@ export function RunList({
     return (
       <Card>
         <p className="text-muted">
-          No runs {project ? "in this project " : analysis ? "in this analysis " : ""}yet.{analysis ? " Add one from its own page, or with elrio runs file." : ""}
+          No runs {project ? "in this project " : analysis ? "in this analysis " : pipeline ? "of this pipeline " : ""}yet.
+          {analysis ? " Add one from its own page, or with elrio runs file." : ""}
         </p>
       </Card>
     );
@@ -252,20 +256,22 @@ export function RunList({
           onChange={(status) => set({ status })}
           options={(Object.keys(STATE) as (keyof typeof STATE)[]).map((s) => ({ value: s, label: n ? `${STATE[s]} (${n[s]})` : STATE[s] }))}
         />
-        <Picker
-          label="Pipeline"
-          none="Any pipeline"
-          value={f.pipeline}
-          onChange={(pipeline) => set({ pipeline, version: "" })}
-          options={pipelines.map((p) => ({ value: p.name, label: p.name }))}
-        />
+        {!pipeline && (
+          <Picker
+            label="Pipeline"
+            none="Any pipeline"
+            value={f.pipeline}
+            onChange={(name) => set({ pipeline: name, version: "" })}
+            options={pipelines.map((p) => ({ value: p.name, label: p.name }))}
+          />
+        )}
         {f.pipeline && (
           <Picker
             label="Version"
             none="Any version"
             value={f.version}
             onChange={(version) => set({ version })}
-            options={(pipelines.find((p) => p.name === f.pipeline)?.versions ?? []).map((v) => ({ value: v, label: v }))}
+            options={(pipelines.find((p) => p.name === f.pipeline)?.versions ?? []).map((v) => ({ value: v.version, label: v.version }))}
           />
         )}
         {everywhere && (
@@ -343,11 +349,11 @@ export function RunList({
               },
               {
                 key: "pipeline",
-                label: "Pipeline",
-                width: 1.4,
+                label: pipeline ? "Version" : "Pipeline",
+                width: pipeline ? 0.8 : 1.4,
                 cell: (r) => (
                   <span data-field="pipeline" className="block wrap-anywhere text-ink-2">
-                    <PipelineOf run={r} />
+                    {pipeline ? (r.pipeline_version?.version ?? "draft") : <PipelineOf run={r} />}
                   </span>
                 ),
               },

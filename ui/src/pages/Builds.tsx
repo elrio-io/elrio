@@ -3,7 +3,7 @@
 // any run. The list, newest first, and one build's page with its record and
 // its log, followed while it runs.
 import { Link, useParams } from "react-router";
-import { getBuild, listBuilds, listAccounts, type BuildState, type BuildView } from "../api/client";
+import { getBuild, listBuilds, listAccounts, type BuildView } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
 import { Loading, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
@@ -11,15 +11,9 @@ import { NotUpdating } from "../components/NotUpdating";
 import { Badge } from "../components/ui/Badge";
 import { Card } from "../components/ui/Card";
 import { PageHeader } from "../components/ui/PageHeader";
-import { bytes, day, duration, who, type Tone } from "../lib/format";
-
-const STATE: Record<BuildState, { words: string; tone: Tone }> = {
-  waiting: { words: "Waiting", tone: "wait" },
-  building: { words: "Building", tone: "run" },
-  succeeded: { words: "Built", tone: "ok" },
-  failed: { words: "Failed", tone: "bad" },
-  lost: { words: "Lost", tone: "warn" },
-};
+import { Facts } from "../components/ui/Facts";
+import { BUILD_STATE, buildRunning, buildTook } from "../lib/builds";
+import { bytes, day, who } from "../lib/format";
 
 /** What a build made an image for, such as "toy: repeat". */
 function what(b: BuildView): string {
@@ -27,24 +21,15 @@ function what(b: BuildView): string {
   return b.pipeline ? `${b.pipeline}: ${steps}` : steps;
 }
 
-function took(b: BuildView): string | undefined {
-  if (b.started_ms == null) return undefined;
-  return duration((b.finished_ms ?? Date.now()) - b.started_ms);
-}
-
-function running(b: BuildView): boolean {
-  return b.state === "waiting" || b.state === "building";
-}
-
 export function Builds() {
   const builds = useFetch("builds", (signal) => listBuilds(signal));
   const accounts = useFetch("accounts", (signal) => listAccounts(signal));
   const all = builds.data ?? [];
-  useInterval(builds.poll, 2000, all.some(running));
+  useInterval(builds.poll, 2000, all.some(buildRunning));
   const names = accounts.data ?? [];
   return (
     <section className="grid gap-4">
-      <PageHeader title="Builds" facts={builds.data ? [`${all.filter(running).length} running`] : []} />
+      <PageHeader title="Builds" facts={builds.data ? [`${all.filter(buildRunning).length} running`] : []} />
       <p className="max-w-prose text-ink-2">
         Each build turns a step's package list, its pixi.toml and pixi.lock, into a container image. A run never builds: it uses images
         built here.
@@ -63,12 +48,12 @@ export function Builds() {
                     {what(b)}
                   </Link>
                   <span data-field="build-state">
-                    <Badge tone={STATE[b.state].tone}>{STATE[b.state].words}</Badge>
+                    <Badge tone={BUILD_STATE[b.state].tone}>{BUILD_STATE[b.state].words}</Badge>
                   </span>
                   <span className="text-xs text-muted">{day(b.requested_ms)}</span>
                 </div>
                 <p className="text-sm text-ink-2">
-                  {[who(b.asked_by, names) && `asked by ${who(b.asked_by, names)}`, b.host && `on ${b.host}`, took(b) && `took ${took(b)}`]
+                  {[who(b.asked_by, names) && `asked by ${who(b.asked_by, names)}`, b.host && `on ${b.host}`, buildTook(b) && `took ${buildTook(b)}`]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>
@@ -87,13 +72,13 @@ export function Build() {
   const got = useFetch(`build:${build}`, (signal) => getBuild(build, signal));
   const accounts = useFetch("accounts", (signal) => listAccounts(signal));
   const b = got.data?.build;
-  useInterval(got.poll, 2000, b !== undefined && running(b));
+  useInterval(got.poll, 2000, b !== undefined && buildRunning(b));
   const names = accounts.data ?? [];
   const facts: [string, string | undefined, string][] = b
     ? [
         ["Asked by", who(b.asked_by, names), "build-asked-by"],
         ["Built on", b.host ?? undefined, "build-host"],
-        ["Took", took(b), "build-took"],
+        ["Took", buildTook(b), "build-took"],
         ["Processor", b.platform, "build-platform"],
         ["Image", b.image ?? undefined, "build-image"],
         ["Size in the store", b.size != null ? bytes(b.size) : undefined, "build-size"],
@@ -110,7 +95,7 @@ export function Build() {
         badge={
           b && (
             <span data-field="build-state">
-              <Badge tone={STATE[b.state].tone}>{STATE[b.state].words}</Badge>
+              <Badge tone={BUILD_STATE[b.state].tone}>{BUILD_STATE[b.state].words}</Badge>
             </span>
           )
         }
@@ -125,18 +110,11 @@ export function Build() {
             </p>
           )}
           <Card title="The build">
-            <dl className="grid gap-2 text-sm">
-              {facts
+            <Facts
+              facts={facts
                 .filter(([, v]) => v)
-                .map(([k, v, field]) => (
-                  <div key={k} className="grid gap-0.5 sm:grid-cols-4 sm:gap-4">
-                    <dt className="text-muted">{k}</dt>
-                    <dd data-field={field} className="min-w-0 break-all font-mono text-ink sm:col-span-3">
-                      {v}
-                    </dd>
-                  </div>
-                ))}
-            </dl>
+                .map(([label, v, field]) => ({ label, field, value: <span className="font-mono">{v}</span> }))}
+            />
           </Card>
           <Card title="Log" flush>
             <pre data-field="build-log" className="max-h-96 overflow-auto p-4 font-mono text-xs whitespace-pre-wrap text-ink">

@@ -91,6 +91,12 @@ starts a run.
 To start a run, press New run, above the list of runs or on a pipeline's page. The form
 names the columns that the pipeline's samplesheet needs, and the values each may have.
 
+To learn about a pipeline first, open it on the Pipelines page. Its page shows what a run
+needs, who added the version and from which folder or git tag, and what each step reads,
+makes and runs. Runs, Versions and Images have tabs of their own. If elrio still has to
+build an image for a step, the Images tab says so and has a Build images button. A run
+waits for its images, so building them earlier lets the run start at once.
+
 The form takes files from the computer that elrio runs on. Type a path, such as
 `~/batch-3/samples.csv`, or press Browse, which starts in your home folder. Nothing is
 uploaded. elrio reads each of these files whole to check it, and again when the run

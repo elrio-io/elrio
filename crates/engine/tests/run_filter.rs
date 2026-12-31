@@ -189,8 +189,14 @@ async fn runs_are_found_by_pipeline_version_starter_and_date_together() {
         json!({
             // The version that was run last comes first.
             "pipelines": [
-                {"name": "rnaseq", "versions": ["1.0", "draft", "1.1"]},
-                {"name": "variants", "versions": ["draft"]},
+                {"name": "rnaseq", "versions": [
+                    {"version": "1.0", "runs": 2, "last_ms": 600},
+                    {"version": "draft", "runs": 1, "last_ms": 300},
+                    {"version": "1.1", "runs": 1, "last_ms": 200},
+                ]},
+                {"name": "variants", "versions": [
+                    {"version": "draft", "runs": 1, "last_ms": 400},
+                ]},
             ],
             // An agent is one, whoever it acted for.
             "started_by": [

@@ -80,7 +80,17 @@ pub struct RunPipeline {
     pub name: String,
     /// The versions that were run, the one run last first; `draft` for files
     /// that were not a version in the catalogue.
-    pub versions: Vec<String>,
+    pub versions: Vec<RunVersion>,
+}
+
+/// A version that was run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunVersion {
+    pub version: String,
+    /// How many runs it has had.
+    pub runs: i64,
+    /// When the last of them started, in milliseconds since the Unix epoch.
+    pub last_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -289,12 +299,13 @@ impl RunFilter {
         q
     }
 
-    /// The pipelines and versions that were run: name, version.
+    /// The pipelines and versions that were run: name, version, how many
+    /// times, and when last.
     pub(crate) fn pipelines(&self) -> Query {
         let mut q = Query::default();
         let from = self.conditions(&mut q, false);
         q.sql = format!(
-            "SELECT {PIPELINE}, {VERSION} FROM {STARTS} {from} AND {PIPELINE} IS NOT NULL \
+            "SELECT {PIPELINE}, {VERSION}, count(*), max(s.ts_ms) FROM {STARTS} {from} AND {PIPELINE} IS NOT NULL \
              GROUP BY 1, 2 ORDER BY 1, max(s.seq) DESC"
         );
         q
