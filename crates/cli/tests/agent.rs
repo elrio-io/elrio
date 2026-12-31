@@ -3273,8 +3273,8 @@ fn s3_folder() -> Option<String> {
 fn s3_folder_of(objects: &[(&str, &[u8])]) -> Option<String> {
     use futures::{StreamExt, TryStreamExt};
     use object_store::{ObjectStoreExt, PutPayload, path::Path as ObjPath};
-    std::env::var_os("ELRIO_TEST_S3")?;
-    let base = std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into());
+    // With ELRIO_TEST_S3 only.
+    let base = testkit::s3_base()?;
     let bucket = base
         .trim_start_matches("s3://")
         .split('/')

@@ -39,6 +39,8 @@ pub enum Answer {
     Events(&'static [&'static str]),
     /// The stored bytes.
     Bytes,
+    /// The stored bytes with the file's own type, or `415`.
+    Shown,
     /// Bytes, or a redirect to a signed link.
     Download,
     /// The OpenAPI document itself.
@@ -282,12 +284,29 @@ pub const ENDPOINTS: &[Endpoint] = &[
         answer: Answer::Bytes,
     },
     Endpoint {
+        id: "view_file",
+        method: Method::Get,
+        body: None,
+        path: "/api/v1/files/{digest}/view",
+        summary: "A picture or an HTML report as itself, sealed off: for a frame or an image in a page, with no login and no access to elrio (ARCHITECTURE.md §15.3). `400` when a browser opens it as a whole page, and `415` for any other file",
+        params: &[DIGEST],
+        answer: Answer::Shown,
+    },
+    Endpoint {
         id: "download",
         method: Method::Get,
         body: None,
         path: "/api/v1/files/{digest}/download",
         summary: "A stored file to save: a redirect to a 15-minute signed S3 link, or the file",
-        params: &[DIGEST],
+        params: &[
+            DIGEST,
+            Param {
+                name: "name",
+                place: In::Query,
+                kind: "string",
+                about: "What to save it as; its fingerprint by default",
+            },
+        ],
         answer: Answer::Download,
     },
     Endpoint {
@@ -899,6 +918,14 @@ pub fn openapi() -> Value {
                 "application/octet-stream": { "schema": { "type": "string", "contentMediaType": "application/octet-stream" } },
                 "application/json": { "schema": schema_ref("FolderListing") },
             } } })
+            }
+            Answer::Shown => {
+                let as_is = json!({ "schema": { "type": "string" } });
+                json!({
+                    "200": { "description": "The file, with its own type, sealed off", "content": { "text/html": as_is, "image/*": as_is } },
+                    "400": error,
+                    "415": error,
+                })
             }
             Answer::Download => json!({
                 "200": { "description": "The stored bytes, from a local store", "content": { "application/octet-stream": { "schema": { "type": "string", "contentMediaType": "application/octet-stream" } } } },

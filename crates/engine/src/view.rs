@@ -2,17 +2,18 @@
 //! liveness and live readings folded into views. `elrio status`,
 //! `elrio watch`, `elrio logs` and the API all read runs through it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use core_types::Digest;
 use core_types::event::{
     Event, FailureReason, LoggedEvent, MachineFault, ReclaimNotice, RunFailure, RunStatus,
     SkipReason, SourceFailure,
 };
+use core_types::identity::ExecutorLock;
 use core_types::ids::{AttemptId, RunId};
 use core_types::logs::SavedLog;
 use core_types::manifest::{Tree, TreeEntry};
-use core_types::spec::{OutputKind, Resources};
+use core_types::spec::{OutputKind, ParamValue, Resources};
 use core_types::usage::{Reading, Usage};
 use futures::{StreamExt, TryStreamExt};
 use schemars::JsonSchema;
@@ -187,6 +188,9 @@ pub struct StepView {
     /// Its outputs, read from the manifest by [`load_outputs`]; empty until
     /// then.
     pub outputs: Vec<OutputView>,
+    /// The software that made them, read with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<Program>,
     pub attempts: Vec<AttemptView>,
     /// When its latest attempt, or a failure without one, ended.
     pub ended_ms: Option<i64>,
@@ -212,6 +216,7 @@ impl StepView {
             task_hash: None,
             manifest: None,
             reused_from: None,
+            program: None,
             outputs: Vec::new(),
             attempts: Vec::new(),
             ended_ms: None,
@@ -256,9 +261,63 @@ pub fn ran_ms(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OutputView {
     pub name: String,
+    /// What the step called the file or folder, such as `volcano.png`.
+    #[serde(default)]
+    pub file_name: String,
     pub digest: Digest,
     pub size: u64,
     pub kind: OutputKind,
+    /// Whether another step of the run read it, or a file in it. What no
+    /// step read is an end result of the run, once the run has succeeded.
+    #[serde(default)]
+    pub read_by_a_step: bool,
+}
+
+/// A file or folder that went into a run from outside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SourceView {
+    /// The name the pipeline gives it, such as `genome`; for a file that a
+    /// samplesheet names, `<samplesheet>/<row>/<column>/<number>`.
+    pub name: String,
+    /// Where it was read from: a path or an `s3://` address.
+    pub location: String,
+    /// The run's own copy of it, once it has one.
+    pub digest: Option<Digest>,
+    pub size: Option<u64>,
+}
+
+/// The software that a task ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Program {
+    Container {
+        /// The image's ID, which names exactly this software.
+        image_digest: String,
+        /// A name for it, such as `salmon:1.10`, where a version in the
+        /// catalogue names this exact image.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
+        platform: String,
+    },
+    /// Whatever was installed on the machine.
+    Process,
+}
+
+impl Program {
+    /// The software in `lock`, with the names that `names` gives images.
+    pub fn of(lock: &ExecutorLock, names: &BTreeMap<String, String>) -> Self {
+        match lock {
+            ExecutorLock::Container {
+                image_digest,
+                platform,
+            } => Self::Container {
+                image: names.get(image_digest).cloned(),
+                image_digest: image_digest.clone(),
+                platform: platform.clone(),
+            },
+            ExecutorLock::Process {} => Self::Process,
+        }
+    }
 }
 
 /// A folder output's entries, as the API lists them.
@@ -467,6 +526,14 @@ pub struct RunView {
     /// Where each samplesheet was read from, by samplesheet.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub samplesheets: BTreeMap<String, String>,
+    /// Every file it read from outside, by name.
+    #[serde(default)]
+    pub sources: Vec<SourceView>,
+    /// Each step's settings, read from the manifests by [`load_outputs`]; a
+    /// step with no result yet is not here. One that is not the same in
+    /// every task of the step is null.
+    #[serde(default)]
+    pub settings: BTreeMap<String, BTreeMap<String, Option<ParamValue>>>,
 }
 
 impl RunView {
@@ -711,6 +778,8 @@ impl RunFold {
                 approved_by: None,
                 pipeline_version: None,
                 samplesheets: BTreeMap::new(),
+                sources: Vec::new(),
+                settings: BTreeMap::new(),
             },
             states: BTreeMap::new(),
             step_of: BTreeMap::new(),
@@ -765,13 +834,27 @@ impl RunFold {
                 v.plan_hash = Some(*plan_hash);
                 v.started_ms = Some(e.ts_ms);
                 v.inputs.total = bindings.len();
+                v.sources = bindings
+                    .iter()
+                    .map(|(name, location)| SourceView {
+                        name: name.to_string(),
+                        location: location.clone(),
+                        digest: None,
+                        size: None,
+                    })
+                    .collect();
             }
             Event::SourceMirrored {
                 source,
+                digest,
                 size,
                 fetched,
                 ..
             } => {
+                if let Some(s) = v.sources.iter_mut().find(|s| s.name == source.as_str()) {
+                    s.digest = Some(*digest);
+                    s.size = Some(*size);
+                }
                 v.inputs.copied += 1;
                 v.inputs.copied_bytes += size;
                 if *fetched {
@@ -1076,7 +1159,92 @@ impl RunFold {
 /// How many manifests are read at once.
 const MANIFESTS_AT_ONCE: usize = 32;
 
-/// Reads each committed or reused step's outputs from its manifest.
+/// An output of a step in a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Made<'a> {
+    step: &'a str,
+    group: &'a str,
+    output: &'a str,
+}
+
+/// Which outputs of a run another step of it read. The history has only the
+/// fingerprints of what a step read, and two files may have the same one: an
+/// empty list of warnings, say. Where that leaves a doubt, an output counts
+/// as not read, because a result that is missing from a run's end results is
+/// worse than one too many.
+#[derive(Default)]
+struct Uses<'a> {
+    readers: BTreeMap<Digest, BTreeSet<&'a str>>,
+    makers: BTreeMap<Digest, BTreeSet<Made<'a>>>,
+    /// What came from outside the run.
+    outside: BTreeSet<Digest>,
+}
+
+impl<'a> Uses<'a> {
+    /// Whether a step read a file that is no input of the run and no whole
+    /// output: it is in a folder.
+    fn unexplained(&self) -> bool {
+        self.readers.keys().any(|d| self.is_unexplained(d))
+    }
+
+    fn is_unexplained(&self, d: &Digest) -> bool {
+        !self.outside.contains(d) && self.others_made(d).is_empty()
+    }
+
+    /// The outputs with these bytes that a step other than their own read. A
+    /// step that gives back the file it read does not make its own result
+    /// one that a step reads.
+    fn others_made(&self, d: &Digest) -> Vec<Made<'a>> {
+        let (Some(readers), Some(makers)) = (self.readers.get(d), self.makers.get(d)) else {
+            return Vec::new();
+        };
+        makers
+            .iter()
+            .filter(|m| readers.iter().any(|r| *r != m.step))
+            .copied()
+            .collect()
+    }
+
+    /// Counts a folder as the maker of the unexplained files in it.
+    fn add_folders<'f>(&mut self, folders: impl Iterator<Item = (Made<'a>, &'f [TreeEntry])>) {
+        let mut found: BTreeMap<Digest, BTreeSet<Made<'a>>> = BTreeMap::new();
+        for (made, files) in folders {
+            for f in files {
+                if self.readers.contains_key(&f.digest) && self.is_unexplained(&f.digest) {
+                    found.entry(f.digest).or_default().insert(made);
+                }
+            }
+        }
+        for (digest, makers) in found {
+            self.makers.entry(digest).or_default().extend(makers);
+        }
+    }
+
+    fn read(&self) -> BTreeSet<Made<'a>> {
+        let mut read = BTreeSet::new();
+        let mut doubtful = Vec::new();
+        for digest in self.readers.keys() {
+            let could_be = self.others_made(digest);
+            let kinds: BTreeSet<_> = could_be.iter().map(|m| (m.group, m.output)).collect();
+            if kinds.len() == 1 && !self.outside.contains(digest) {
+                read.extend(could_be);
+            } else {
+                doubtful.extend(could_be);
+            }
+        }
+        // The same output of another sample settles it.
+        let settled: BTreeSet<_> = read.iter().map(|m| (m.group, m.output)).collect();
+        read.extend(
+            doubtful
+                .into_iter()
+                .filter(|m| settled.contains(&(m.group, m.output))),
+        );
+        read
+    }
+}
+
+/// Reads each committed or reused step's outputs, and what it ran with, from
+/// its manifest.
 pub async fn load_outputs(
     engine: &crate::run::Engine,
     view: &mut RunView,
@@ -1090,14 +1258,87 @@ pub async fn load_outputs(
         .buffer_unordered(MANIFESTS_AT_ONCE)
         .try_collect()
         .await?;
-    for s in view.steps.values_mut() {
+    let locks = manifests.values().map(|m| &m.identity.env_lock.executor);
+    let names = engine.image_names(locks).await?;
+    let mut uses = Uses::default();
+    let mut folders = Vec::new();
+    for v in &view.sources {
+        uses.outside.extend(v.digest);
+    }
+    for (name, s) in &view.steps {
         let Some(m) = s.manifest.and_then(|m| manifests.get(&m)) else {
             continue;
         };
+        for item in m.identity.inputs.values().flat_map(|i| &i.items) {
+            uses.readers.entry(item.digest).or_default().insert(name);
+        }
+        for (output, o) in &m.outputs {
+            let made = Made {
+                step: name,
+                group: &s.group,
+                output: output.as_str(),
+            };
+            uses.makers.entry(o.digest).or_default().insert(made);
+            if o.kind == OutputKind::Dir {
+                folders.push((o.digest, made));
+            }
+        }
+        let settings = view.settings.entry(s.group.clone());
+        let first = matches!(settings, std::collections::btree_map::Entry::Vacant(_));
+        let settings = settings.or_default();
+        for (p, value) in &m.identity.params {
+            let new = first.then(|| value.clone());
+            let known = settings.entry(p.to_string()).or_insert(new);
+            if known.as_ref() != Some(value) {
+                *known = None;
+            }
+        }
+        // One that this task has not, but others have, varies too.
+        for (p, known) in &mut *settings {
+            if !m.identity.params.keys().any(|k| k.as_str() == p) {
+                *known = None;
+            }
+        }
+    }
+    // A step may read one file of a folder, which only the folder's listing
+    // tells. Each comes from S3, so they are read only when a step read a
+    // file that nothing else explains, and once the run has succeeded, when
+    // its page lists its end results.
+    if view.state == RunState::Succeeded && uses.unexplained() {
+        let ids: Vec<(usize, Digest)> = folders.iter().map(|(d, _)| *d).enumerate().collect();
+        let listed: Vec<(usize, Vec<TreeEntry>)> = futures::stream::iter(ids)
+            .map(async |(i, folder)| {
+                Ok::<_, EngineError>((i, files_in(engine, run, folder).await?))
+            })
+            .buffer_unordered(MANIFESTS_AT_ONCE)
+            .try_collect()
+            .await?;
+        uses.add_folders(
+            listed
+                .iter()
+                .filter_map(|(i, files)| Some((folders.get(*i)?.1, files.as_slice()))),
+        );
+    }
+    let read: BTreeSet<(String, String)> = uses
+        .read()
+        .into_iter()
+        .map(|m| (m.step.to_owned(), m.output.to_owned()))
+        .collect();
+    for (step, s) in &mut view.steps {
+        let Some(m) = s.manifest.and_then(|m| manifests.get(&m)) else {
+            continue;
+        };
+        s.program = Some(Program::of(&m.identity.env_lock.executor, &names));
         s.outputs = m
             .outputs
             .iter()
             .map(|(name, o)| OutputView {
+                read_by_a_step: read.contains(&(step.clone(), name.to_string())),
+                file_name: m
+                    .identity
+                    .outputs
+                    .get(name)
+                    .map_or_else(|| name.to_string(), |d| last_part(d.path.as_str())),
                 name: name.to_string(),
                 digest: o.digest,
                 size: o.size,
@@ -1108,19 +1349,73 @@ pub async fn load_outputs(
     Ok(())
 }
 
-/// Whether a stored file is a folder output and how big it is, from the
-/// manifests of the steps that made it. A file no step made, such as a
+/// The file or folder that a path ends in.
+pub(crate) fn last_part(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
+}
+
+async fn read_tree(store: &dyn cas::BlobStore, digest: Digest) -> Result<Tree, EngineError> {
+    let bytes = store.read_verified(&digest).await?;
+    serde_json::from_slice(&bytes).map_err(|e| EngineError::InvalidManifest {
+        digest,
+        message: format!("not a folder listing: {e}"),
+    })
+}
+
+/// Every file and folder in a folder output, at any depth.
+async fn files_in(
+    engine: &crate::run::Engine,
+    run: RunId,
+    folder: Digest,
+) -> Result<Vec<TreeEntry>, EngineError> {
+    let mut found = Vec::new();
+    let mut to_read = vec![folder];
+    // A level at a time, several folders at once: each comes from S3.
+    while !to_read.is_empty() {
+        let blobs = engine.run_blobs(run);
+        let level: Vec<Tree> = futures::stream::iter(std::mem::take(&mut to_read))
+            .map(|next| read_tree(blobs.as_ref(), next))
+            .buffered(MANIFESTS_AT_ONCE)
+            .try_collect()
+            .await?;
+        for e in level.into_iter().flat_map(|t| t.entries) {
+            if e.kind == OutputKind::Dir {
+                to_read.push(e.digest);
+            }
+            found.push(e);
+        }
+    }
+    Ok(found)
+}
+
+/// Whether a stored file is a folder and how big it is, from what the steps
+/// that made it say of their outputs, and of what is in their folders. A file no step made, such as a
 /// source input, is a plain file of unrecorded size.
 pub async fn file_kind(
     engine: &crate::run::Engine,
     digest: Digest,
 ) -> Result<FileKind, EngineError> {
+    let mut folders = Vec::new();
     for p in engine.provenance(digest, false).await?.producers {
         let manifest = engine.manifest_in(p.run_id, &p.manifest).await?;
         if let Some(o) = manifest.outputs.values().find(|o| o.digest == digest) {
             return Ok(FileKind {
                 kind: o.kind,
                 size: Some(o.size),
+            });
+        }
+        let dirs = manifest.outputs.values();
+        folders.extend(
+            dirs.filter(|o| o.kind == OutputKind::Dir)
+                .map(|o| (p.run_id, o.digest)),
+        );
+    }
+    for (run, folder) in folders {
+        let inside = files_in(engine, run, folder).await?;
+        if let Some(e) = inside.into_iter().find(|e| e.digest == digest) {
+            return Ok(FileKind {
+                kind: e.kind,
+                size: Some(e.size),
             });
         }
     }
@@ -1135,15 +1430,7 @@ pub async fn list_folder(
     engine: &crate::run::Engine,
     digest: Digest,
 ) -> Result<FolderListing, EngineError> {
-    let bytes = engine
-        .store_for(digest)
-        .await?
-        .read_verified(&digest)
-        .await?;
-    let tree: Tree = serde_json::from_slice(&bytes).map_err(|e| EngineError::InvalidManifest {
-        digest,
-        message: format!("not a folder listing: {e}"),
-    })?;
+    let tree = read_tree(engine.store_for(digest).await?.as_ref(), digest).await?;
     Ok(FolderListing {
         digest,
         entries: tree.entries,
@@ -1276,5 +1563,74 @@ mod tests {
         );
         assert_eq!(split_name("report"), ("report".into(), None));
         assert_eq!(split_name("odd[name"), ("odd[name".into(), None));
+    }
+
+    fn d(name: &str) -> Digest {
+        Digest::of_blob(name.as_bytes())
+    }
+
+    fn made<'a>(step: &'a str, output: &'a str) -> Made<'a> {
+        Made {
+            step,
+            group: step.split('[').next().unwrap(),
+            output,
+        }
+    }
+
+    fn uses<'a>(makers: &[(Made<'a>, &str)], readers: &[(&'a str, &str)]) -> Uses<'a> {
+        let mut u = Uses::default();
+        for (m, file) in makers {
+            u.makers.entry(d(file)).or_default().insert(*m);
+        }
+        for (step, file) in readers {
+            u.readers.entry(d(file)).or_default().insert(step);
+        }
+        u
+    }
+
+    #[test]
+    fn a_result_with_the_bytes_of_a_file_that_was_read_is_still_an_end_result() {
+        // `c` read the empty file of `a`, or that of `b`: nobody can tell.
+        let u = uses(
+            &[(made("a", "warnings"), ""), (made("b", "rejected"), "")],
+            &[("c", "")],
+        );
+        assert!(u.read().is_empty());
+        // Nor can it be told from an empty input of the run.
+        let mut u = uses(&[(made("b", "rejected"), "")], &[("a", "")]);
+        u.outside.insert(d(""));
+        assert!(u.read().is_empty());
+    }
+
+    #[test]
+    fn samples_with_the_same_bytes_are_read_alike() {
+        let (one, two) = (made("trim[1]", "reads"), made("trim[2]", "reads"));
+        // Both gave the same bytes, and only one name could be meant.
+        let u = uses(&[(one, "x"), (two, "x")], &[("align[1]", "x")]);
+        assert_eq!(u.read(), BTreeSet::from([one, two]));
+        // The other sample shows that this output is read.
+        let u = uses(
+            &[(one, "x"), (two, ""), (made("qc", "notes"), "")],
+            &[("align[1]", "x"), ("align[2]", "")],
+        );
+        assert_eq!(u.read(), BTreeSet::from([one, two]));
+    }
+
+    #[test]
+    fn folders_are_listed_only_for_a_file_that_nothing_else_explains() {
+        let folder = made("split", "parts");
+        let mut u = uses(&[(folder, "tree")], &[("join", "tree")]);
+        assert!(!u.unexplained());
+        u.readers.insert(d("part 1"), BTreeSet::from(["count"]));
+        assert!(u.unexplained());
+        let part = TreeEntry {
+            name: "part1".into(),
+            kind: OutputKind::File,
+            executable: false,
+            digest: d("part 1"),
+            size: 1,
+        };
+        u.add_folders([(folder, std::slice::from_ref(&part))].into_iter());
+        assert_eq!(u.read(), BTreeSet::from([folder]));
     }
 }

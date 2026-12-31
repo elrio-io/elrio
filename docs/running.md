@@ -46,10 +46,31 @@ elrio serve --allow-launch
 
 Open http://127.0.0.1:8080. If another program uses that port, choose one with
 `--listen 127.0.0.1:8090`, or set `ELRIO_PORT=8090` where your agent's app starts elrio.
-You can see every run, open any step, read its log, and
-download its files. The list starts with the newest 50 runs. A button below them shows
-older ones, and the filters, such as Failed, look through every run. Each file has a page that shows which script, settings and inputs
-made it, and says so if that run was rejected. Pages update by themselves, within about two seconds.
+You can see every run, open any step, and read its log. The list starts with the newest 50 runs. A button below them shows
+older ones, and the filters, such as Failed, look through every run. Pages update by themselves, within about two seconds.
+
+The page of a run that succeeded starts with its results: the files that no later step
+read, such as a table of genes or a plot. "Every file" adds the ones in between, such
+as trimmed reads. Further down it lists what went into the run: its inputs, and each
+step's settings and software.
+
+A file opens on a page of its own. Pictures, tables and HTML reports are shown there,
+and the page says which step, settings, software and inputs made the file, and whether
+that run was rejected. Of a long table you see the first 1,000 rows, and a
+file that doesn't fit into columns exactly is shown as text. PDFs and other
+kinds have to be downloaded.
+
+A report such as MultiQC's contains code, and whoever wrote the code could use it to act
+in your name. elrio therefore shows a report sealed off: its charts work, but it can't
+reach your login or anything else in elrio. In Chrome and Edge from version 152 it can't
+reach the internet either. Firefox and Safari have no setting that stops every way out,
+so there, and in older versions of Chrome and Edge, a report written to do harm could
+still pass on what is in the report itself. If a report loads something from a website,
+that part stays blank. Download the report to see it whole.
+
+If you accept a second run in an analysis, the page tells you that one is already
+accepted, because somebody who takes the accepted results can't tell which of the two to
+use. You can still accept both, for example one for each batch.
 
 Without `--allow-launch` the pages only show things. That is the default so that you
 can leave the pages open, or show them to others, without worrying that somebody

@@ -52,6 +52,19 @@ pub fn toytool_path_var() -> String {
         .to_string()
 }
 
+/// The bucket for tests that need S3, with `ELRIO_TEST_S3`; `None` without
+/// it. Fails unless `AWS_ENDPOINT_URL` says where the imitation of S3 is:
+/// without it, the tests would send their requests to the real AWS.
+pub fn s3_base() -> Option<String> {
+    std::env::var_os("ELRIO_TEST_S3")?;
+    assert!(
+        std::env::var_os("AWS_ENDPOINT_URL").is_some_and(|v| !v.is_empty()),
+        "ELRIO_TEST_S3 is set and AWS_ENDPOINT_URL is not, so this test would use the real AWS. \
+         Set it to LocalStack's address (CLAUDE.md, \"S3 tests\")."
+    );
+    Some(std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into()))
+}
+
 /// The Postgres server tests use: `ELRIO_TEST_PG_URL`, or the one `elrio db up`
 /// starts.
 pub fn pg_server_url() -> String {

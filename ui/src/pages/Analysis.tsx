@@ -25,6 +25,7 @@ import { useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
 import { Badge } from "../components/ui/Badge";
+import { Banner } from "../components/ui/Banner";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Field, inputClass } from "../components/ui/Field";
@@ -162,6 +163,7 @@ export function Analysis() {
   const a = view.data;
   if (!a) return <Loading />;
   const projectName = a.project ? (projects.data?.find((p) => p.key === a.project)?.name ?? a.project) : undefined;
+  const accepted = a.runs.filter((r) => r.verdict?.verdict.type === "accepted");
   const facts = [
     a.project ? (
       <span>
@@ -192,6 +194,15 @@ export function Analysis() {
             projects.reload();
           }}
         />
+      )}
+      {accepted.length > 1 && (
+        <Banner
+          tone="warn"
+          title={`${accepted.length} runs are accepted: ${accepted.map(runName).join(", ")}`}>
+          <p data-field="several-accepted" className="px-4 py-2.5">
+            Someone who takes the accepted results from here can't tell which to use. If a newer run replaces an older one, mark the older one as superseded on its page.
+          </p>
+        </Banner>
       )}
       <Card title="Runs" flush>
         <ScrollTable

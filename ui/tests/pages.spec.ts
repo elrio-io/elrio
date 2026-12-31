@@ -10,15 +10,23 @@ async function pages(): Promise<[string, string][]> {
     steps: Record<string, { outputs: { digest: string }[] }>;
   };
   const file = view.steps["count"]?.outputs[0]?.digest ?? "";
+  const plots = (await (await fetch(`${f.url}/api/v1/runs/plots-1`)).json()) as {
+    steps: Record<string, { name: string; outputs: { file_name: string; digest: string }[] }>;
+  };
+  const kinds = Object.values(plots.steps).flatMap((s) =>
+    s.outputs.map((o): [string, string] => [`the file ${o.file_name}`, `/files/${o.digest}?run=plots-1&step=${s.name}`]),
+  );
   return [
     ["runs", "/"],
     ["a run", `/runs/${f.runs.ok}`],
+    ["a run with every kind of result", "/runs/plots-1"],
     ["a failed run", `/runs/${f.runs.failed}`],
     ["a lost run", `/runs/${f.runs.lost}`],
     ["a fanned-out run", `/runs/${f.runs.fanout}`],
     ["a step", `/runs/${f.runs.ok}/steps/repeat`],
     ["a sample's step", `/runs/${f.runs.fanout}/steps/count/alpha`],
     ["a file", `/files/${file}`],
+    ...kinds,
     ["pipelines", "/pipelines"],
     ["a pipeline", "/pipelines/fanout/1.0"],
     ["a pipeline with a decision", "/pipelines/gated/1.0"],
@@ -51,6 +59,9 @@ test("every_page_opens_from_its_own_address_with_no_errors_and_passes_the_access
       results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`),
       name,
     ).toEqual([]);
+    // The report tries what it may not do, and the browser says so
+    // (results.spec.ts).
+    if (name === "the file report.html") errors.length = 0;
     expect(errors, name).toEqual([]);
   }
 });

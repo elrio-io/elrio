@@ -3510,11 +3510,21 @@
           "digest": {
             "$ref": "#/components/schemas/Digest"
           },
+          "file_name": {
+            "default": "",
+            "description": "What the step called the file or folder, such as `volcano.png`.",
+            "type": "string"
+          },
           "kind": {
             "$ref": "#/components/schemas/OutputKind"
           },
           "name": {
             "type": "string"
+          },
+          "read_by_a_step": {
+            "default": false,
+            "description": "Whether another step of the run read it, or a file in it. What no\nstep read is an end result of the run, once the run has succeeded.",
+            "type": "boolean"
           },
           "size": {
             "format": "uint64",
@@ -3969,8 +3979,22 @@
           "executor": {
             "$ref": "#/components/schemas/ExecutorLock"
           },
+          "file_name": {
+            "description": "What the step called the file, such as `volcano.png`; absent for one\ninside a folder output, or for a manifest.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "hermetic": {
             "type": "boolean"
+          },
+          "image": {
+            "description": "A name for the container image, such as `salmon:1.10`, where a\nversion in the catalogue names this exact image.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "inputs": {
             "additionalProperties": false,
@@ -4047,6 +4071,52 @@
           "reused_by"
         ],
         "type": "object"
+      },
+      "Program": {
+        "description": "The software that a task ran.",
+        "oneOf": [
+          {
+            "properties": {
+              "image": {
+                "description": "A name for it, such as `salmon:1.10`, where a version in the\ncatalogue names this exact image.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "image_digest": {
+                "description": "The image's ID, which names exactly this software.",
+                "type": "string"
+              },
+              "platform": {
+                "type": "string"
+              },
+              "type": {
+                "const": "container",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "image_digest",
+              "platform"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Whatever was installed on the machine.",
+            "properties": {
+              "type": {
+                "const": "process",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "ProjectFolder": {
         "description": "An S3 folder that only its project's members may browse or launch on.",
@@ -5311,6 +5381,32 @@
             "description": "Where each samplesheet was read from, by samplesheet.",
             "type": "object"
           },
+          "settings": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ParamValue"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "default": {},
+            "description": "Each step's settings, read from the manifests by [`load_outputs`]; a\nstep with no result yet is not here. One that is not the same in\nevery task of the step is null.",
+            "type": "object"
+          },
+          "sources": {
+            "default": [],
+            "description": "Every file it read from outside, by name.",
+            "items": {
+              "$ref": "#/components/schemas/SourceView"
+            },
+            "type": "array"
+          },
           "started_by": {
             "anyOf": [
               {
@@ -5793,6 +5889,43 @@
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$",
         "type": "string"
       },
+      "SourceView": {
+        "description": "A file or folder that went into a run from outside it.",
+        "properties": {
+          "digest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Digest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run's own copy of it, once it has one."
+          },
+          "location": {
+            "description": "Where it was read from: a path or an `s3://` address.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name the pipeline gives it, such as `genome`; for a file that a\nsamplesheet names, `<samplesheet>/<row>/<column>/<number>`.",
+            "type": "string"
+          },
+          "size": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "location"
+        ],
+        "type": "object"
+      },
       "StepCount": {
         "description": "A step and how many times it would run.",
         "properties": {
@@ -5978,6 +6111,17 @@
               "$ref": "#/components/schemas/OutputView"
             },
             "type": "array"
+          },
+          "program": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Program"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The software that made them, read with them."
           },
           "reading": {
             "anyOf": [
@@ -7421,6 +7565,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "What to save it as; its fingerprint by default",
+            "in": "query",
+            "name": "name",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -7518,6 +7671,70 @@
           }
         },
         "summary": "Which step made a file, from which inputs, as `elrio provenance --json`"
+      }
+    },
+    "/api/v1/files/{digest}/view": {
+      "get": {
+        "operationId": "view_file",
+        "parameters": [
+          {
+            "description": "A file's fingerprint",
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/*": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The file, with its own type, sealed off"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          }
+        },
+        "summary": "A picture or an HTML report as itself, sealed off: for a frame or an image in a page, with no login and no access to elrio (ARCHITECTURE.md §15.3). `400` when a browser opens it as a whole page, and `415` for any other file"
       }
     },
     "/api/v1/folders": {

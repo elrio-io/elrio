@@ -9,6 +9,7 @@ import {
   allowed,
   getPermissions,
   listAccounts,
+  fileAddress,
   followRun,
   getRun,
   analysisAddress,
@@ -17,6 +18,7 @@ import {
   listProjects,
   projectAddress,
   runAddress,
+  runKey,
   getAnalysis,
   setRunAnalysis,
   runName,
@@ -33,7 +35,9 @@ import {
 } from "../api/client";
 import { ApiError } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
+import { Results } from "../components/Results";
 import { StopRun } from "../components/StopRun";
+import { WentIn } from "../components/WentIn";
 import { WaitingLaunch } from "../components/WaitingLaunch";
 import { Loading, Mono, Problem } from "../components/common";
 import { peakMb, ranMs, StepDetail, stepTime, type Reading } from "../components/StepDetail";
@@ -180,7 +184,7 @@ function Header({
       built ? (
         <>
           Samplesheet{" "}
-          <Link to={`/files/${built[1]}`} className="text-link">
+          <Link to={fileAddress(built[1] ?? "", { run: runKey(v) })} className="text-link">
             built in the launch form
           </Link>
         </>
@@ -335,6 +339,7 @@ function RunChanges({
   const inAnalysis = useFetch(`analysis:${v.analysis ?? ""}`, (signal) =>
     v.analysis ? getAnalysis(v.analysis, signal).then((a) => a.runs.filter((r) => r.run_id !== v.run_id)) : Promise.resolve([]),
   );
+  const accepted = (inAnalysis.data ?? []).filter((r) => r.verdict?.verdict.type === "accepted");
   const [title, setTitle] = useState(v.title ?? "");
   const [project, setProject] = useState(v.project ?? "");
   const [analysis, setAnalysis] = useState(v.analysis ? String(v.analysis) : "");
@@ -424,6 +429,12 @@ function RunChanges({
                 ))}
               </select>
             </Field>
+          )}
+          {verdict === "accepted" && accepted.length > 0 && (
+            <p data-field="already-accepted" className="basis-full text-warn-ink">
+              {accepted.map(runName).join(", ")} {accepted.length === 1 ? "is" : "are"} already accepted in this analysis. Accept this one too only if both are to be used, such as one
+              for each batch. Otherwise mark the old one as superseded.
+            </p>
           )}
           <Button variant="primary" type="submit" disabled={busy}>
             Save the verdict
@@ -689,6 +700,8 @@ export function Run() {
         </Card>
       )}
 
+      {/* Before the end, a file that no step has read yet may still be read. */}
+      {v.state === "succeeded" && <Results v={v} tasks={ordered} />}
       <Card
         title="Steps"
         flush
@@ -705,6 +718,7 @@ export function Run() {
       >
         <StepRows label="Steps" rows={rows} />
       </Card>
+      <WentIn v={v} order={order} groups={groups} />
     </div>
   );
 }

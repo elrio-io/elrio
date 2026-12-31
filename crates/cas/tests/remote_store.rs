@@ -20,8 +20,8 @@ fn in_memory(tmp: &std::path::Path) -> RemoteStore {
 }
 
 fn s3(tmp: &std::path::Path) -> Option<RemoteStore> {
-    std::env::var_os("ELRIO_TEST_S3")?;
-    let base = std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into());
+    // With ELRIO_TEST_S3 only.
+    let base = testkit::s3_base()?;
     // A fresh prefix per test keeps runs independent.
     let url = format!("{}/{}", base.trim_end_matches('/'), ulid::Ulid::generate());
     Some(RemoteStore::s3(&url, tmp.join("dl")).unwrap())
@@ -373,8 +373,8 @@ async fn a_saved_log_reads_back_through_the_s3_store() {
 fn s3_raw(
     tmp: &std::path::Path,
 ) -> Option<(RemoteStore, Arc<dyn object_store::ObjectStore>, String)> {
-    std::env::var_os("ELRIO_TEST_S3")?;
-    let base = std::env::var("ELRIO_TEST_S3_URL").unwrap_or_else(|_| "s3://elrio-test".into());
+    // With ELRIO_TEST_S3 only.
+    let base = testkit::s3_base()?;
     let rest = base.trim_end_matches('/').strip_prefix("s3://").unwrap();
     let (bucket, base_prefix) = rest.split_once('/').unwrap_or((rest, ""));
     let prefix = [base_prefix, &ulid::Ulid::generate().to_string()]

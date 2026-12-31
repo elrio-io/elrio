@@ -78,6 +78,7 @@ export type {
   Readings,
   RunCounts,
   RunSummary,
+  Program,
   RunView,
   StreamReading,
   Verdict,
@@ -165,7 +166,12 @@ export function listProjects(signal?: AbortSignal) {
  * `/runs/rnaseq-14` or `/runs/rnaseq-draft-7`, or its run ID if it has none.
  * Pages show `RNASEQ-14`. */
 export function runAddress(r: { run_id: string; number?: string | null }): string {
-  return `/runs/${r.number?.toLowerCase() ?? r.run_id}`;
+  return `/runs/${runKey(r)}`;
+}
+
+/** A run in an address: its number in lowercase, or its run ID. */
+export function runKey(r: { run_id: string; number?: string | null }): string {
+  return r.number?.toLowerCase() ?? r.run_id;
 }
 
 /** What pages call a run: its number, such as `RNASEQ-14`, or the start of
@@ -539,12 +545,22 @@ export function getProvenance(digest: string, recursive = false, signal?: AbortS
   );
 }
 
+/** The start of a file, as text. */
+export interface FileStart {
+  text: string;
+  /** Whether there is more of it. */
+  truncated: boolean;
+  size: number | null;
+  /** What `viewUrl` sends it as, for a picture or an HTML report. */
+  shownAs: string | undefined;
+}
+
 /** A folder output's entries, or a file's start as text (at most `limit` bytes). */
 export async function getFile(
   digest: string,
   limit: number,
   signal?: AbortSignal,
-): Promise<{ folder: FolderListing } | { text: string; truncated: boolean; size: number | null }> {
+): Promise<{ folder: FolderListing } | FileStart> {
   const res = await fetch(`${BASE}/files/${encodeURIComponent(digest)}`, { signal });
   if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`);
   if ((res.headers.get("content-type") ?? "").startsWith("application/json")) {
@@ -575,12 +591,29 @@ export async function getFile(
     at += part.length;
     if (at >= bytes.length) break;
   }
-  return { text: new TextDecoder().decode(bytes), truncated, size };
+  return { text: new TextDecoder().decode(bytes), truncated, size, shownAs: res.headers.get("elrio-shown-as") ?? undefined };
 }
 
-/** Where the browser goes to save a file. */
-export function downloadUrl(digest: string): string {
-  return `${BASE}/files/${encodeURIComponent(digest)}/download`;
+/** Where the browser goes to save a file, under `name` when there is one. */
+export function downloadUrl(digest: string, name?: string): string {
+  return `${BASE}/files/${encodeURIComponent(digest)}/download${name ? `?name=${encodeURIComponent(name)}` : ""}`;
+}
+
+/** A picture or a report as itself, sealed off (ARCHITECTURE.md §15.3). */
+export function viewUrl(digest: string): string {
+  return `${BASE}/files/${encodeURIComponent(digest)}/view`;
+}
+
+/** A file's page. It says which run and step a person came from, and which
+ * folders, the outermost first: the same bytes may have been made many
+ * times, under other names. */
+export function fileAddress(digest: string, from: { run?: string; step?: string; folders?: string[] } = {}): string {
+  const q = new URLSearchParams();
+  if (from.run) q.set("run", from.run);
+  if (from.step) q.set("step", from.step);
+  if (from.folders?.length) q.set("in", from.folders.join("."));
+  const qs = q.toString();
+  return `/files/${digest}${qs ? `?${qs}` : ""}`;
 }
 
 /** The pause before following a stream again that the browser gave up on. */
