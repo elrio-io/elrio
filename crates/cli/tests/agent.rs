@@ -1613,10 +1613,7 @@ fn a_run_is_stopped_from_its_page() {
     // The terminal says who stopped it too.
     let out = sb.elrio(&["status", "--run", "SLOW-1"]);
     let said = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        said.contains("stopped by someone on the web page"),
-        "{said}"
-    );
+    assert!(said.contains("stopped by someone in the web UI"), "{said}");
 }
 
 #[test]
@@ -1725,7 +1722,7 @@ async fn a_run_that_ended_before_the_stop_was_seen_is_not_said_to_be_stopped() {
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(said.contains("Succeeded"), "{out:?}");
         assert!(
-            said.contains("asked to stop by someone on the web page"),
+            said.contains("asked to stop by someone in the web UI"),
             "{said}"
         );
         assert!(!said.contains("stopped by"), "{said}");

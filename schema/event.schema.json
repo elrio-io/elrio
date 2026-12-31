@@ -2204,11 +2204,14 @@
           ]
         },
         {
-          "description": "Not to be used, for this reason.",
+          "description": "Not to be used, for this reason if one was given.",
           "type": "object",
           "properties": {
             "reason": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "type": {
               "type": "string",
@@ -2217,8 +2220,7 @@
           },
           "additionalProperties": false,
           "required": [
-            "type",
-            "reason"
+            "type"
           ]
         },
         {

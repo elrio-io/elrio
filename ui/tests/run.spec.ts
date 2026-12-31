@@ -41,7 +41,7 @@ test("a_run_is_stopped_from_its_page", async ({ page }) => {
   await page.getByRole("button", { name: "Stop the run" }).click();
   await done;
   await expect(state).toHaveText("Cancelled");
-  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Stopped by someone on the web page");
+  await expect(page.locator('[data-field="run-stop"]')).toHaveText("Stopped by someone in the web UI");
   await expect(page.locator(row("repeat"))).toContainText("cancelled");
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   expect(errors).toEqual([]);
@@ -108,7 +108,7 @@ test("a_run_that_has_yet_to_start_is_stopped_from_its_page", async ({ page }) =>
   await expect(page.locator('[data-field="stop-run"]')).toContainText("It has not started, and then never does");
   await page.getByRole("button", { name: "Stop the run" }).click();
   await expect(page.locator('[data-field="launch-state"]')).toHaveText("Stopped");
-  await expect(page.locator('[data-field="launch-stopped"]')).toHaveText("Stopped by someone on the web page before it started. Nothing ran.");
+  await expect(page.locator('[data-field="launch-stopped"]')).toHaveText("Stopped by someone in the web UI before it started. Nothing ran.");
 });
 
 test("a_run_of_96_rows_shows_each_step_as_one_row", async ({ page }) => {

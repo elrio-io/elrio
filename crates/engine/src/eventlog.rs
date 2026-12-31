@@ -453,10 +453,12 @@ impl EventLog {
         let now = self.verdict(run).await?.map(|(v, _)| v);
         let verdict = match verdict {
             Verdict::Rejected { reason } => {
-                let reason = reason.trim().to_owned();
-                if reason.is_empty() || reason.chars().count() > 500 {
+                let reason = reason
+                    .map(|r| r.trim().to_owned())
+                    .filter(|r| !r.is_empty());
+                if reason.as_ref().is_some_and(|r| r.chars().count() > 500) {
                     return refused(
-                        "a rejection needs a reason, of 1 to 500 characters, such as \"wrong annotation\"".into(),
+                        "a reason for a rejection can have at most 500 characters".into(),
                     );
                 }
                 Verdict::Rejected { reason }

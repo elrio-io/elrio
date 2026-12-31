@@ -349,6 +349,11 @@ every computer and server that shares your database. Until then, an older one ca
 show or resume such a run, or show a list of runs with it in. It says `corrupt row` and
 ``unknown variant `input_failed` ``. No data is damaged, and updating that elrio fixes it.
 
+Before anyone rejects a run without a reason, update every computer and server that
+shares your database. One such rejection stops elrio 0.3.0 and older from showing its
+list of runs, that run and its analysis. No data is damaged, and updating that elrio
+fixes it.
+
 ## Windows
 
 elrio should work in WSL2, the Linux that comes with Windows, but nobody has tried it.
