@@ -51,6 +51,13 @@ test("a_versions_page_draws_its_graph_of_steps", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("a_step_that_takes_the_whole_samplesheet_says_so", async ({ page }) => {
+  await page.goto("/pipelines/fanout/2.0");
+  await expect(page.locator('[data-edge="tables.samples->steps.report"]')).toContainText("whole table");
+  await page.locator('[data-node="steps.report"]').click();
+  await expect(page.locator('[data-input="sheet"]')).toHaveText("sheet from the whole table samples");
+});
+
 test("a_decision_gate_is_drawn_as_only_if", async ({ page }) => {
   await page.goto("/pipelines/gated/1.0");
   await expect(page.locator('[data-edge="steps.choose->steps.big"]')).toContainText("only if upper");

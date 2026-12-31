@@ -237,6 +237,20 @@ Cognito.
 elrio itself speaks plain HTTP, so put it behind something that adds HTTPS. Read
 [SECURITY.md](../SECURITY.md) before you open a server to the internet.
 
+### What a pipeline may do on a shared server
+
+The person who starts a pipeline there often didn't write it, and may not have read
+it. The server also holds the password to elrio's database. So a server with logins is
+stricter than your laptop:
+
+- Every step needs a container or a pixi folder. A step with `"env": {"process": {}}`
+  runs straight on the machine, where it could read that password, so elrio refuses the
+  pipeline and names the step. If you trust everyone who writes your pipelines, start
+  the server with `--allow-process-steps`.
+- A pipeline can use the files in its own folder and in S3. It can't use a path such as
+  `/data/genome.fa` or `../genome.fa`. Put a small file in the pipeline's folder and a
+  big one in S3.
+
 ### Who can do what
 
 | Role | Can |
@@ -251,7 +265,8 @@ company's directory.
 
 A project's runs, logs and files are visible only to its members and to admins. To
 everyone else they don't seem to exist. A run in no project is visible to everybody
-who can sign in. An admin can also list a project's S3 folders, so that only its
+who can sign in. If you take someone off a project, remove their account or cancel
+their key, any live log they have open stops within a few seconds. An admin can also list a project's S3 folders, so that only its
 members can browse them.
 
 ### Connect your terminal or your agent
@@ -296,6 +311,23 @@ a change to the database. On a laptop elrio makes it the first time you use the 
 version, and on AWS `elrio cloud upgrade` does it. If you run your own Postgres, elrio
 stops and asks you to run `elrio db migrate`, because other people may be using that
 database.
+
+Versions after 0.2.4 are stricter about pipelines on a server with logins. If a
+pipeline there has a step without a container, or names a file outside its own folder,
+elrio now refuses to start it and says why. [What a pipeline may do on a shared
+server](#what-a-pipeline-may-do-on-a-shared-server) says what to change. Neither rule
+applies on your own laptop. Everywhere, a step now fails if one of its outputs is
+reached through a link that leads out of the step's own folder. Write the file itself
+there instead.
+
+Before you add a pipeline that uses `"from": "tables.…"`, update every computer and
+server that shares your database. elrio 0.3.0 and older can't read such a pipeline, and
+once one is in the catalogue they can't list or start any pipeline.
+
+In versions after 0.3.0, a pipeline that names its samplesheet's file a second time,
+under `inputs`, no longer starts with a new samplesheet alone. Before, the steps that
+read that input used the old one. elrio says which input it is. Give the new file for
+both, or [change the pipeline](writing-pipelines.md#combine-the-samples).
 
 ## Windows
 

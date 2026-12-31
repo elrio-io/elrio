@@ -272,7 +272,7 @@ pub struct GraphNode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Link {
-    /// A source input, or a step that runs once.
+    /// A source input, a whole table, or a step that runs once.
     One,
     /// A table's rows: one task per row.
     Rows,
@@ -340,6 +340,7 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
         for (input, from) in inputs {
             let (from, link) = match from {
                 InputRef::Source(n) => (format!("inputs.{n}"), Link::One),
+                InputRef::Table(n) => (format!("tables.{n}"), Link::One),
                 InputRef::Row(col) => match tables
                     .iter()
                     .find(|t| crate::sheets::reads_from(spec, step, t, col))
@@ -382,7 +383,8 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
             .any(|e| matches!(e.link, Link::Rows | Link::EachRow));
         for t in &tables {
             let from = format!("tables.{t}");
-            if (tables.len() > 1 || !fed) && !mine.iter().any(|e| e.from == from) {
+            let has_rows = |e: &GraphEdge| e.from == from && e.link == Link::Rows;
+            if (tables.len() > 1 || !fed) && !mine.iter().any(has_rows) {
                 mine.push(GraphEdge {
                     from,
                     to: to.clone(),
@@ -600,6 +602,32 @@ mod tests {
                     json!({ "kind": "rows" }),
                     vec![s("r1"), s("r2")]
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_step_that_takes_a_whole_table_has_an_arrow_that_says_so() {
+        let whole = json!({ "sheet": { "from": "tables.samples" } });
+        let g = graph(&spec(json!({
+            "scheme": 1,
+            "tables": { "samples": { "key": "sample" } },
+            "steps": {
+                "compare": step(None, whole.clone()),
+                // This one also runs once per row.
+                "tag": step(Some("samples"), whole)
+            }
+        })));
+        let s = |x: &str| x.to_owned();
+        let arrow = |to: &str, kind: &str, inputs: Vec<String>| {
+            (s("tables.samples"), s(to), json!({ "kind": kind }), inputs)
+        };
+        assert_eq!(
+            edges(&g),
+            vec![
+                arrow("steps.compare", "one", vec![s("sheet")]),
+                arrow("steps.tag", "one", vec![s("sheet")]),
+                arrow("steps.tag", "rows", vec![]),
             ]
         );
     }

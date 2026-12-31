@@ -44,7 +44,8 @@ building the container again.
 A path is relative to `pipeline.json`, or an `s3://` address. Leave the path out,
 as in `"genes": {}`, and whoever starts a run has to give the file. That is right
 for a genome, where you don't want to guess. With a path, the person can still give
-another file.
+another file. Keep the files you name inside the pipeline's folder or in S3, because [a
+shared server](running.md#what-a-pipeline-may-do-on-a-shared-server) refuses any others.
 
 `tables` lists the samplesheets. `key` is the column that names a sample. `files`
 lists the columns that hold file names, so elrio checks those files exist before it
@@ -106,6 +107,32 @@ sample.
 
 You never write down the order of the steps. elrio works it out from the inputs, and
 runs whatever is ready at the same time.
+
+A script that compares groups also has to know which sample is in which group. Give
+it the whole samplesheet, with `tables` and the table's name:
+
+```json
+"inputs": {
+  "samplesheet": { "from": "tables.samples", "stage_as": "samples.csv" }
+}
+```
+
+The script reads the file that the run was started with, exactly as somebody wrote it.
+Don't list the samplesheet a second time under the pipeline's `inputs`. A new
+samplesheet given at the start replaces only the table, so the comparison would go on
+using the groups in the old file. That gave a wrong answer in one of our trials, in a
+run that said "Succeeded". elrio now refuses to start such a run if both name the same
+file. It can't tell if the second one is a copy under another name, or is listed as a
+second table.
+
+elrio can't tell which columns your script reads. If it needs `group`, list the values
+that column may have under [`accepts`](#handle-samples-that-differ), and elrio refuses a
+samplesheet without them before anything runs.
+
+There is a cost when you reuse steps from an earlier run. A step that takes the whole
+samplesheet runs again after any change to that file, even in a column it doesn't read.
+If the step is slow, do what `examples/expression` does: `check_reads` gets its sample's
+group from `"{row.group}"` and writes it into its output.
 
 `resources` says how much to reserve. The default is 1 CPU and 1,024 MB. A container
 that goes over its memory is stopped, and elrio says that was the reason.
@@ -260,6 +287,10 @@ A version can also come from git, with a tag, a branch or a commit:
 elrio pipelines add rnaseq github.com/your-lab/pipelines//rnaseq@rnaseq-v1.1 --version 1.1
 elrio pipelines default rnaseq 1.1
 ```
+
+A symbolic link in a pipeline from git must lead to a file in the same repository, or
+elrio refuses the version. Otherwise a link could lead to a private file on the machine
+that adds the pipeline, and that file would be copied into the version for others to read.
 
 The first version you add is the default. Later ones aren't until you say so, because
 adding a version shouldn't change what a colleague gets when they run `rnaseq`

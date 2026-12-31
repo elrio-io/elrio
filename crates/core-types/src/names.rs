@@ -370,8 +370,9 @@ fn check_source_id(s: &str) -> Result<(), &'static str> {
 }
 
 validated_string!(
-    /// A pinned source file: a spec input name, or
-    /// `<table>/<key>/<column>/<index>` for a file named in a table.
+    /// A pinned source file: a spec input name,
+    /// `<table>/<key>/<column>/<index>` for a file named in a table, or
+    /// `tables/<table>` for a table that a step takes whole.
     SourceId,
     "source id",
     check_source_id,
@@ -385,6 +386,12 @@ impl From<Name> for SourceId {
 }
 
 impl SourceId {
+    /// A whole table. Two parts, so it is neither an input nor a file named
+    /// in a table called `tables`.
+    pub fn table(table: &Name) -> Self {
+        Self(format!("tables/{}", table.0))
+    }
+
     pub fn table_file(table: &Name, key: &Key, column: &Name, index: usize) -> Self {
         Self(format!("{}/{}/{}/{index}", table.0, key.0, column.0))
     }

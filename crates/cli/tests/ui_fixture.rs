@@ -878,7 +878,8 @@ fn serve_the_ui_fixture() {
         .unwrap(),
     )
     .unwrap();
-    // fanout 2.0: the same pipeline, without the folder helper.
+    // fanout 2.0: the same pipeline, without the folder helper, and with a
+    // report that takes the whole samplesheet.
     copy_dir(
         &repo().join("tests/fixtures/fanout"),
         &catalogue.join("fanout-csv"),
@@ -888,6 +889,10 @@ fn serve_the_ui_fixture() {
         catalogue.join("fanout-csv/pipeline.json"),
     )
     .unwrap();
+    let file = catalogue.join("fanout-csv/pipeline.json");
+    let mut spec: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    spec["steps"]["report"]["inputs"]["sheet"] = json!({ "from": "tables.samples" });
+    std::fs::write(&file, serde_json::to_vec_pretty(&spec).unwrap()).unwrap();
     // count 1.0: a step whose image is built from a pixi lock, not built
     // yet (ARCHITECTURE.md §6.7).
     copy_dir(
@@ -1031,7 +1036,8 @@ fn serve_the_ui_fixture() {
         .env("PATH", &path)
         .envs(s3_env());
         if launch {
-            c.arg("--allow-launch");
+            // The toy pipelines' steps run without a container.
+            c.args(["--allow-launch", "--allow-process-steps"]);
         }
         c
     };

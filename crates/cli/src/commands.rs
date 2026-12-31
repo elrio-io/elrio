@@ -254,10 +254,12 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
             ref sign_in,
             ref sign_in_client,
             ref address,
+            allow_process_steps,
             ref cognito_user_pool,
         } => {
             let launch = allow_launch.then_some(crate::serve::Launching {
                 workers: launch_workers,
+                process_steps: allow_process_steps,
             });
             let sign_in = match (sign_in, sign_in_client, address) {
                 (Some(issuer), Some(client_id), Some(address)) => Some(crate::sign_in::Options {
@@ -1994,6 +1996,7 @@ async fn pipelines_command(cli: &Cli, action: Option<&PipelinesAction>) -> Resul
                 version,
                 code.clone(),
                 Actor::Operator,
+                &|_| Ok(()),
             )
             .await?;
             outln!("{entry}")?;
@@ -2144,6 +2147,9 @@ pub(crate) fn record_images_soon(
 
 /// Snapshots a git source or local folder and adds it to the catalogue,
 /// after checking that it loads. Returns what happened, in words.
+///
+/// `check` may refuse the pipeline once it is fetched, before it is added.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn add_version(
     cli: &Cli,
     engine: &Engine,
@@ -2152,6 +2158,7 @@ pub(crate) async fn add_version(
     version: &str,
     code: Option<core_types::project::PipelineCode>,
     by: Actor,
+    check: &(dyn Fn(&core_types::spec::Spec) -> Result<(), String> + Sync),
 ) -> Result<String> {
     let parsed = pipeline_name(name)?;
     if crate::launch::catalogue_name(source).is_some() && !Path::new(source).is_dir() {
@@ -2166,8 +2173,9 @@ pub(crate) async fn add_version(
     else {
         bail!("{source} is not a pipeline folder (it needs a pipeline.json) or a git source");
     };
-    crate::launch::options_for(&target.spec)
-        .map_err(|e| anyhow::anyhow!("{name} {version} cannot be added: {e}"))?;
+    let refused = |e: String| anyhow::anyhow!("{name} {version} cannot be added: {e}");
+    crate::launch::options_for(&target.spec).map_err(|e| refused(e.to_string()))?;
+    check(&target.spec).map_err(refused)?;
     let scratch = cli.store.join("tmp");
     std::fs::create_dir_all(&scratch)?;
     let (tree, spec) = engine::catalogue::snapshot(engine.blobs(), dir, &scratch).await?;

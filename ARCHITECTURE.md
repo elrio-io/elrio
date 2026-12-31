@@ -197,6 +197,17 @@ Plan {
   only when some key's rows disagree, so plans that do not use levels keep
   their hash and no `PLAN_SCHEME` bump was needed. Task identity is
   unchanged.
+- **Whole tables.** The step input `tables.<name>` is the samplesheet's
+  file, byte for byte, from wherever the launch or the spec put it, so a
+  step can never read an older copy than the one the run fanned out over. It
+  is pinned as the source `tables/<name>`, and only when some step takes it,
+  so other plans keep their hash. The file is pinned before and after it is
+  parsed, and a difference is refused: otherwise a file replaced in between
+  would give a step other rows than the ones the plan has. `match` and
+  `where` are refused on it, because they would do nothing. A spec may still
+  name the table's own file as an input too. If the launch then replaces only
+  one of the two, a step reads that input, and the contents differ, resolution
+  fails: the steps would read two samplesheets, and the run would succeed.
 - **Plan hash ≠ run ID.** The plan hash identifies *what* will be computed.
   Each execution attempt gets a fresh `RunId` (ULID). Two runs of the same plan
   share a plan hash and have different run IDs (flag F1).
@@ -880,8 +891,10 @@ For one attempt of task `T` in run `R`:
 1. Stage inputs (from `R`'s area) and execute.
 2. If the outcome is not `Exited{0}`: emit `TaskFailed` and set the scratch
    directory aside (below). **Stop. Nothing has been recorded.**
-3. Check that every declared output exists with the declared kind. Undeclared
-   files are ignored.
+3. Check that every declared output exists with the declared kind, and that
+   the way to it stays in the step's working directory once links are followed
+   (`run::stays_in`), because elrio reads it with its own rights, outside the
+   container. Undeclared files are ignored.
 4. Hash each output, building a Tree for directories. Apply the determinism
    hook (§8).
 5. `put_file` every blob into `R`'s area. Orphans from a crash at this point
@@ -1991,8 +2004,8 @@ samplesheet and reads no file. Its nodes are the spec's inputs
 kind, `for_each`, variants' `by`, image, resources and outputs. An edge
 runs from what a step reads to the step, one per kind of link between the
 same two nodes, naming the step's inputs it feeds: `one` (a source input,
-or a step that runs once into any step), `rows` (a table's column),
-`each_row` (`Select::Same` between two steps that fan out),
+a whole table, or a step that runs once into any step), `rows` (a table's
+column), `each_row` (`Select::Same` between two steps that fan out),
 `all_rows` (`[*]`), `one_row { key }` (`[<key>]`) or
 `only_if { equals }` (a decision gate). Variants' inputs count as the
 step's. `elrio mcp`'s `get_pipeline` reads the same endpoint. The page
@@ -2382,12 +2395,18 @@ a repository.
 - **Fetching** (`elrio pipelines add <name> <source> --version <v>`): a
   source is `<repository>//<folder>@<revision>` (`https://`, `git@host:` or
   a local repository) or a local folder. git runs `init`, `fetch --depth 1
-  <url> <revision>`, `rev-parse FETCH_HEAD^{commit}` and `checkout` in a
-  scratch folder under `<store>/tmp`, with the machine's own sign-in. The
-  spec must load and its options must not clash (below) before the
-  version is stored. With `--api`, `elrio serve --allow-catalogue` does
-  this itself (`POST /api/v1/pipelines {name, version, source}`, git only,
-  under the launch guards of §15); on AWS its git uses a read-only deploy
+  -- <url> <revision>`, `rev-parse FETCH_HEAD^{commit}` and `checkout` in a
+  scratch folder under `<store>/tmp`, with the machine's own sign-in. Whoever
+  wrote the repository or the address may not be trusted with the machine
+  that fetches it, so neither `<url>` nor `<revision>` may start with `-`,
+  and a symbolic link in the folder must lead to a file in the same
+  checkout. `without_links` puts a copy of that file in the link's place
+  before anything is read, so nothing follows a link later. A local
+  folder's links are followed anywhere, because the person who names the
+  folder reads it with their own rights. The spec must load and its options
+  must not clash (below) before the version is stored. With `--api`,
+  `elrio serve --allow-catalogue` does this itself (`POST
+  /api/v1/pipelines {name, version, source}`, git only, under the launch guards of §15); on AWS its git uses a read-only deploy
   key from the secret `elrio/pipelines-deploy-key` (`GIT_SSH_COMMAND`).
   The caller needs `publish-version` (admins only); `VersionAdded.by` is
   the caller (`Caller::by`), not `Operator`. An agent's request is held
@@ -2425,7 +2444,7 @@ a repository.
   whole through `RemoteSources::get` (at most 64 MB) and parsed like a
   local one. Relative file values resolve against its S3 folder (the URL up
   to its last `/`). The table's values are in the plan, so the samplesheet
-  needs no pin of its own.
+  needs no pin of its own, unless a step takes it whole (§4.2).
 - **Pipelines and codes.** A pipeline joins the catalogue with
   `CatalogueEvent::PipelineAdded { name, code, by }`, from `elrio pipelines
   new <name> [--code C]`, or before the first `VersionAdded` of a name the
@@ -2781,7 +2800,8 @@ may do is not built (issue 97).
   token's `hd` (hosted domain) must also be that domain. Anyone else is
   refused with a page that says to ask an admin. `hd`, `xms_edov` and
   `name` are read from the ID token's payload after its signature and
-  claims are verified. `return` must be a path on this server.
+  claims are verified. `return` must be a path on this server, parsed as a
+  browser parses it (`sign_in::safe_path`).
 - **Requests.** With logins on, every `/api/v1/` request needs a login,
   or gets 401 `{ error, sign_in: "/sign-in" }`; the pages themselves load
   without one and send the browser to `/sign-in` on a 401. The caller of
@@ -2797,8 +2817,25 @@ may do is not built (issue 97).
 - **Files a launch may read.** With logins, `Launch.s3_only` is set:
   a launch's inputs and tables, and every file named in a table it gives or
   in one read from S3, must be `s3://` addresses. The pipeline's own files,
-  from the catalogue, are allowed: an admin published them. Without logins,
+  from the catalogue, are allowed, but only those in its folder: an admin
+  vouched for the pipeline, whose author may be someone else. So an input,
+  samplesheet, pixi folder or row of its own samplesheet whose path is
+  absolute or leads out with `..` is refused (`resolve::leads_outside`; the
+  path alone tells, because a version holds no links). Without logins,
   local paths work, as an agent on a laptop needs.
+- **Steps without a container.** With logins, a pipeline with a
+  `{ "process": {} }` step is refused, on workers too, since such a step
+  runs as elrio's own user and could read its passwords and use its access
+  to the database. `elrio serve --allow-process-steps` allows them.
+  `checks::not_for_a_shared_server` holds this rule and the one on paths.
+  `launch_args` applies it to every preview, launch and approval,
+  `add_version` when the API adds a version, and `start_version_builds`
+  before it reads a pixi folder. `elrio run` on the server's own terminal is
+  its operator's, and is not limited.
+- **Open streams.** A run's events and a step's log check their reader again
+  every 2 s (`access_ends`), with the same key or cookie and the same project
+  rule as when they opened, and end once it no longer passes. A stream can
+  stay open for as long as a run does, which can be days.
 - **API.** `GET /api/v1/permissions` adds `person` (`Account { number,
   name, email, role }`, or none without logins) and `can` (the actions
   this caller may take: every action with `--allow-launch` and no logins,

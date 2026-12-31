@@ -386,7 +386,15 @@ fn sheet_spec() -> Value {
 }
 
 fn lock_with_sheet(sheet: &str, dir: &Path) -> Result<Lockfile, engine::resolve::ResolveError> {
-    let spec: Spec = serde_json::from_value(sheet_spec()).unwrap();
+    lock_spec_with_sheet(sheet_spec(), sheet, dir)
+}
+
+fn lock_spec_with_sheet(
+    spec: Value,
+    sheet: &str,
+    dir: &Path,
+) -> Result<Lockfile, engine::resolve::ResolveError> {
+    let spec: Spec = serde_json::from_value(spec).unwrap();
     let remote = S3Sources::default();
     let launch = engine::resolve::Launch {
         tables: [("samples".parse().unwrap(), sheet.to_owned())].into(),
@@ -434,6 +442,34 @@ async fn a_samplesheet_is_read_from_s3() {
     let engine = engine(tmp.path()).await;
     let report = engine.run(&lock, CancellationToken::new()).await.unwrap();
     assert_eq!(report.status, core_types::event::RunStatus::Succeeded);
+}
+
+#[tokio::test]
+async fn a_step_can_take_a_whole_samplesheet_from_s3() {
+    let Some(s3) = S3::new() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    s3.put("batch/a.txt", b"a\n").await;
+    let text = b"sample,text,group\nA,a.txt,drug\n";
+    let sheet = s3.put("batch/samples.csv", text).await;
+    let mut spec = sheet_spec();
+    spec["steps"]["compare"] = json!({
+        "env": { "process": {} },
+        "command": { "script": "toytool concat {outputs.out} {inputs.sheet}" },
+        "inputs": { "sheet": { "from": "tables.samples" } },
+        "outputs": { "out": { "path": "out.txt" } }
+    });
+    let lock = tokio::task::spawn_blocking({
+        let dir = tmp.path().to_owned();
+        move || lock_spec_with_sheet(spec, &sheet, &dir)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    let engine = engine(tmp.path()).await;
+    let report = engine.run(&lock, CancellationToken::new()).await.unwrap();
+    assert_eq!(report.status, core_types::event::RunStatus::Succeeded);
+    let out = report.steps[&"compare".parse().unwrap()].outputs[&"out".parse().unwrap()];
+    assert_eq!(out, core_types::Digest::from(blake3::hash(text)));
 }
 
 #[tokio::test]

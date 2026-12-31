@@ -2535,6 +2535,14 @@ impl TaskCtx {
                     output: name.clone(),
                 }));
             };
+            if !stays_in(work, &path) {
+                return Ok(Err(FailureReason::Engine {
+                    message: format!(
+                        "output {name} (out/{}) is reached through a link that leads out of the step's folder; write the file itself there",
+                        decl.path
+                    ),
+                }));
+            }
             // What the tool left behind may be closed to elrio, or be changed
             // by a program it left running. No machine can help that.
             let unreadable = |e: &cas::CasError| match e {
@@ -2642,6 +2650,17 @@ impl TaskCtx {
         })
         .await?;
         Ok(Some(value))
+    }
+}
+
+/// Whether the folder that holds `path` is in `work`, once every link on the
+/// way is followed. elrio reads outputs with its own rights, outside the
+/// step's container, where a link the step made can lead anywhere.
+fn stays_in(work: &Path, path: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    match (real(work), path.parent().and_then(real)) {
+        (Some(work), Some(folder)) => folder.starts_with(work),
+        _ => false,
     }
 }
 

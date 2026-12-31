@@ -271,6 +271,7 @@ pub struct StepInput {
 /// Where a step input comes from:
 ///
 /// - `inputs.<name>`: a source input;
+/// - `tables.<name>`: a whole samplesheet, the file the run was started with;
 /// - `row.<column>`: the files a table column names for this instance (a list);
 /// - `steps.<step>.outputs.<name>`: that step's output (the instance with the
 ///   same key, if both steps fan out over the same table);
@@ -283,6 +284,7 @@ pub struct StepInput {
 #[serde(try_from = "String", into = "String")]
 pub enum InputRef {
     Source(Name),
+    Table(Name),
     Row(Name),
     StepOutput {
         step: Name,
@@ -305,7 +307,7 @@ pub enum Select {
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "invalid input reference {0:?}: expected `inputs.<name>`, `row.<column>` or \
+    "invalid input reference {0:?}: expected `inputs.<name>`, `tables.<name>`, `row.<column>` or \
      `steps.<step>[*|<key>]?.outputs.<name>[/<path>]`"
 )]
 pub struct InvalidInputRef(String);
@@ -326,6 +328,9 @@ impl FromStr for InputRef {
         let err = || InvalidInputRef(s.to_owned());
         if let Some(name) = s.strip_prefix("inputs.") {
             return Ok(Self::Source(name.parse().map_err(|_| err())?));
+        }
+        if let Some(name) = s.strip_prefix("tables.") {
+            return Ok(Self::Table(name.parse().map_err(|_| err())?));
         }
         if let Some(col) = s.strip_prefix("row.") {
             return Ok(Self::Row(col.parse().map_err(|_| err())?));
@@ -367,6 +372,7 @@ impl fmt::Display for InputRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Source(n) => write!(f, "inputs.{n}"),
+            Self::Table(n) => write!(f, "tables.{n}"),
             Self::Row(c) => write!(f, "row.{c}"),
             Self::StepOutput {
                 step,
@@ -399,8 +405,9 @@ impl From<InputRef> for String {
 crate::string_schema!(
     InputRef,
     "InputRef",
-    "^(inputs\\.[A-Za-z_][A-Za-z0-9_]*|row\\.[A-Za-z_][A-Za-z0-9_]*|steps\\.[A-Za-z_][A-Za-z0-9_]*(\\[(\\*|[A-Za-z0-9_.-]+)\\])?\\.outputs\\.[A-Za-z_][A-Za-z0-9_]*(/.+)?)$",
-    "`inputs.<name>`, `row.<column>` or `steps.<step>[*|<key>]?.outputs.<name>[/<path>]`."
+    "^(inputs\\.[A-Za-z_][A-Za-z0-9_]*|tables\\.[A-Za-z_][A-Za-z0-9_]*|row\\.[A-Za-z_][A-Za-z0-9_]*|steps\\.[A-Za-z_][A-Za-z0-9_]*(\\[(\\*|[A-Za-z0-9_.-]+)\\])?\\.outputs\\.[A-Za-z_][A-Za-z0-9_]*(/.+)?)$",
+    "`inputs.<name>`, `tables.<name>` (the whole samplesheet the run was started with), \
+     `row.<column>` or `steps.<step>[*|<key>]?.outputs.<name>[/<path>]`."
 );
 
 /// A param value. Floats are deliberately unsupported (ARCHITECTURE.md §3.2):
@@ -595,6 +602,7 @@ mod tests {
             "steps.gen.outputs.out",
             "inputs.reads",
             "row.fastq_1",
+            "tables.samples",
             "steps.salmon[*].outputs.sf",
             "steps.salmon[WT.1-a].outputs.quant",
             "steps.salmon.outputs.quant/aux_info/meta.json",
@@ -616,6 +624,7 @@ mod tests {
             "inputs",
             "steps.a.out",
             "inputs.a.b",
+            "tables.samples.group",
             "steps.a.outputs.1",
             "steps.a[].outputs.o",
             "steps.a[*.outputs.o",
