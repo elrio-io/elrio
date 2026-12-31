@@ -2704,6 +2704,13 @@
               "null"
             ]
           },
+          "description": {
+            "description": "What it is, if the pipeline says.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "from_folder": {
             "anyOf": [
               {
@@ -3907,6 +3914,13 @@
         "properties": {
           "default": {
             "type": "boolean"
+          },
+          "description": {
+            "description": "What the pipeline does, if it says.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "error": {
             "type": [
@@ -6595,6 +6609,13 @@
         "properties": {
           "default": {
             "type": "boolean"
+          },
+          "description": {
+            "description": "What the pipeline does, if it says.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "error": {
             "type": [

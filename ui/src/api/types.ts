@@ -1799,6 +1799,10 @@ export interface PermissionRule {
  */
 export interface PipelineVersionView {
   default: boolean;
+  /**
+   * What the pipeline does, if it says.
+   */
+  description?: string | null;
   error?: string | null;
   graph: PipelineGraph;
   name: string;
@@ -1867,6 +1871,10 @@ export interface LaunchOption {
    */
   default?: string | null;
   /**
+   * What it is, if the pipeline says.
+   */
+  description?: string | null;
+  /**
    * For a samplesheet: the kind of folder it can be built from, if its
    * pipeline allows that.
    */
@@ -1919,6 +1927,10 @@ export interface PipelineListing {
  */
 export interface VersionListing {
   default: boolean;
+  /**
+   * What the pipeline does, if it says.
+   */
+  description?: string | null;
   error?: string | null;
   options: LaunchOption[];
   retired: boolean;

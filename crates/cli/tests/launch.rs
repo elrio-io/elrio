@@ -649,3 +649,69 @@ fn a_resume_is_previewed_with_inputs_given_at_launch() {
     // Previewing ran nothing.
     assert_eq!(sb.json(&["runs", "--json"]).as_array().unwrap().len(), 1);
 }
+
+/// `count`, with a description of itself and of what it takes.
+fn described_pipeline(sb: &Sandbox) {
+    let file = sb.path("pipelines/count/pipeline.json");
+    let mut spec: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    spec["description"] = json!("Counts the words\n  of each sample.");
+    spec["inputs"]["header"]["description"] = json!("The first line of \u{1b}[31mthe report.");
+    spec["tables"]["samples"]["description"] = json!("One row per text.");
+    std::fs::write(&file, spec.to_string()).unwrap();
+    let out = sb.elrio(&[
+        "pipelines",
+        "add",
+        "count",
+        "./pipelines/count",
+        "--version",
+        "2.0",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn a_pipelines_descriptions_are_shown_to_whoever_starts_it() {
+    let sb = Sandbox::new();
+    described_pipeline(&sb);
+    let versions = sb.json(&["pipelines", "--json"])[0]["versions"].clone();
+    // A version without any says nothing.
+    assert!(versions[0].get("description").is_none(), "{versions:#}");
+    assert!(versions[0]["options"][1].get("description").is_none());
+    // On one line, and without the codes that would colour a terminal.
+    let v = &versions[1];
+    assert_eq!(v["description"], "Counts the words of each sample.");
+    assert_eq!(v["options"][0]["description"], "One row per text.");
+    assert_eq!(
+        v["options"][1]["description"],
+        "The first line of [31mthe report."
+    );
+    let text = stdout(&sb.elrio(&["pipelines"]));
+    let help = stdout(&sb.elrio(&["run", "count@2.0", "--help"]));
+    assert!(
+        text.contains("  Counts the words of each sample.\n"),
+        "{text}"
+    );
+    for shown in [&text, &help] {
+        assert!(shown.contains("One row per text."), "{shown}");
+        assert!(!shown.contains("\u{1b}[31mthe"), "{shown:?}");
+    }
+}
+
+#[test]
+fn a_description_changes_no_fingerprint() {
+    let sb = Sandbox::new();
+    described_pipeline(&sb);
+    let inputs = [
+        "--samplesheet",
+        "data/samples.csv",
+        "--header",
+        "data/words.txt",
+        "--json",
+    ];
+    let hash = |version: &str| {
+        sb.json(&[&["plan", version][..], &inputs[..]].concat())["plan_hash"].clone()
+    };
+    let before = hash("count@1.0");
+    assert!(before.is_string());
+    assert_eq!(before, hash("count@2.0"));
+}

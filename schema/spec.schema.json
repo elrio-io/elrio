@@ -4,6 +4,13 @@
   "description": "A pipeline spec.",
   "type": "object",
   "properties": {
+    "description": {
+      "description": "What the pipeline does, in a sentence or two, for the people who\nstart it. Not part of the plan.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "inputs": {
       "description": "Source data, bound to host files at resolution time.",
       "type": "object",
@@ -435,6 +442,13 @@
     "SpecInput": {
       "type": "object",
       "properties": {
+        "description": {
+          "description": "What the file is, for the people who choose it. Not part of the plan.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "path": {
           "description": "Host path, relative to the spec file's directory, or `s3://` URL.\nNever hashed. Without one, it must be given at launch.",
           "type": [
@@ -624,6 +638,13 @@
               "$ref": "#/$defs/Derived"
             }
           }
+        },
+        "description": {
+          "description": "What the samplesheet lists, for the people who fill it in. Not part\nof the plan.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "files": {
           "description": "Columns naming files (relative to the table's directory) to pin.",
