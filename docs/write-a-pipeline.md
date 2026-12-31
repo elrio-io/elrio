@@ -120,10 +120,11 @@ There is no `for_each`, so this step runs once. `steps.count[*].outputs.count` m
 `count` file of every sample. Because `combine` needs those files, elrio knows that it has
 to run after `count`. You never write the order of the steps down.
 
-**The files arrive in order of sample name, not in the samplesheet's order.** Here
-`kidney_1` comes first, although it is the last row. If your script treats the first files
-as the controls, for example, give it [the whole samplesheet](#common-problems-with-scripts)
-too, and have it look up each sample's group there.
+**The files arrive in alphabetical order of sample name, not in the samplesheet's order.**
+Here `kidney_1` comes first, although it is the last row, and `s10` would come before `s2`.
+If your script treats the first files as the controls, for example, give it [the whole
+samplesheet](#common-problems-with-scripts) too, and have it look up each sample's group
+there.
 
 The finished file is
 [examples/reads/pipeline.json](../examples/reads/pipeline.json), if you want to compare.
@@ -209,8 +210,9 @@ pipeline still works when the website is down.
   `"code/helper.py"`. If the first input is called `main`, run it with `python {inputs.main}`,
   which stands for `in/code/main.py`.
 - **A comparison that needs the groups.** Give the step the whole samplesheet, as
-  `{ "from": "tables.samples", "stage_as": "samples.csv" }`. It is then at `in/samples.csv`. Don't list the same file under
-  `inputs` as well, or a run with a new samplesheet would go on using the old groups.
+  `{ "from": "tables.samples", "stage_as": "samples.csv" }`. It is then at
+  `in/samples.csv`. Don't list the same file under `inputs` as well: elrio would refuse to
+  start a run with a new samplesheet, because the step would still get the old groups.
 - **`grep` or `head`.** Some everyday commands [count as
   failures](failed-runs.md#2-fix-it).
 

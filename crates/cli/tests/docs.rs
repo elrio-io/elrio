@@ -1,6 +1,6 @@
 //! The docs stay true (CLAUDE.md, "Checks of the docs"): links and anchors in
 //! Markdown files resolve, every test they link to exists, every page in
-//! `docs/` is in the website's menu, the commands table in
+//! `docs/` is in the website's menu, the README links to the website, the commands table in
 //! `docs/commands.md` matches the `elrio` binary, every field of
 //! `pipeline.json` is described, and the tutorial builds the example it says.
 
@@ -393,6 +393,53 @@ fn every_test_linked_from_the_docs_exists() {
         }
     }
     report("linked tests that do not exist", &problems);
+}
+
+/// Where the website has the pages of its menu, by address: `docs/why.md` is
+/// at `/why.html`, and `deploy/aws/README.md` at `/aws.html`.
+fn website(docs: &BTreeMap<PathBuf, Doc>) -> BTreeMap<String, PathBuf> {
+    let menu = &docs[Path::new("docs/SUMMARY.md")];
+    let mut pages = BTreeMap::new();
+    for (_, target) in &menu.links {
+        let file = resolve(Path::new("docs"), target).unwrap();
+        let page = match file.strip_prefix("docs") {
+            Ok(page) if page == Path::new("README.md") => String::new(),
+            Ok(page) => page.with_extension("html").display().to_string(),
+            Err(_) => {
+                let folder = file.parent().unwrap().file_name().unwrap();
+                format!("{}.html", folder.display())
+            }
+        };
+        pages.insert(format!("https://elrio.io/{page}"), file);
+    }
+    pages
+}
+
+/// Whoever reads the README goes on to the website, where the pages have a
+/// menu and match the newest release.
+#[test]
+fn the_readme_links_to_pages_of_the_website() {
+    let docs = docs();
+    let website = website(&docs);
+    let mut problems = Vec::new();
+    for (line, target) in &docs[Path::new("README.md")].links {
+        let (address, anchor) = target.split_once('#').unwrap_or((target, ""));
+        if let Some((address, _)) = website
+            .iter()
+            .find(|(_, file)| resolve(Path::new(""), address).as_ref() == Some(file))
+        {
+            problems.push(format!("README.md:{line}: {target} is at {address}"));
+        } else if address.starts_with("https://elrio.io") {
+            match website.get(address) {
+                None => problems.push(format!("README.md:{line}: no page is at {address}")),
+                Some(file) if !anchor.is_empty() && !docs[file].anchors.contains(anchor) => {
+                    problems.push(format!("README.md:{line}: {address} has no #{anchor}"));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    report("links from the README", &problems);
 }
 
 /// `docs/SUMMARY.md` is the menu of the docs website (docs/site/README.md). A
