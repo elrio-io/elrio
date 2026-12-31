@@ -221,6 +221,8 @@ test("someone_who_only_looks_is_not_offered_what_changes_a_run", async ({ page }
   await signIn(page, run, "priya@example.com");
   const actions = page.locator('[data-component="PageHeader"]').getByRole("button");
   await expect(page.getByRole("button", { name: "Sign off" })).toBeVisible();
+  // Left first: a page that is logged out goes to the login by itself.
+  await page.goto("about:blank");
   await page.context().clearCookies();
   await signIn(page, run, "lee@example.com");
   await expect(page.locator('[data-field="run-analysis"]')).toBeVisible();
