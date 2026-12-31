@@ -370,6 +370,13 @@ test("a_run_is_started_from_the_list_by_choosing_its_pipeline", async ({ page })
   await which.getByRole("link", { name: /^fanout/ }).click();
   await expect(page).toHaveURL(/\/pipelines\/fanout\/[^/]+\/start\?project=ATLAS$/);
   await expect(page.getByRole("heading", { level: 1 })).toContainText("fanout");
+  // Past the samplesheet, the input and the review.
+  const next = page.locator('[data-field="wizard-buttons"]').getByRole("button", { name: /^(Next|Check)/ });
+  await next.click();
+  await next.click();
+  await expect(page.locator('[data-field="preview"]')).toContainText("3 rows");
+  await next.click();
+  await expect(page.locator("#launch-project")).toHaveValue("ATLAS");
 });
 
 test("the_runs_of_a_project_and_of_an_analysis_have_the_same_filters", async ({ page }) => {
@@ -384,4 +391,18 @@ test("the_runs_of_a_project_and_of_an_analysis_have_the_same_filters", async ({ 
     // Only its own.
     await expect(page.locator(row(fixture().runs.ok))).toHaveCount(0);
   }
+});
+
+test("clear_all_also_drops_a_search_still_being_typed", async ({ page }) => {
+  await page.goto("/?status=succeeded");
+  await expect(page.locator(row(fixture().runs.ok))).toBeVisible();
+  const search = page.getByRole("searchbox", { name: "Search by name or title" });
+  // The search waits for a pause in the typing: here "Clear all" comes first.
+  await page.clock.install();
+  await search.fill("no such run");
+  await page.getByRole("button", { name: "Clear all" }).click();
+  await expect(search).toHaveValue("");
+  await page.clock.runFor(1_000);
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.locator(row(fixture().runs.failed))).toBeVisible();
 });

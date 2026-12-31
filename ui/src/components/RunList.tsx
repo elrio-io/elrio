@@ -132,8 +132,19 @@ function Search({ value, onChange }: { value: string; onChange: (v: string) => v
       placeholder="Search name or title"
       value={text}
       onChange={(e) => setText(e.target.value)}
-      className="min-w-0 flex-1 basis-40 rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm text-ink"
+      className="min-w-0 flex-1 basis-32 rounded-md border border-line-strong bg-surface px-2 py-1.5 text-sm text-ink"
     />
+  );
+}
+
+/** Its name, with the version in grey: many rows have the same name. */
+function PipelineOf({ run: r }: { run: RunSummary }) {
+  const name = r.pipeline_version?.name ?? r.pipeline;
+  if (!name) return pipelineName(r.pipeline_version, r.pipeline);
+  return (
+    <>
+      {name} <span className="text-muted">{r.pipeline_version?.name ? r.pipeline_version.version : "draft"}</span>
+    </>
   );
 }
 
@@ -208,7 +219,10 @@ export function RunList({
         set(k === "pipeline" ? { pipeline: "", version: "" } : { [k]: "" });
       },
     }));
+  /** Goes up with "Clear all", which also drops what is typed and not asked for yet. */
+  const [cleared, setCleared] = useState(0);
   const clearAll = () => {
+    setCleared((c) => c + 1);
     setDates(false);
     clear();
   };
@@ -217,18 +231,7 @@ export function RunList({
     return (
       <Card>
         <p className="text-muted">
-          No runs {project ? "in this project " : analysis ? "in this analysis " : ""}yet.{" "}
-          {analysis ? (
-            "Add one from its page, or with elrio runs file."
-          ) : (
-            <>
-              Start one from a pipeline's page, under{" "}
-              <Link to="/pipelines" className="text-link underline">
-                Pipelines
-              </Link>
-              .
-            </>
-          )}
+          No runs {project ? "in this project " : analysis ? "in this analysis " : ""}yet.{analysis ? " Add one from its own page, or with elrio runs file." : ""}
         </p>
       </Card>
     );
@@ -241,7 +244,7 @@ export function RunList({
     <div className="grid gap-3">
       <NotUpdating late={list.late ?? counts.late} />
       <div role="search" aria-label="Filter the runs" className="flex flex-wrap items-center gap-2">
-        <Search value={f.search} onChange={(search) => set({ search })} />
+        <Search key={cleared} value={f.search} onChange={(search) => set({ search })} />
         <Picker
           label="Status"
           none="Any status"
@@ -344,7 +347,7 @@ export function RunList({
                 width: 1.4,
                 cell: (r) => (
                   <span data-field="pipeline" className="block wrap-anywhere text-ink-2">
-                    {pipelineName(r.pipeline_version, r.pipeline)}
+                    <PipelineOf run={r} />
                   </span>
                 ),
               },

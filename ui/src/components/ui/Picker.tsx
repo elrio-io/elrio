@@ -30,7 +30,7 @@ export function Picker({
       value={value}
       onChange={(e) => onChange(e.target.value)}
       className={cx(
-        "max-w-40 min-w-0 rounded-md border px-2 py-1.5 text-sm",
+        "max-w-29 min-w-0 rounded-md border px-2 py-1.5 text-sm 2xl:max-w-40",
         value ? "border-accent bg-selected font-medium text-selected-ink" : "border-line-strong bg-surface text-ink",
       )}
     >

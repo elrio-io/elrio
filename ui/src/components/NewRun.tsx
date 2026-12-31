@@ -61,11 +61,11 @@ export function WhichPipeline({
             <Link
               ref={i === 0 ? takeFocus : undefined}
               to={`/pipelines/${encodeURIComponent(p.name)}/${encodeURIComponent(p.version)}/start${into ? `?${into}` : ""}`}
-              className="flex flex-wrap items-baseline gap-x-3 px-4 py-2.5 hover:bg-subtle"
+              className="grid items-baseline gap-x-4 px-4 py-2.5 hover:bg-subtle sm:grid-cols-5"
             >
-              <span className="font-mono font-semibold text-ink">{p.name}</span>
-              {p.description && <span className="wrap-anywhere text-ink-2">{p.description}</span>}
-              <span className="text-xs text-muted">
+              <span className="font-mono font-semibold wrap-anywhere text-ink">{p.name}</span>
+              <span className="wrap-anywhere text-ink-2 sm:col-span-3">{p.description}</span>
+              <span className="text-xs text-muted sm:text-right">
                 {p.version}
                 {p.name === newest && ", as the newest run here"}
               </span>
