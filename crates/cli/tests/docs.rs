@@ -1,7 +1,8 @@
 //! The docs stay true (CLAUDE.md, "Checks of the docs"): links and anchors in
 //! Markdown files resolve, every test they link to exists, every page in
-//! `docs/` is linked from another doc, and the commands table in
-//! `docs/running.md` matches the `elrio` binary.
+//! `docs/` is in the website's menu, the commands table in
+//! `docs/commands.md` matches the `elrio` binary, every field of
+//! `pipeline.json` is described, and the tutorial builds the example it says.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -394,19 +395,87 @@ fn every_test_linked_from_the_docs_exists() {
     report("linked tests that do not exist", &problems);
 }
 
+/// `docs/SUMMARY.md` is the menu of the docs website (docs/site/README.md). A
+/// page that it leaves out would be on GitHub only.
 #[test]
-fn every_page_in_docs_is_linked_from_another_doc() {
+fn every_page_in_docs_is_in_the_websites_menu() {
     let docs = docs();
-    let linked: BTreeSet<PathBuf> = local_links(&docs)
+    let summary = Path::new("docs/SUMMARY.md");
+    let listed: BTreeSet<PathBuf> = local_links(&docs)
         .into_iter()
-        .filter_map(|l| l.path.filter(|p| *p != l.from))
+        .filter(|l| l.from == summary)
+        .filter_map(|l| l.path)
         .collect();
     let problems: Vec<String> = docs
         .keys()
-        .filter(|p| p.starts_with("docs") && !linked.contains(*p))
-        .map(|p| format!("{} is not linked from any other doc", p.display()))
+        .filter(|p| p.starts_with("docs") && !p.starts_with("docs/site") && *p != summary)
+        .filter(|p| !listed.contains(*p))
+        .map(|p| format!("{} is not in docs/SUMMARY.md", p.display()))
         .collect();
-    report("unreachable docs", &problems);
+    report("pages that the website would not show", &problems);
+}
+
+/// Every property that `schema` declares, at any depth.
+fn fields(schema: &serde_json::Value, out: &mut BTreeSet<String>) {
+    match schema {
+        serde_json::Value::Object(map) => {
+            if let Some(serde_json::Value::Object(properties)) = map.get("properties") {
+                out.extend(properties.keys().cloned());
+            }
+            map.values().for_each(|v| fields(v, out));
+        }
+        serde_json::Value::Array(all) => all.iter().for_each(|v| fields(v, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn every_field_of_a_pipeline_is_described() {
+    let root = repo_root();
+    let schema = std::fs::read_to_string(root.join("schema/spec.schema.json")).unwrap();
+    let mut all = BTreeSet::new();
+    fields(&serde_json::from_str(&schema).unwrap(), &mut all);
+    assert!(all.contains("for_each") && all.contains("stage_as"));
+    // How an output is compared: the page says to leave it out.
+    all.remove("normalised");
+    all.remove("normaliser");
+    let page = std::fs::read_to_string(root.join("docs/pipeline-json.md")).unwrap();
+    let problems: Vec<String> = all
+        .iter()
+        .filter(|f| !page.contains(&format!("`{f}`")) && !page.contains(&format!("\"{f}\"")))
+        .map(|f| format!("`{f}` is not in docs/pipeline-json.md"))
+        .collect();
+    report("fields of pipeline.json that the docs leave out", &problems);
+}
+
+/// The ```json blocks of a page, in order.
+fn json_blocks(markdown: &str) -> Vec<String> {
+    markdown
+        .split("\n```json\n")
+        .skip(1)
+        .map(|rest| rest.split("\n```").next().unwrap().to_owned())
+        .collect()
+}
+
+/// Someone who follows the tutorial ends with the pipeline in
+/// `examples/reads`, which the test in `reads.rs` runs.
+#[test]
+fn the_tutorial_builds_the_example_pipeline() {
+    let root = repo_root();
+    let page = std::fs::read_to_string(root.join("docs/write-a-pipeline.md")).unwrap();
+    let blocks = json_blocks(&page);
+    let mut built: serde_json::Value = serde_json::from_str(&blocks[0]).unwrap();
+    for step in &blocks[1..3] {
+        let step: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&format!("{{{step}}}")).unwrap();
+        built["steps"].as_object_mut().unwrap().extend(step);
+    }
+    let example = std::fs::read_to_string(root.join("examples/reads/pipeline.json")).unwrap();
+    let example: serde_json::Value = serde_json::from_str(&example).unwrap();
+    assert_eq!(
+        built, example,
+        "docs/write-a-pipeline.md builds another pipeline"
+    );
 }
 
 /// The roadmap is GitHub issues (CLAUDE.md, "The roadmap"). A second list in
@@ -460,7 +529,7 @@ fn commands_table_matches_the_cli() {
         "no commands in `elrio --help`:\n{help}"
     );
 
-    let page = std::fs::read_to_string(repo_root().join("docs/running.md")).unwrap();
+    let page = std::fs::read_to_string(repo_root().join("docs/commands.md")).unwrap();
     let documented: BTreeSet<&str> = page
         .lines()
         .filter_map(|l| l.strip_prefix("| `elrio "))
@@ -476,7 +545,7 @@ fn commands_table_matches_the_cli() {
             .map(|c| format!("`elrio {c}` is in the table but is not a command")),
     );
     report(
-        "the commands table in docs/running.md is out of date",
+        "the commands table in docs/commands.md is out of date",
         &problems,
     );
 }

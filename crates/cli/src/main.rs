@@ -358,7 +358,7 @@ enum Command {
     },
     /// Let Claude or another agent drive elrio: an MCP server on standard
     /// input and output, talking to an `elrio serve`. Agents start it
-    /// themselves; see docs/running.md.
+    /// themselves; see docs/ai-agent.md.
     ///
     /// On a server with logins, the agent's own key comes from `ELRIO_KEY`.
     Mcp {

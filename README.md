@@ -33,7 +33,7 @@ elrio is free and open source under the [Apache 2.0 license](LICENSE).
 
 The name comes from *el río*, Spanish for "the river", and is said the same way.
 
-[Try it locally](#try-it) · [Develop with an AI agent](docs/get-started.md#develop-a-pipeline-with-an-ai-agent) · [Run on AWS](docs/get-started.md#share-the-pipeline-on-aws)
+[Try it locally](#try-it) · [Develop with an AI agent](docs/ai-agent.md) · [Run on AWS](deploy/aws/README.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/run-dark.png">
@@ -59,8 +59,8 @@ This finds the genes that differ between two groups of made-up samples. Building
 its containers takes a few minutes the first time, and the run about ten seconds.
 To see the results, run `elrio serve` and open http://127.0.0.1:8080.
 
-**[Get started](docs/get-started.md)** carries on from here. You change the
-pipeline, connect an AI agent, and share the new version on AWS.
+**[Run your first pipeline](docs/first-pipeline.md)** explains each of these steps, and
+what you should see. The guide after it shows how to change the pipeline.
 
 ## What it can't do yet
 
@@ -81,13 +81,12 @@ building next, in order.
 
 ## Read more
 
-- [Get started](docs/get-started.md), from a first change to a shared server
-- [How it works](docs/how-it-works.md), and why we built it this way
-- [Write a pipeline](docs/writing-pipelines.md)
-- [Run and follow pipelines](docs/running.md), from a terminal, a browser or an
-  agent
+- [Run your first pipeline](docs/first-pipeline.md)
+- [Start a run in the browser](docs/run-in-browser.md)
+- [Turn your scripts into a pipeline](docs/write-a-pipeline.md)
 - [Set it up on AWS](deploy/aws/README.md)
-- [What works and what doesn't](docs/status.md)
+- [Why it works this way](docs/why.md)
+- [All the docs](docs/SUMMARY.md)
 
 If something breaks, please [open an
 issue](https://github.com/elrio-io/elrio/issues). To work on elrio itself, start

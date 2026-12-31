@@ -188,3 +188,14 @@ jobs:
           sha256sum elrio* install.sh THIRD-PARTY-NOTICES.txt > SHA256SUMS
           gh release create "v$VERSION" ./* --target "$GITHUB_SHA" \
             --title "elrio $VERSION" --generate-notes --notes "Built from $GITHUB_SHA. On a laptop, install it with install.sh; on AWS, with: elrio cloud upgrade --version $VERSION"
+
+  docs:
+    # GitHub starts nothing by itself for a release that a workflow made.
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    uses: ./.github/workflows/docs.yml
+    # All that docs.yml's jobs ask for, or GitHub refuses to start it.
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
