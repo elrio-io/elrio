@@ -1418,9 +1418,9 @@ container has run for an hour and the worker is still there. At 72 hours it
 shuts down whatever runs. The hook does not count a finishing machine as one
 that takes work, though it counts towards `max_workers`, and sweeps machines
 an hour past 24 hours, or 72 if tagged. A machine is finishing too when its
-worker holds a claimed job but has signed off, as after `FAULTS_TO_LEAVE`
-faults, or has been silent for 6 minutes. The CPUs of the jobs that finishing
-machines run are taken off `ELRIO_OUTSTANDING_CPUS` first, so that a machine
+worker holds a claimed job, with its lease extended, but has signed off, as
+after `FAULTS_TO_LEAVE` faults, or has been silent for 6 minutes. The CPUs of
+the jobs that finishing machines run are taken off `ELRIO_OUTSTANDING_CPUS` first, so that a machine
 is launched only for steps that need one. When the pool has no machine and AWS
 starts none, the hook writes why to `/run/elrio/pool-status-<version>.json`, and
 `elrio serve` on the same machine returns it as `RunView.no_workers` while it
@@ -1443,8 +1443,9 @@ launches once.
 
 **Machines on which elrio never ran.** A worker's id is its machine's, so the
 pool compares the cloud's list with the database (`engine::machines`): a
-machine is at work if its worker has a row in `elrio_workers`, whose row stays
-until it signs off, or holds a claimed job, or if it is tagged as finishing.
+machine is at work if its worker has said within 6 minutes that it is alive
+(its row in `elrio_workers`, gone once it signs off), or holds a claimed job
+whose lease has not run out, or if it is tagged as finishing.
 Any other is ended once it is 20 minutes old and has been missing for 2
 minutes, because a worker that leaves signs off a moment before its machine
 goes. Nothing is judged until the database has been within reach for 3
@@ -1458,6 +1459,15 @@ while one of its machines takes steps, and one an hour when none does, so that
 a run never waits for ever for a person. A replacement
 that works, a new run (`RunStarted`) or a launch by hand (`set N`) lifts that. `elrio serve` looks every 2
 minutes on a machine that has `pool.json`, and launches nothing.
+
+A machine that freezes stops saying that it is alive and stops extending its
+leases, so the same rule ends it after about 8 minutes (6 of silence, then the
+2 minutes), and the scale hook launches another if steps wait. Waiting for its
+time to pass took a day or more, during which a run whose only machine it was
+stood still. Little is lost if only its network was down: its jobs could go to
+any other worker once their leases ran out, after 2 minutes. A frozen machine
+that is already tagged as finishing is not ended before its 73 hours, but it is
+not counted as one that takes work either, so it delays no step.
 
 **A machine's fault is not the step's.** An attempt that ends with
 `MachineFault` (§7), or an input copy that ends with `Local`, is handed back

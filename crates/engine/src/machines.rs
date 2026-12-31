@@ -10,7 +10,8 @@ use crate::run::{RUN_LOST_AFTER, Result};
 use crate::session::Db;
 
 /// A worker says every 40 s that it is alive. One that is silent for this
-/// long has left, though the database was away when it signed off.
+/// long has left, though the database was away when it signed off, or its
+/// machine is frozen.
 const SILENT_FOR: Duration = Duration::from_secs(360);
 
 #[derive(Debug, Clone)]
@@ -21,8 +22,9 @@ pub struct Machines {
 /// What the database said of the machines.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Seen {
-    /// The workers that have said they are alive and have not left, and
-    /// those with a job in hand.
+    /// The workers that say they are alive and have not left, and those with
+    /// a job in hand. A job whose lease has run out is in nobody's hand:
+    /// any worker may take it.
     pub at_work: BTreeSet<String>,
     /// Those of them that take no more jobs and only finish what they have,
     /// with the CPUs that these jobs ask for, counted as the scale hook's
@@ -42,13 +44,18 @@ impl Machines {
     /// Nothing until the database has been within reach for `settled`: a
     /// worker may not have said yet that it is there.
     pub async fn seen(&self, settled: Duration) -> Result<Option<Seen>> {
-        // A worker that was told to stop has no row, but finishes its jobs.
+        // A worker that was told to stop has no row, but finishes its jobs,
+        // whose leases it extends. One on a frozen machine does neither. The
+        // leases count only because the database is within reach for longer
+        // than one of them (`settled`, below).
         let rows = self
             .client
             .query(
                 "SELECT worker FROM elrio_workers
-                 UNION SELECT worker FROM elrio_tasks WHERE state = 'claimed' AND worker IS NOT NULL",
-                &[],
+                 WHERE last_seen > now() - make_interval(secs => $1)
+                 UNION SELECT worker FROM elrio_tasks
+                 WHERE state = 'claimed' AND worker IS NOT NULL AND lease_expires > now()",
+                &[&SILENT_FOR.as_secs_f64()],
             )
             .await
             .map_err(pg)?;
@@ -59,7 +66,7 @@ impl Machines {
                      SELECT 1 FROM elrio_runs r WHERE r.run_id = t.run_id
                      AND r.last_seen < now() - make_interval(secs => $2))), 0)::BIGINT
                  FROM elrio_tasks t
-                 WHERE t.state = 'claimed' AND t.worker IS NOT NULL
+                 WHERE t.state = 'claimed' AND t.worker IS NOT NULL AND t.lease_expires > now()
                    AND NOT EXISTS (
                      SELECT 1 FROM elrio_workers w WHERE w.queue = t.queue AND w.worker = t.worker
                      AND w.last_seen > now() - make_interval(secs => $1))

@@ -476,7 +476,7 @@ async fn steps_that_wait_get_a_machine_while_a_leaving_one_finishes_its_last() {
     // Its run is lost, so the 8 CPUs that the hook is told of are others'.
     let lost = "INSERT INTO elrio_runs (run_id, host, last_seen) VALUES ('r', 'h', now() - interval '1 hour')";
     client.execute(lost, &[]).await.unwrap();
-    on.scale(16);
+    on.scale(12);
     assert_eq!(on.ec2.running(), ["i-0", "i-1", "i-2"]);
 }
 
@@ -495,6 +495,89 @@ async fn a_worker_that_is_silent_for_long_is_counted_as_leaving() {
     client.execute(silent, &[&7]).await.unwrap();
     on.scale(8);
     assert_eq!(on.ec2.running(), ["i-0", "i-1"]);
+}
+
+/// The machine's worker says nothing any more, neither that it is alive nor
+/// that it still has its step.
+async fn freezes(client: &tokio_postgres::Client) {
+    for silent in [
+        "UPDATE elrio_workers SET last_seen = now() - interval '7 min'",
+        "UPDATE elrio_tasks SET lease_expires = now() - interval '5 min'",
+    ] {
+        client.execute(silent, &[]).await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_that_freezes_on_a_runs_last_step_is_replaced_within_minutes() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale(8);
+    on.ec2.age("i-0", 60);
+    queue.touch_worker("i-0").await.unwrap();
+    let client = works_on(&on, "i-0", 8).await;
+    on.scale(8);
+    freezes(&client).await;
+    on.scale(8);
+    assert_eq!(on.ec2.running(), ["i-0"], "not at the first look");
+    on.wait(3);
+    assert_eq!(on.scale(8), Value::Null, "elrio did run on it");
+    assert_eq!(on.ec2.running(), ["i-1"]);
+}
+
+/// Its step went to another machine, so nothing but its silence shows it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_frozen_machine_without_a_step_does_not_count_for_the_next_run() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale(8);
+    on.ec2.age("i-0", 60);
+    queue.touch_worker("i-0").await.unwrap();
+    let client = works_on(&on, "i-0", 8).await;
+    on.scale(8);
+    freezes(&client).await;
+    let done = "UPDATE elrio_tasks SET state = 'done', lease_expires = NULL";
+    client.execute(done, &[]).await.unwrap();
+    on.scale(8);
+    on.wait(3);
+    on.scale(8);
+    assert_eq!(on.ec2.running(), ["i-1"]);
+}
+
+/// It was told to stop, so it has signed off, and freezes on its last step.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leaving_machine_that_freezes_is_replaced_too() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale(8);
+    on.ec2.age("i-0", 60);
+    queue.touch_worker("i-0").await.unwrap();
+    let client = works_on(&on, "i-0", 8).await;
+    queue.sign_off("i-0").await.unwrap();
+    on.scale(8);
+    assert_eq!(on.ec2.running(), ["i-0"]);
+    freezes(&client).await;
+    on.scale(8);
+    on.wait(3);
+    assert_eq!(on.scale(8), Value::Null, "elrio did run on it");
+    assert_eq!(on.ec2.running(), ["i-1"]);
+}
+
+/// Its worker lives, and takes the step again itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_that_only_lost_hold_of_a_step_is_kept() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale(8);
+    on.ec2.age("i-0", 60);
+    queue.touch_worker("i-0").await.unwrap();
+    let client = works_on(&on, "i-0", 8).await;
+    freezes(&client).await;
+    queue.touch_worker("i-0").await.unwrap();
+    on.scale(8);
+    on.wait(60);
+    on.scale(8);
+    assert_eq!(on.ec2.running(), ["i-0"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

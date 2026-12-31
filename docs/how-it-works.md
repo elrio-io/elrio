@@ -253,6 +253,12 @@ small test, two workers downloaded 76 bytes this way, and at least 1.9 MB withou
 it. A genome index of 30 GB makes the difference larger. The cost is that we have to
 manage the machines ourselves, including the ones that fail while starting.
 
+A machine can also freeze in the middle of a step. If elrio hears nothing from it for
+about 8 minutes, it ends the machine and starts another if steps are waiting. The step
+runs again from its beginning. That also happens if only the machine's network was down
+for that long. We accept this because a frozen machine costs money, and a run
+could otherwise wait a day for a new one.
+
 When several runs share the machines, each is promised a share. If a colleague
 starts 6 samples while your 96 are running, their next step gets the first free
 room. In a simulation, the small run finished in 3.5 hours instead of 7.1, and the
