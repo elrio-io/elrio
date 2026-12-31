@@ -28,6 +28,8 @@ test("the_pipelines_page_has_one_row_for_each_pipeline", async ({ page }) => {
   await expect(fanout.getByRole("link", { name: "New run" })).toHaveAttribute("href", "/pipelines/fanout/1.0/start");
   await fanout.getByRole("link", { name: "fanout", exact: true }).click();
   await expect(page).toHaveURL(/\/pipelines\/fanout\/1\.0$/);
+  // The list, with its own counts, stays until the page has loaded.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("fanout");
   await expect(page.locator('[data-field="runs"]')).toContainText(`${runs} in all`);
   await tab(page, "Runs").click();
   await expect(page.locator('[data-field="how-many"]')).toHaveText(`${runs} ${runs === 1 ? "run" : "runs"}`);
@@ -87,12 +89,13 @@ test("a_pipelines_runs_are_only_its_own_and_can_be_narrowed", async ({ page }) =
   await expect(page.getByLabel("Pipeline", { exact: true })).toHaveCount(0);
   const names = await page.locator('[data-run] [data-field="number"]').allTextContents();
   expect(names.filter((n) => !n.startsWith("FANOUT"))).toEqual([]);
-  // The list's own version filter, and not the page's version.
+  // The list's own version filter, and not the page's version. It offers the
+  // versions that have runs: the fixture's own run is of a draft.
   const filters = page.getByRole("search", { name: "Filter the runs" });
-  await filters.getByLabel("Version").selectOption("1.0");
-  await expect(page).toHaveURL(/tab=runs&version=1\.0$/);
-  await expect(page.getByRole("button", { name: /Version: 1\.0/ })).toBeVisible();
-  await expect(page.locator('[data-run] [data-field="pipeline"]').first()).toHaveText("1.0");
+  await filters.getByLabel("Version").selectOption("draft");
+  await expect(page).toHaveURL(/tab=runs&version=draft$/);
+  await expect(page.getByRole("button", { name: /Version: draft/ })).toBeVisible();
+  await expect(page.locator('[data-run] [data-field="pipeline"]').first()).toHaveText("draft");
   // Taking every filter off leaves the pipeline's runs.
   await filters.getByLabel("Status").selectOption("failed");
   await page.getByRole("button", { name: "Clear all" }).click();
