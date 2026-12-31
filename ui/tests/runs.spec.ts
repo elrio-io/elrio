@@ -5,7 +5,25 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, noBrowserErrors, runAt, startRun } from "./fixture";
 
-const status = (page: Page) => page.getByRole("combobox", { name: "Status" });
+/** The button of a filter, whatever is chosen in it. */
+const filter = (page: Page, name: string) => page.getByRole("search").getByRole("button", { name: new RegExp(`^${name}\\b(?! by)`) });
+/** Ticks, or takes the tick off, choices of a filter, and closes it. */
+async function pick(page: Page, name: string, ...choices: string[]) {
+  await filter(page, name).click();
+  const list = page.getByRole("group", { name, exact: true });
+  for (const c of choices) await list.locator("label").filter({ hasText: new RegExp(`^${c}`) }).click();
+  await page.keyboard.press("Escape");
+  await expect(list).toHaveCount(0);
+}
+/** How many runs a choice says that it gives. */
+async function gives(page: Page, name: string, choice: string): Promise<number> {
+  await filter(page, name).click();
+  const said = await page.getByRole("group", { name, exact: true }).locator("label").filter({ hasText: new RegExp(`^${choice}`) }).innerText();
+  await page.keyboard.press("Escape");
+  return Number(/(\d+)\s*rows?/.exec(said)?.[1]);
+}
+const next = (page: Page) => page.getByRole("button", { name: "Next", exact: true });
+const tick = (page: Page, run: string) => page.locator(row(run)).getByRole("checkbox");
 const howMany = (page: Page) => page.locator('[data-field="how-many"]');
 const row = (run: string) => `[data-run="${run}"]`;
 
@@ -59,12 +77,12 @@ test("the_runs_list_shows_pipeline_status_progress_tasks_and_who", async ({ page
 test("the_runs_list_filters_by_status", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator(row(fixture().runs.ok))).toBeVisible();
-  await status(page).selectOption("failed");
+  await pick(page, "Status", "Failed");
   await expect(page.locator(row(fixture().runs.wide_failed))).toBeVisible();
   await expect(page.locator(row(fixture().runs.ok))).toHaveCount(0);
   const states = await page.locator('[data-run] [data-field="state"]').allInnerTexts();
   expect(new Set(states)).toEqual(new Set(["Failed"]));
-  await status(page).selectOption("");
+  await pick(page, "Status", "Failed");
   await expect(page.locator(row(fixture().runs.ok))).toBeVisible();
 });
 
@@ -83,13 +101,16 @@ test("every_run_can_be_reached_and_the_counts_are_of_all_of_them", async ({ page
   await expect(page.locator("[data-run]")).toHaveCount(50);
   await expect(howMany(page)).toHaveText(`${every.length} runs`);
   await expect(page.locator(row(fixture().runs.oldest))).toHaveCount(0);
-  while (await older(page).isVisible()) {
-    const shown = await page.locator("[data-run]").count();
-    await older(page).click();
-    await expect.poll(() => page.locator("[data-run]").count()).toBeGreaterThan(shown);
+  await expect(page.locator('[data-field="shown"]')).toHaveText(`1 to 50 of ${every.length}`);
+  await expect(page.getByRole("button", { name: "Previous" })).toBeDisabled();
+  const ids = await listed(page);
+  while (await next(page).isEnabled()) {
+    const first = (await listed(page))[0];
+    await next(page).click();
+    await expect(page.locator("[data-run]").first()).not.toHaveAttribute("data-run", first ?? "");
+    ids.push(...(await listed(page)));
   }
   // Every run once, in the server's order.
-  const ids = await page.locator("[data-run]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-run")));
   expect(ids).toEqual(every);
   await expect(page.locator(row(fixture().runs.oldest)).locator('[data-field="state"]')).toHaveText("Failed");
   expect(errors).toEqual([]);
@@ -121,94 +142,81 @@ const many = (n: number, at: (n: number) => string = () => "succeeded") => Array
 async function answerFrom(page: Page, all: () => Made[]) {
   await page.route("**/api/v1/runs?*", async (route) => {
     const q = new URL(route.request().url()).searchParams;
-    const from = q.get("before") ? all().findIndex((r) => r.run_id === q.get("before")) + 1 : 0;
-    const at = all().slice(from).filter((r) => !q.get("state") || r.state === q.get("state"));
-    await route.fulfill({ json: at.slice(0, Math.min(200, Number(q.get("limit") ?? 50))) });
+    const states = q.getAll("state");
+    const ids = q.getAll("run");
+    const at = all().filter((r) => (!states.length || states.includes(r.state)) && (!ids.length || ids.includes(r.run_id)));
+    const skip = Number(q.get("skip") ?? 0);
+    await route.fulfill({ json: at.slice(skip, skip + Number(q.get("limit") ?? 50)) });
   });
   await page.route("**/api/v1/runs/counts*", (route) => {
     const of = (state: string) => all().filter((r) => r.state === state).length;
     const [running, succeeded, failed, cancelled, lost] = ["running", "succeeded", "failed", "cancelled", "lost"].map(of);
-    return route.fulfill({ json: { total: all().length, running, succeeded, failed, cancelled, lost } });
+    return route.fulfill({ json: { total: all().length, running, succeeded, failed, cancelled, lost, sign_offs: {}, projects: {}, pipelines: {}, versions: {}, started_by: {} } });
   });
 }
 const listed = (page: Page) => page.locator("[data-run]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-run")));
-const older = (page: Page) => page.getByRole("button", { name: /^Show \d+ more/ });
 
-test("a_run_that_newer_ones_push_off_the_first_page_stays_and_keeps_up", async ({ page }) => {
-  let all = many(60, (n) => (n === 11 ? "running" : "succeeded"));
+test("the_second_page_keeps_up_as_runs_start_and_end", async ({ page }) => {
+  let all = many(120, (n) => (n === 65 ? "running" : "succeeded"));
   await answerFrom(page, () => all);
   await page.goto("/");
   await expect(page.locator("[data-run]")).toHaveCount(50);
-  await page.getByRole("button", { name: "Show 10 more runs" }).click();
-  await expect(page.locator("[data-run]")).toHaveCount(60);
-  await expect(page.locator(`${row("run-11")} [data-field="state"]`)).toHaveText("Running");
-  // Two more start, so run-11 is no longer on the first page. It then ends.
-  all = [made(62), made(61), ...all.map((r) => (r.run_id === "run-11" ? made(11) : r))];
-  await expect(page.locator("[data-run]")).toHaveCount(62, { timeout: 15_000 });
-  await expect(page.locator(`${row("run-11")} [data-field="state"]`)).toHaveText("Succeeded", { timeout: 15_000 });
-  expect(await listed(page)).toEqual(all.map((r) => r.run_id));
+  await next(page).click();
+  await expect(page).toHaveURL(/\?page=2$/);
+  await expect(page.locator(`${row("run-65")} [data-field="state"]`)).toHaveText("Running");
+  // Two more start, one ends, and one gets a verdict.
+  all = [
+    made(122),
+    made(121),
+    ...all.map((r) => (r.run_id === "run-65" ? made(65) : r.run_id === "run-60" ? { ...r, verdict: { verdict: { type: "rejected", reason: "swapped" }, by: null, ts_ms: 1 } } : r)),
+  ];
+  await expect(page.locator(`${row("run-65")} [data-field="state"]`)).toHaveText("Succeeded", { timeout: 15_000 });
+  await expect(page.locator(row("run-60"))).toContainText("Rejected");
+  await expect.poll(() => listed(page), { timeout: 15_000 }).toEqual(all.slice(50, 100).map((r) => r.run_id));
 });
 
-test("an_older_run_that_ends_joins_the_filter_it_now_belongs_to_and_leaves_the_other", async ({ page }) => {
-  // Both run-15 and run-6 started before the newest 50.
-  let all = many(71, (n) => (n === 15 ? "running" : "succeeded"));
+test("a_page_that_is_no_longer_there_gives_the_last_one", async ({ page }) => {
+  let all = many(60, () => "running");
   await answerFrom(page, () => all);
-  await page.goto("/");
-  await status(page).selectOption({ label: "Succeeded (70)" });
-  await page.getByRole("button", { name: "Show 20 more runs" }).click();
-  await expect(page.locator("[data-run]")).toHaveCount(70);
-  all = many(71);
-  await expect(page.locator(row("run-15"))).toBeVisible({ timeout: 15_000 });
-  expect(await listed(page)).toEqual(all.map((r) => r.run_id));
-
-  all = many(70, (n) => (n % 7 === 0 ? "succeeded" : "running"));
-  await page.reload();
-  await status(page).selectOption({ label: "Running (60)" });
-  await older(page).click();
-  await expect(page.locator("[data-run]")).toHaveCount(60);
-  all = all.map((r) => (r.run_id === "run-6" ? made(6) : r));
-  await expect(page.locator(row("run-6"))).toHaveCount(0, { timeout: 15_000 });
+  await page.goto("/?status=running&page=2");
+  await expect(page.locator("[data-run]")).toHaveCount(10);
+  // The oldest 20 end, so there is only one page of running ones.
+  all = many(60, (n) => (n > 20 ? "running" : "succeeded"));
+  await expect(page.locator("[data-run]")).toHaveCount(40, { timeout: 15_000 });
+  await expect(page).toHaveURL(/\?status=running$/);
+  await page.goto("/?page=99");
+  await expect(page.locator("[data-run]")).toHaveCount(10);
 });
 
-test("a_verdict_given_to_an_older_run_shows_while_the_list_is_open", async ({ page }) => {
-  let all = many(60);
-  await answerFrom(page, () => all);
-  await page.goto("/");
-  await older(page).click();
-  await expect(page.locator("[data-run]")).toHaveCount(60);
-  all = all.map((r) => (r.run_id === "run-3" ? { ...r, verdict: { verdict: { type: "rejected", reason: "swapped" }, by: null, ts_ms: 1 } } : r));
-  await expect(page.locator(row("run-3"))).toContainText("Rejected", { timeout: 15_000 });
+test("the_number_of_rows_on_a_page_can_be_chosen", async ({ page }) => {
+  await answerFrom(page, () => many(120));
+  await page.goto("/?page=2");
+  await expect(page.locator("[data-run]").first()).toHaveAttribute("data-run", "run-70");
+  await page.getByRole("combobox", { name: "Rows on a page" }).selectOption("100");
+  await expect(page.locator("[data-run]")).toHaveCount(100);
+  await expect(page.locator("[data-run]").first()).toHaveAttribute("data-run", "run-120");
+  await expect(page).toHaveURL(/\?rows=100$/);
 });
 
-test("no_run_is_left_out_when_more_than_a_page_of_them_starts_at_once", async ({ page }) => {
-  let all = many(60);
-  await answerFrom(page, () => all);
+test("the_headings_and_the_pages_stay_in_view_while_the_rows_scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await answerFrom(page, () => many(60));
   await page.goto("/");
-  await older(page).click();
-  await expect(page.locator("[data-run]")).toHaveCount(60);
-  all = many(430);
-  await expect(page.locator("[data-run]").first()).toHaveAttribute("data-run", "run-430", { timeout: 15_000 });
-  // As many as are shown, with none missing between the new and the old.
-  const ids = await listed(page);
-  expect(ids).toEqual(all.slice(0, ids.length).map((r) => r.run_id));
-  // More rows than the server sends in one answer.
-  while (await older(page).isVisible()) {
-    const shown = (await listed(page)).length;
-    await older(page).click();
-    await expect.poll(async () => (await listed(page)).length).toBeGreaterThan(shown);
-  }
-  expect(await listed(page)).toEqual(all.map((r) => r.run_id));
+  await page.locator(row("run-11")).scrollIntoViewIfNeeded();
+  await expect(page.locator(row("run-60"))).not.toBeInViewport();
+  await expect(page.getByRole("columnheader", { name: "Took" })).toBeInViewport();
+  await expect(next(page)).toBeInViewport();
 });
 
 test("a_status_filter_finds_runs_older_than_the_first_page", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator("[data-run]")).toHaveCount(50);
-  await status(page).selectOption("failed");
+  await pick(page, "Status", "Failed");
   await expect(page.locator(row(fixture().runs.oldest))).toBeVisible();
   // The numbers are how many it finds.
   const n = await page.locator("[data-run]").count();
   await expect(howMany(page)).toHaveText(`${n} runs`);
-  await expect(status(page).locator("option:checked")).toHaveText(`Failed (${n})`);
+  expect(await gives(page, "Status", "Failed")).toBe(n);
 });
 
 test("a_stopped_run_is_cancelled_in_the_list_like_the_others_and_has_a_filter", async ({ page }) => {
@@ -222,7 +230,7 @@ test("a_stopped_run_is_cancelled_in_the_list_like_the_others_and_has_a_filter", 
   await done;
   await page.goto("/");
   await expect(page.locator(`${row(run)} [data-field="state"]`)).toHaveText("Cancelled");
-  await status(page).selectOption("cancelled");
+  await pick(page, "Status", "Cancelled");
   await expect(page.locator(row(run))).toBeVisible();
   await expect(page.locator(row(fixture().runs.ok))).toHaveCount(0);
   // Its page says that the step was cancelled, not that it still waits.
@@ -244,7 +252,9 @@ test("a_runs_name_and_title_are_whole_on_a_laptop_and_dates_have_their_year", as
   await expect(wide.locator('[data-field="title"]')).toHaveText(title);
   const cut = await wide.locator('[data-field="title"]').evaluate((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
   expect(cut).toBe(false);
-  // The name is on one line.
+  // The date is on one line, and so is the name.
+  const heights = await wide.locator('[data-field="started"]').evaluate((el) => el.getClientRects().length);
+  expect(heights).toBe(1);
   const lines = await wide.locator('[data-field="number"]').evaluate((el) => el.getClientRects().length);
   expect(lines).toBe(1);
   await expect(wide.locator('[data-field="started"]')).toHaveText(new RegExp(`^\\d+ \\w+ ${new Date().getFullYear()}, \\d\\d:\\d\\d$`));
@@ -254,11 +264,10 @@ test("a_runs_name_and_title_are_whole_on_a_laptop_and_dates_have_their_year", as
 test("filters_work_together_and_are_in_the_address", async ({ page }) => {
   const errors = noBrowserErrors(page);
   await page.goto("/");
-  await expect(page.getByRole("combobox", { name: "Version" })).toHaveCount(0);
-  await page.getByRole("combobox", { name: "Pipeline" }).selectOption("wide");
-  await expect(page.getByRole("combobox", { name: "Version" })).toBeVisible();
-  await page.getByRole("combobox", { name: "Version" }).selectOption("1.0");
-  await status(page).selectOption("failed");
+  await expect(filter(page, "Version")).toHaveCount(0);
+  await pick(page, "Pipeline", "wide");
+  await pick(page, "Version", "1\\.0");
+  await pick(page, "Status", "Failed");
   await expect(page).toHaveURL(/\?pipeline=wide&version=1\.0&status=failed$/);
   await expect(page.locator(row(fixture().runs.wide_failed))).toBeVisible();
   await expect(page.locator(row(fixture().runs.wide_ok))).toHaveCount(0);
@@ -270,9 +279,9 @@ test("filters_work_together_and_are_in_the_address", async ({ page }) => {
   await page.goto(address);
   await expect(page.locator(row(fixture().runs.wide_failed))).toBeVisible();
   await expect(page.locator(row(fixture().runs.wide_ok))).toHaveCount(0);
-  await expect(status(page)).toHaveValue("failed");
+  await expect(filter(page, "Status")).toHaveText(/^Status: Failed/);
   // One is taken off, and then all of them.
-  await page.getByRole("button", { name: "Remove the filter Status: Failed" }).click();
+  await pick(page, "Status", "Failed");
   await expect(page.locator(row(fixture().runs.wide_ok))).toBeVisible();
   await expect(page.locator(row(fixture().runs.ok))).toHaveCount(0);
   await page.getByRole("button", { name: "Clear all" }).click();
@@ -286,7 +295,6 @@ test("a_run_is_found_by_its_name_or_title", async ({ page }) => {
   const search = page.getByRole("searchbox", { name: "Search by name or title" });
   for (const text of ["fanout-draft-1", "batch 3"]) {
     await search.fill(text);
-    await expect(page.getByRole("button", { name: `Remove the filter Search: ${text}` })).toBeVisible();
     await expect(page.locator(row(fixture().runs.fanout))).toBeVisible();
     await expect(page.locator(row(fixture().runs.ok))).toHaveCount(0);
   }
@@ -319,11 +327,12 @@ test("runs_are_narrowed_by_the_dates_they_started_where_the_reader_is", async ({
   });
   await page.goto("/");
   await expect(page.locator(row(fixture().runs.ok))).toBeVisible();
-  const date = page.getByRole("combobox", { name: "Date" });
-  await date.selectOption("today");
+  await pick(page, "Started", "Today");
   const midnight = await page.evaluate(() => new Date().setHours(0, 0, 0, 0));
   await expect.poll(() => asked.at(-1)?.get("started_from")).toBe(String(midnight));
-  await date.selectOption("between");
+  await expect(filter(page, "Started")).toHaveText(/^Started: Today/);
+  await filter(page, "Started").click();
+  await page.getByLabel("Between two dates").check();
   await page.getByLabel("Started from").fill("2026-11-01");
   await page.getByLabel("Started until").fill("2026-11-30");
   await expect(page).toHaveURL(/\?from=2026-11-01&to=2026-11-30$/);
@@ -331,7 +340,7 @@ test("runs_are_narrowed_by_the_dates_they_started_where_the_reader_is", async ({
   const [from, until] = await page.evaluate(() => [new Date(2026, 10, 1).getTime(), new Date(2026, 11, 1).getTime()]);
   await expect.poll(() => asked.at(-1)?.get("started_until")).toBe(String(until));
   expect(asked.at(-1)?.get("started_from")).toBe(String(from));
-  await expect(page.getByRole("button", { name: "Remove the filter Started until: 30 Nov 2026" })).toBeVisible();
+  await expect(filter(page, "Started")).toHaveText(/^Started: 1 Nov 2026 to 30 Nov 2026/);
   await page.getByRole("button", { name: "Clear all" }).click();
   await expect(page.getByLabel("Started from")).toHaveCount(0);
 });
@@ -345,7 +354,7 @@ test("the_list_is_ordered_by_a_columns_header", async ({ page }) => {
   await expect(head("Started")).toHaveAttribute("aria-sort", "descending");
   await head("Took").getByRole("button").click();
   await expect(head("Took")).toHaveAttribute("aria-sort", "descending");
-  await expect(page).toHaveURL(/\?order=longest$/);
+  await expect(page).toHaveURL(/\?order=-took$/);
   await expect.poll(() => listed(page)).not.toEqual(newest);
   await head("Started").getByRole("button").click();
   await head("Started").getByRole("button").click();
@@ -383,8 +392,8 @@ test("the_runs_of_a_project_and_of_an_analysis_have_the_same_filters", async ({ 
   for (const path of ["/projects/atlas", "/analyses/1"]) {
     await page.goto(path);
     await expect(page.locator(row(fixture().runs.fanout))).toBeVisible();
-    await expect(page.getByRole("combobox", { name: "Project" })).toHaveCount(0);
-    await status(page).selectOption("lost");
+    await expect(filter(page, "Project")).toHaveCount(0);
+    await pick(page, "Status", "Lost");
     await expect(page.getByText("No runs match these filters.")).toBeVisible();
     await page.getByRole("button", { name: "Clear all" }).click();
     await expect(page.locator(row(fixture().runs.fanout))).toBeVisible();
@@ -405,4 +414,204 @@ test("clear_all_also_drops_a_search_still_being_typed", async ({ page }) => {
   await page.clock.runFor(1_000);
   await expect(page).toHaveURL(/\/$/);
   await expect(page.locator(row(fixture().runs.failed))).toBeVisible();
+});
+
+test("a_filter_takes_several_values_and_says_how_many_runs_each_gives", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  await page.goto("/");
+  const failed = await gives(page, "Status", "Failed");
+  const lost = await gives(page, "Status", "Lost");
+  expect(failed).toBeGreaterThan(1);
+  expect(lost).toBeGreaterThan(0);
+  await pick(page, "Status", "Failed", "Lost");
+  await expect(page).toHaveURL(/\?status=failed&status=lost$/);
+  await expect(howMany(page)).toHaveText(`${failed + lost} runs`);
+  await expect(filter(page, "Status")).toHaveText(/^Status: Failed, Lost/);
+  expect(new Set(await page.locator('[data-run] [data-field="state"]').allInnerTexts())).toEqual(new Set(["Failed", "Lost"]));
+  // Another filter counts only the runs that this one leaves, and this one
+  // still counts what each of its choices would give.
+  const wide = await gives(page, "Pipeline", "wide");
+  await pick(page, "Pipeline", "wide");
+  await expect(howMany(page)).toHaveText(`${wide} ${wide === 1 ? "run" : "runs"}`);
+  await expect.poll(() => gives(page, "Status", "Succeeded")).toBeGreaterThan(0);
+  expect(errors).toEqual([]);
+});
+
+test("the_link_to_one_pipelines_runs_narrows_the_list_to_them", async ({ page }) => {
+  await page.goto("/?pipeline=wide");
+  await expect(page.locator(row(fixture().runs.wide_ok))).toBeVisible();
+  await expect(page.locator(row(fixture().runs.ok))).toHaveCount(0);
+  await expect(filter(page, "Pipeline")).toHaveText(/^Pipeline: wide/);
+});
+
+test("columns_are_chosen_and_the_browser_remembers_them", async ({ page }) => {
+  await page.goto("/");
+  const head = (name: string) => page.getByRole("columnheader", { name, exact: true });
+  await expect(head("Started by")).toBeVisible();
+  await expect(head("Ended")).toHaveCount(0);
+  await page.getByRole("button", { name: "Columns" }).click();
+  await page.getByLabel("Ended").check();
+  await page.getByLabel("Tasks").check();
+  await page.getByLabel("Started by", { exact: true }).uncheck();
+  await expect(head("Ended")).toBeVisible();
+  await expect(head("Started by")).toHaveCount(0);
+  await expect(page.locator(`${row(fixture().runs.wide_ok)} [data-field="tasks"]`)).toHaveText("193 of 193 tasks");
+  await page.reload();
+  await expect(head("Ended")).toBeVisible();
+  await expect(head("Started by")).toHaveCount(0);
+  await page.getByRole("button", { name: "Columns" }).click();
+  await page.getByRole("button", { name: "Back to the usual columns" }).click();
+  await expect(head("Ended")).toHaveCount(0);
+  await expect(head("Started by")).toBeVisible();
+});
+
+test("two_ticked_runs_are_compared_the_older_one_first", async ({ page }) => {
+  await page.goto("/");
+  const compare = page.getByRole("group", { name: "The ticked runs" });
+  await expect(compare).toHaveCount(0);
+  await tick(page, fixture().runs.wide_failed).check();
+  await expect(compare.getByRole("button", { name: "Compare" })).toBeDisabled();
+  await tick(page, fixture().runs.wide_ok).check();
+  await expect(compare).toContainText("2 ticked");
+  await compare.getByRole("link", { name: "Compare" }).click();
+  await expect(page).toHaveURL(new RegExp(`/runs/${runAt("wide_ok")}/compare/`));
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("WIDE-1");
+});
+
+test("ticks_last_over_pages_and_end_with_another_filter", async ({ page }) => {
+  await answerFrom(page, () => many(60));
+  await page.goto("/");
+  await tick(page, "run-60").check();
+  await next(page).click();
+  await expect(page.locator("[data-run]")).toHaveCount(10);
+  await page.getByRole("checkbox", { name: "Tick every row on this page" }).check();
+  await expect(page.getByText("11 ticked")).toBeVisible();
+  await page.getByRole("button", { name: "Previous" }).click();
+  await expect(tick(page, "run-60")).toBeChecked();
+  await expect(tick(page, "run-59")).not.toBeChecked();
+  // A ticked run that a filter hides could be moved by mistake.
+  await pick(page, "Status", "Succeeded");
+  await expect(page.getByText(/ticked/)).toHaveCount(0);
+  await expect(tick(page, "run-60")).not.toBeChecked();
+});
+
+const projectOf = async (run: string) => ((await (await fetch(`${fixture().url}/api/v1/runs/${run}`)).json()) as { project?: string | null }).project ?? null;
+/** Moves a run as someone else would, on another page. */
+async function moveElsewhere(run: string, project?: string) {
+  const res = await fetch(`${fixture().url}/api/v1/runs/${run}/project`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ project, by: { type: "web_page" } }),
+  });
+  expect(res.ok).toBe(true);
+}
+/** A new run that is over. */
+async function ended(): Promise<string> {
+  const { run, done, release } = await startRun("held");
+  release();
+  await done;
+  return run;
+}
+async function moveTicked(page: Page, to: string) {
+  await page.getByRole("button", { name: "Move to a project" }).click();
+  await page.getByRole("list", { name: "Projects" }).getByRole("button", { name: to }).click();
+}
+
+test("a_ticked_run_is_moved_from_where_it_is_now_not_from_where_it_was", async ({ page }) => {
+  test.setTimeout(90_000);
+  const run = await ended();
+  await moveElsewhere(run, "ATLAS");
+  await page.goto("/");
+  await tick(page, run).check();
+  await next(page).click();
+  await expect(page.locator(row(run))).toHaveCount(0);
+  await expect(page.getByText("1 ticked")).toBeVisible();
+  await moveElsewhere(run);
+  await moveTicked(page, "Tumour atlas");
+  await expect(page.getByText("Moved 1 run to Tumour atlas.")).toBeVisible();
+  expect(await projectOf(run)).toBe("ATLAS");
+  // Nor does Undo take back what someone else did since.
+  await moveElsewhere(run);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText(/stayed: someone has moved it since\.$/)).toBeVisible();
+  expect(await projectOf(run)).toBeNull();
+});
+
+test("a_ticked_run_that_leaves_the_list_is_unticked", async ({ page }) => {
+  let all = many(120, () => "running");
+  await answerFrom(page, () => all);
+  await page.goto("/?status=running");
+  await tick(page, "run-120").check();
+  await tick(page, "run-119").check();
+  await next(page).click();
+  await tick(page, "run-70").check();
+  await expect(page.getByText("3 ticked")).toBeVisible();
+  // One ends on this page and one on the first; run-119 is still running.
+  all = all.map((r) => (r.run_id === "run-120" || r.run_id === "run-70" ? made(Number(r.run_id.slice(4))) : r));
+  await expect(page.getByText("1 ticked")).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: "Previous" }).click();
+  await expect(tick(page, "run-119")).toBeChecked();
+});
+
+test("a_run_that_left_the_list_a_moment_ago_is_not_moved", async ({ page }) => {
+  let all = many(3, () => "running");
+  await answerFrom(page, () => all);
+  const asked: string[] = [];
+  await page.route("**/api/v1/runs/*/project", (route) => {
+    asked.push(route.request().url());
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/?status=running");
+  await tick(page, "run-3").check();
+  await page.getByRole("button", { name: "Move to a project" }).click();
+  all = many(3);
+  // Before the page has asked again.
+  await page.getByRole("list", { name: "Projects" }).getByRole("button", { name: "Tumour atlas" }).click();
+  await expect(page.getByText("TOY-3 stayed: this list no longer has it.")).toBeVisible();
+  expect(asked).toEqual([]);
+});
+
+test("ticked_runs_move_to_a_project_and_back", async ({ page }) => {
+  test.setTimeout(90_000);
+  // Its own runs, because moving one is kept in its history for good.
+  const [a, b] = [await ended(), await ended()];
+  const filed = fixture().runs.fanout;
+  expect([await projectOf(a), await projectOf(b), await projectOf(filed)]).toEqual([null, null, "ATLAS"]);
+  await page.goto("/");
+  await tick(page, a).check();
+  await tick(page, b).check();
+  await page.getByRole("button", { name: "Move to a project" }).click();
+  await page.getByRole("list", { name: "Projects" }).getByRole("button", { name: "Tumour atlas" }).click();
+  await expect(page.getByText("Moved 2 runs to Tumour atlas.")).toBeVisible();
+  await expect(page.locator(`${row(a)} [data-field="project"]`)).toHaveText("Tumour atlas");
+  expect([await projectOf(a), await projectOf(b)]).toEqual(["ATLAS", "ATLAS"]);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText("Moved back.")).toBeVisible();
+  expect([await projectOf(a), await projectOf(b)]).toEqual([null, null]);
+  // One in an analysis stays, and the page says why.
+  await tick(page, filed).check();
+  await page.getByRole("button", { name: "Move to a project" }).click();
+  await page.getByRole("button", { name: "No project" }).click();
+  await expect(page.getByText("FANOUT-DRAFT-1 stayed: a run in an analysis is in the analysis's project, so move the analysis.")).toBeVisible();
+  expect(await projectOf(filed)).toBe("ATLAS");
+});
+
+test("on_a_phone_each_run_is_a_block_and_the_order_is_chosen_from_a_list", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.getByRole("columnheader", { name: "Took" })).toBeHidden();
+  const first = page.locator("[data-run]").first();
+  await expect(first.getByText("Started by")).toBeVisible();
+  await page.getByRole("combobox", { name: "Order", exact: true }).selectOption("Oldest first");
+  await expect(first).toHaveAttribute("data-run", fixture().runs.oldest);
+  await expect(page).toHaveURL(/\?order=started$/);
+  await pick(page, "Status", "Succeeded");
+  await expect(filter(page, "Status")).toHaveText(/^Status: Succeeded/);
+  await expect(first.locator('[data-field="state"]')).toHaveText("Succeeded");
+  await tick(page, (await first.getAttribute("data-run")) ?? "").check();
+  await page.getByRole("button", { name: "Move to a project" }).click();
+  const list = await page.getByRole("list", { name: "Projects" }).boundingBox();
+  expect(list?.x).toBeGreaterThanOrEqual(0);
+  expect((list?.x ?? 0) + (list?.width ?? 999)).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

@@ -2,6 +2,8 @@
 //! (ARCHITECTURE.md §15). A page holds only some of the runs, so what it
 //! shows is chosen here, and never in the page.
 
+use std::collections::BTreeMap;
+
 use core_types::ids::RunId;
 use core_types::project::{AnalysisNumber, ProjectKey, RunNumber};
 use core_types::reuse::Actor;
@@ -11,26 +13,29 @@ use tokio_postgres::types::ToSql;
 
 use crate::view::RunState;
 
-/// Which runs to list, and in what order. Everything given must hold.
+/// Which runs to list, and in what order. Everything given must hold; of a
+/// list of values, one must, and an empty list asks for nothing.
 #[derive(Debug, Clone, Default)]
 pub struct RunFilter {
-    pub project: Option<ProjectKey>,
-    /// Only runs in no project.
+    /// Only these runs, such as those ticked on a page.
+    pub runs: Vec<RunId>,
+    pub projects: Vec<ProjectKey>,
+    /// Runs in no project, besides those in `projects`.
     pub no_project: bool,
     pub analysis: Option<AnalysisNumber>,
     /// On a server with logins, the only projects whose runs the caller
     /// sees, besides runs in no project; `None` sees every project.
     pub seen: Option<Vec<ProjectKey>>,
-    /// Only runs that stand here now.
-    pub state: Option<RunState>,
-    /// Only runs of the pipeline with this name.
-    pub pipeline: Option<String>,
-    /// Only runs of this version of a pipeline; [`DRAFT`] for files that
+    /// Only runs that stand at one of these now.
+    pub states: Vec<RunState>,
+    /// Only runs of the pipelines with these names.
+    pub pipelines: Vec<String>,
+    /// Only runs of these versions of a pipeline; [`DRAFT`] for files that
     /// were no version.
-    pub version: Option<String>,
-    pub sign_off: Option<SignOff>,
-    /// Only runs that this one started: a [`RunStarter::key`].
-    pub started_by: Option<String>,
+    pub versions: Vec<String>,
+    pub sign_offs: Vec<SignOff>,
+    /// Only runs that one of these started: a [`RunStarter::key`].
+    pub started_by: Vec<String>,
     /// Only runs that started at this time or later, in milliseconds since
     /// the Unix epoch.
     pub started_from: Option<i64>,
@@ -39,6 +44,8 @@ pub struct RunFilter {
     /// Only runs with this in their name, title or run id, in any case.
     pub search: Option<String>,
     pub order: RunOrder,
+    /// How many of the first runs to leave out, for a page further on.
+    pub skip: i64,
 }
 
 /// The version that a run of files outside the catalogue is listed under.
@@ -55,16 +62,54 @@ pub enum SignOff {
     None,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl SignOff {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+            Self::Superseded => "superseded",
+            Self::None => "none",
+        }
+    }
+}
+
+/// What a list of runs is ordered by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RunOrder {
-    #[default]
-    Newest,
-    Oldest,
-    /// By how long each took, or has taken so far. How long a lost run took
-    /// is not known: those come last.
-    Longest,
-    Shortest,
+pub enum RunColumn {
+    /// Its number, such as `RNASEQ-14`: by pipeline, and then by number.
+    Name,
+    Title,
+    Pipeline,
+    Project,
+    Analysis,
+    State,
+    /// The name of whoever started it.
+    StartedBy,
+    Started,
+    Ended,
+    /// How long it took, or has taken so far. How long a lost run took is
+    /// not known.
+    Took,
+}
+
+/// The order of a list of runs. Runs that have nothing in the column, such as
+/// no title, come last either way, and of runs that have the same, the newest
+/// comes first. As a word it is the column, with a `-` before it for the
+/// largest or newest first, such as `-took`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunOrder {
+    pub by: RunColumn,
+    pub down: bool,
+}
+
+impl Default for RunOrder {
+    fn default() -> Self {
+        Self {
+            by: RunColumn::Started,
+            down: true,
+        }
+    }
 }
 
 /// What a list of runs can be narrowed to.
@@ -133,10 +178,55 @@ pub struct NamedRun {
     pub number: Option<RunNumber>,
 }
 
+/// How many runs a filter names, by each thing that they can be narrowed by.
+/// Each is counted as if nothing were asked of that thing itself, so that it
+/// says how many runs another choice would give.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunTally {
+    pub states: BTreeMap<String, i64>,
+    pub sign_offs: BTreeMap<String, i64>,
+    /// By project key, and `-` for runs in none.
+    pub projects: BTreeMap<String, i64>,
+    /// Whatever version is asked for too: a version is of a pipeline.
+    pub pipelines: BTreeMap<String, i64>,
+    /// Empty when no pipeline is asked for.
+    pub versions: BTreeMap<String, i64>,
+    pub started_by: BTreeMap<String, i64>,
+}
+
+impl RunTally {
+    /// Adds a row of [`RunFilter::count`].
+    pub(crate) fn add(&mut self, of: &str, value: String, runs: i64) {
+        let counts = match of {
+            "state" => &mut self.states,
+            "sign_off" => &mut self.sign_offs,
+            "project" => &mut self.projects,
+            "pipeline" => &mut self.pipelines,
+            "version" => &mut self.versions,
+            _ => &mut self.started_by,
+        };
+        counts.insert(value, runs);
+    }
+}
+
 /// What was said last of each run that was signed off.
 const SIGNED: &str = "\
     (SELECT DISTINCT ON (run_id) run_id, payload->'verdict'->>'type' AS said \
       FROM elrio_events WHERE kind = 'run_signed_off' ORDER BY run_id, seq DESC)";
+
+/// What people said of a run, as a [`SignOff`]'s name; reads the join `v`.
+const SAID: &str = "COALESCE(NULLIF(v.said, 'cleared'), 'none')";
+
+/// Each run's title now.
+const TITLES: &str = " LEFT JOIN (SELECT DISTINCT ON (run_id) run_id, payload->>'title' AS title \
+    FROM elrio_events WHERE kind = 'run_titled' ORDER BY run_id, seq DESC) t ON t.run_id = s.run_id";
+
+/// Each run's number now, as people read it (`name`), and as text that sorts
+/// by number (`place`).
+const NAMES: &str = " LEFT JOIN (SELECT DISTINCT ON (run_id) run_id, \
+      pipeline || '-' || CASE kind WHEN 'run' THEN '' ELSE upper(kind) || '-' END || number AS name, \
+      pipeline || ' ' || CASE kind WHEN 'run' THEN '' ELSE kind END || ' ' || lpad(number::text, 19, '0') AS place \
+    FROM elrio_run_numbers ORDER BY run_id, seq DESC) n ON n.run_id = s.run_id";
 
 /// How each run ended, whether it was recorded as lost, and when its
 /// orchestrator was last seen: what [`state`] reads.
@@ -172,6 +262,45 @@ const STARTER: &str = "CASE s.payload->'started_by'->>'type' \
      WHEN 'prompt' THEN 'prompt:' || (s.payload->'started_by'->>'app') \
      ELSE s.payload->'started_by'->>'type' END";
 
+/// Stands for no project, where a project's key would.
+pub const NO_PROJECT: &str = "-";
+
+/// A run's value of one of the [`FACETS`].
+fn value_of(facet: &str, state: &str) -> String {
+    match facet {
+        "state" => state.to_owned(),
+        "sign_off" => SAID.to_owned(),
+        "project" => format!("COALESCE(p.project, '{NO_PROJECT}')"),
+        "pipeline" => PIPELINE.to_owned(),
+        "version" => format!("({VERSION})"),
+        _ => format!("({STARTER})"),
+    }
+}
+
+/// What a run is ordered by in a column; nothing where it has nothing there.
+fn ordered_by(column: RunColumn, state: &str) -> String {
+    match column {
+        // By the characters' codes, so that the padding of the number counts
+        // whatever language the database sorts in.
+        RunColumn::Name => "n.place COLLATE \"C\"".to_owned(),
+        RunColumn::Title => "NULLIF(lower(t.title), '')".to_owned(),
+        RunColumn::Pipeline => format!("lower({PIPELINE})"),
+        RunColumn::Project => "lower(project.name)".to_owned(),
+        RunColumn::Analysis => "lower(analysis.name)".to_owned(),
+        RunColumn::State => state.to_owned(),
+        RunColumn::StartedBy => "lower(COALESCE(account.name, s.payload->'started_by'->>'name', \
+             s.payload->'started_by'->>'app', s.payload->'started_by'->>'type'))"
+            .to_owned(),
+        RunColumn::Started => "s.ts_ms".to_owned(),
+        RunColumn::Ended => "f.ts_ms".to_owned(),
+        RunColumn::Took => format!(
+            "CASE {state} WHEN 'lost' THEN NULL \
+               WHEN 'running' THEN (extract(epoch FROM now()) * 1000)::bigint \
+               ELSE f.ts_ms END - s.ts_ms"
+        ),
+    }
+}
+
 /// The starts of runs, for a query that asks each of them several things. The
 /// parts are taken out in one go, because PostgreSQL would otherwise unpack
 /// the whole event for each: with 200 files a run, that is most of the time.
@@ -204,22 +333,58 @@ impl Query {
     }
 }
 
+/// The tables that a query reads besides the starts of runs. Each costs a
+/// look at every run, so only those that the query needs are joined.
+#[derive(Default)]
+struct Joins {
+    states: bool,
+    signed: bool,
+    titles: bool,
+    names: bool,
+    /// The names of projects, of analyses and of accounts.
+    called: bool,
+}
+
+impl Joins {
+    fn sql(&self) -> String {
+        let mut sql = String::from("LEFT JOIN elrio_run_places p ON p.run_id = s.run_id");
+        if self.states {
+            sql.push(' ');
+            sql.push_str(STATE_JOINS);
+        }
+        if self.signed {
+            sql.push_str(&format!(" LEFT JOIN {SIGNED} v ON v.run_id = s.run_id"));
+        }
+        if self.titles {
+            sql.push_str(TITLES);
+        }
+        if self.names {
+            sql.push_str(NAMES);
+        }
+        if self.called {
+            sql.push_str(
+                " LEFT JOIN elrio_projects project ON project.key = p.project \
+                 LEFT JOIN elrio_analyses analysis ON analysis.number = p.analysis \
+                 LEFT JOIN elrio_accounts account ON s.payload->'started_by'->>'type' = 'account' \
+                   AND account.number = (s.payload->'started_by'->>'account')::bigint",
+            );
+        }
+        sql
+    }
+}
+
+/// The things a list of runs is narrowed by with a list of values.
+const FACETS: [&str; 6] = [
+    "state", "sign_off", "project", "pipeline", "version", "starter",
+];
+
 impl RunFilter {
-    /// The joins and conditions after `FROM elrio_events s`, but for the
-    /// state. The states are joined only when `states` says so, because
-    /// working them out reads every run's end.
-    fn conditions(&self, q: &mut Query, states: bool) -> String {
-        let mut joins = String::from("LEFT JOIN elrio_run_places p ON p.run_id = s.run_id");
-        if states {
-            joins.push(' ');
-            joins.push_str(STATE_JOINS);
-        }
+    /// What must hold but for the [`FACETS`].
+    fn conditions(&self, q: &mut Query, joins: &mut Joins) -> String {
         let mut all = vec!["s.kind = 'run_started'".to_owned()];
-        if let Some(key) = &self.project {
-            all.push(format!("p.project = {}", q.value(key.as_str().to_owned())));
-        }
-        if self.no_project {
-            all.push("p.project IS NULL".into());
+        if !self.runs.is_empty() {
+            let runs: Vec<String> = self.runs.iter().map(ToString::to_string).collect();
+            all.push(format!("s.run_id = ANY({})", q.value(runs)));
         }
         if let Some(n) = self.analysis {
             let n = q.value(crate::analyses::number_i64(n));
@@ -230,113 +395,183 @@ impl RunFilter {
             let seen = q.value(seen);
             all.push(format!("(p.project IS NULL OR p.project = ANY({seen}))"));
         }
-        for (of, is) in [
-            (PIPELINE, &self.pipeline),
-            (VERSION, &self.version),
-            (STARTER, &self.started_by),
-        ] {
-            if let Some(is) = is {
-                all.push(format!("{of} = {}", q.value(is.clone())));
-            }
-        }
         if let Some(from) = self.started_from {
             all.push(format!("s.ts_ms >= {}", q.value(from)));
         }
         if let Some(until) = self.started_until {
             all.push(format!("s.ts_ms < {}", q.value(until)));
         }
-        if let Some(said) = self.sign_off {
-            joins.push_str(&format!(" LEFT JOIN {SIGNED} v ON v.run_id = s.run_id"));
-            all.push(match said {
-                SignOff::Accepted => "v.said = 'accepted'".into(),
-                SignOff::Rejected => "v.said = 'rejected'".into(),
-                SignOff::Superseded => "v.said = 'superseded'".into(),
-                SignOff::None => "COALESCE(v.said, 'cleared') = 'cleared'".into(),
-            });
-        }
         if let Some(text) = self.search.as_deref().map(str::trim)
             && !text.is_empty()
         {
-            joins.push_str(
-                " LEFT JOIN (SELECT DISTINCT ON (run_id) run_id, payload->>'title' AS title \
-                 FROM elrio_events WHERE kind = 'run_titled' ORDER BY run_id, seq DESC) t \
-                 ON t.run_id = s.run_id \
-                 LEFT JOIN (SELECT DISTINCT ON (run_id) run_id, pipeline || '-' || \
-                   CASE kind WHEN 'run' THEN '' ELSE upper(kind) || '-' END || number AS name \
-                   FROM elrio_run_numbers ORDER BY run_id, seq DESC) n \
-                 ON n.run_id = s.run_id",
-            );
+            joins.titles = true;
+            joins.names = true;
             let text = q.value(text.to_owned());
             // `strpos` and not LIKE: a `_` in a title is only a `_`.
             all.push(format!(
                 "strpos(lower(concat_ws(E'\\n', n.name, t.title, s.run_id)), lower({text}::text)) > 0"
             ));
         }
-        format!("{joins} WHERE {}", all.join(" AND "))
+        all.join(" AND ")
+    }
+
+    /// The values asked for of one of the [`FACETS`]; none for any.
+    fn asked(&self, facet: &str) -> Vec<String> {
+        match facet {
+            "state" => self.states.iter().map(|s| s.name().to_owned()).collect(),
+            "sign_off" => self.sign_offs.iter().map(|s| s.name().to_owned()).collect(),
+            "project" => {
+                let none = self.no_project.then(|| NO_PROJECT.to_owned());
+                let keys = self.projects.iter().map(|k| k.as_str().to_owned());
+                keys.chain(none).collect()
+            }
+            "pipeline" => self.pipelines.clone(),
+            "version" => self.versions.clone(),
+            _ => self.started_by.clone(),
+        }
+    }
+
+    /// Everything that must hold, after `FROM elrio_events s`.
+    fn all_conditions(&self, q: &mut Query, mut joins: Joins, state: &str) -> String {
+        let mut all = self.conditions(q, &mut joins);
+        for facet in FACETS {
+            let asked = self.asked(facet);
+            if asked.is_empty() {
+                continue;
+            }
+            joins.states |= facet == "state";
+            joins.signed |= facet == "sign_off";
+            let asked = q.value(asked);
+            all.push_str(&format!(" AND {} = ANY({asked})", value_of(facet, state)));
+        }
+        format!("{} WHERE {all}", joins.sql())
     }
 
     /// The ids of at most `limit` runs, in order, after `before` when it is
     /// given.
     pub(crate) fn list(&self, before: Option<RunId>, limit: i64, lost_after: Option<f64>) -> Query {
         let mut q = Query::default();
-        let by_time = matches!(self.order, RunOrder::Longest | RunOrder::Shortest);
-        let down = matches!(self.order, RunOrder::Newest | RunOrder::Longest);
-        let states = by_time || self.state.is_some();
-        let from = self.conditions(&mut q, states);
-        let state = match states {
-            true => state(&q.value(lost_after)),
-            false => String::new(),
+        // How long a silence means that a run is lost; used only by some.
+        let state = match self.states.is_empty()
+            && !matches!(self.order.by, RunColumn::State | RunColumn::Took)
+        {
+            true => String::new(),
+            false => state(&q.value(lost_after)),
         };
-        let mut more = String::new();
-        if let Some(at) = self.state {
-            more.push_str(&format!(" AND {state} = {}", q.value(at.name())));
-        }
-        // What is not known comes last, whichever way the list goes.
-        let took = match (by_time, down) {
-            (false, _) => "0::bigint".to_owned(),
-            (true, _) => format!(
-                "COALESCE(CASE {state} WHEN 'lost' THEN NULL \
-                   WHEN 'running' THEN (extract(epoch FROM now()) * 1000)::bigint \
-                   ELSE f.ts_ms END - s.ts_ms, '{}'::bigint)",
-                if down { i64::MIN } else { i64::MAX }
+        let RunOrder { by, down } = self.order;
+        let joins = || Joins {
+            states: matches!(by, RunColumn::State | RunColumn::Took | RunColumn::Ended),
+            titles: by == RunColumn::Title,
+            names: by == RunColumn::Name,
+            called: matches!(
+                by,
+                RunColumn::Project | RunColumn::Analysis | RunColumn::StartedBy
             ),
+            signed: false,
         };
+        let from = self.all_conditions(&mut q, joins(), &state);
+        let (way, beyond) = if down { ("DESC", "<") } else { ("ASC", ">") };
+        let page = |q: &mut Query| {
+            let skip = q.value(self.skip.max(0));
+            format!("LIMIT {} OFFSET {skip}", q.value(limit))
+        };
+        if by == RunColumn::Started {
+            // The history is in this order already, so nothing is sorted.
+            let mut more = String::new();
+            if let Some(before) = before {
+                let run = q.value(before.to_string());
+                more = format!(
+                    " AND s.seq {beyond} (SELECT seq FROM elrio_events \
+                       WHERE run_id = {run} AND kind = 'run_started' ORDER BY seq LIMIT 1)"
+                );
+            }
+            let page = page(&mut q);
+            q.sql = format!(
+                "SELECT s.run_id FROM elrio_events s {from}{more} ORDER BY s.seq {way} {page}"
+            );
+            return q;
+        }
+        let value = ordered_by(by, &state);
+        let mut sql = format!(
+            "SELECT x.run_id FROM (SELECT s.run_id, s.seq, {value} AS v FROM elrio_events s {from}) x"
+        );
         if let Some(before) = before {
             // `now()` is one moment for the whole statement, so runs under
             // way keep their places beside the one the page ended at.
-            let joins = if by_time { STATE_JOINS } else { "" };
             let run = q.value(before.to_string());
-            more.push_str(&format!(
-                " AND ({took}, s.seq) {} (SELECT {took}, s.seq FROM elrio_events s {joins} \
-                 WHERE s.run_id = {run} AND s.kind = 'run_started' ORDER BY s.seq LIMIT 1)",
-                if down { "<" } else { ">" }
+            sql.push_str(&format!(
+                ", (SELECT s.seq, {value} AS v FROM elrio_events s {} \
+                   WHERE s.run_id = {run} AND s.kind = 'run_started' ORDER BY s.seq LIMIT 1) last \
+                 WHERE (x.v IS NULL AND last.v IS NOT NULL) OR ((x.v IS NULL) = (last.v IS NULL) \
+                   AND (x.v {beyond} last.v OR (x.v IS NOT DISTINCT FROM last.v AND x.seq < last.seq)))",
+                joins().sql()
             ));
         }
-        let limit = q.value(limit);
-        let way = if down { "DESC" } else { "ASC" };
-        let by = match by_time {
-            true => format!("{took} {way}, s.seq {way}"),
-            false => format!("s.seq {way}"),
-        };
-        q.sql =
-            format!("SELECT s.run_id FROM elrio_events s {from}{more} ORDER BY {by} LIMIT {limit}");
+        let page = page(&mut q);
+        q.sql = format!("{sql} ORDER BY (x.v IS NULL), x.v {way}, x.seq DESC {page}");
         q
     }
 
-    /// How many runs stand at each state, whatever `self.state` says.
+    /// How many runs there are, as rows of a [`RunTally`]: what is counted,
+    /// its value, and how many runs have it.
     pub(crate) fn count(&self, lost_after: Option<f64>) -> Query {
         let mut q = Query::default();
-        let from = self.conditions(&mut q, true);
         let state = state(&q.value(lost_after));
-        q.sql = format!("SELECT {state}, count(*) FROM elrio_events s {from} GROUP BY 1");
+        let mut joins = Joins {
+            states: true,
+            signed: true,
+            ..Joins::default()
+        };
+        let all = self.conditions(&mut q, &mut joins);
+        let mut columns = Vec::new();
+        for facet in FACETS {
+            let value = value_of(facet, &state);
+            let asked = self.asked(facet);
+            let is = match asked.is_empty() {
+                true => "true".to_owned(),
+                false => format!("{value} = ANY({})", q.value(asked)),
+            };
+            columns.push(format!("{value} AS {facet}, {is} AS is_{facet}"));
+        }
+        let counts: Vec<String> = FACETS
+            .into_iter()
+            .filter(|f| *f != "version" || !self.pipelines.is_empty())
+            .map(|facet| {
+                let others: Vec<String> = FACETS
+                    .into_iter()
+                    .filter(|f| *f != facet && (facet, *f) != ("pipeline", "version"))
+                    .map(|f| format!("is_{f}"))
+                    .collect();
+                format!(
+                    "SELECT '{facet}', {facet}, count(*) FROM runs \
+                     WHERE {facet} IS NOT NULL AND {} GROUP BY 2",
+                    others.join(" AND ")
+                )
+            })
+            .collect();
+        q.sql = format!(
+            "WITH runs AS MATERIALIZED (SELECT {} FROM {STARTS} {} WHERE {all}) {}",
+            columns.join(", "),
+            joins.sql(),
+            counts.join(" UNION ALL ")
+        );
         q
+    }
+
+    /// [`Self::all_conditions`] for a query that needs no state itself.
+    fn narrowed(&self, q: &mut Query, lost_after: Option<f64>) -> String {
+        let state = match self.states.is_empty() {
+            true => String::new(),
+            false => state(&q.value(lost_after)),
+        };
+        self.all_conditions(q, Joins::default(), &state)
     }
 
     /// The pipelines and versions that were run: name, version, how many
     /// times, and when last.
-    pub(crate) fn pipelines(&self) -> Query {
+    pub(crate) fn pipelines(&self, lost_after: Option<f64>) -> Query {
         let mut q = Query::default();
-        let from = self.conditions(&mut q, false);
+        let from = self.narrowed(&mut q, lost_after);
         q.sql = format!(
             "SELECT {PIPELINE}, {VERSION}, count(*), max(s.ts_ms) FROM {STARTS} {from} AND {PIPELINE} IS NOT NULL \
              GROUP BY 1, 2 ORDER BY 1, max(s.seq) DESC"
@@ -348,8 +583,12 @@ impl RunFilter {
     /// running, when the last started, and which are accepted.
     pub(crate) fn places(&self, lost_after: Option<f64>) -> Query {
         let mut q = Query::default();
-        let from = self.conditions(&mut q, true);
         let state = state(&q.value(lost_after));
+        let joins = Joins {
+            states: true,
+            ..Joins::default()
+        };
+        let from = self.all_conditions(&mut q, joins, &state);
         q.sql = format!(
             "SELECT p.project, p.analysis, count(*), count(*) FILTER (WHERE {state} = 'running'), max(s.ts_ms), \
                COALESCE(array_agg(s.run_id ORDER BY s.seq DESC) FILTER (WHERE g.said = 'accepted'), '{{}}') \
@@ -360,9 +599,9 @@ impl RunFilter {
     }
 
     /// Who started runs: key and actor.
-    pub(crate) fn starters(&self) -> Query {
+    pub(crate) fn starters(&self, lost_after: Option<f64>) -> Query {
         let mut q = Query::default();
-        let from = self.conditions(&mut q, false);
+        let from = self.narrowed(&mut q, lost_after);
         q.sql = format!(
             "SELECT DISTINCT {STARTER}, (s.payload->'started_by') - 'for_account' \
              FROM {STARTS} {from} AND {STARTER} IS NOT NULL ORDER BY 1"

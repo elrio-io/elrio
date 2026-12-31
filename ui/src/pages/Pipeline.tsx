@@ -145,7 +145,7 @@ function DetailsCard({
   at: (tab: TabName) => string;
 }) {
   const accounts = useFetch("accounts", (signal) => listAccounts(signal));
-  const newest = useFetch(`newest-run:${view.name}`, (signal) => listRuns({ pipeline: view.name, limit: 1 }, signal));
+  const newest = useFetch(`newest-run:${view.name}`, (signal) => listRuns({ pipeline: [view.name], limit: 1 }, signal));
   const all = steps(view.graph);
   const perRow = all.filter((s) => s.for_each).length;
   const last = newest.data?.[0];
@@ -402,7 +402,7 @@ function Shown({ v }: { v: PipelineVersionView }) {
   const navigate = useNavigate();
   const permissions = useFetch("permissions", (signal) => getPermissions(signal));
   const pipelines = useFetch("pipelines", (signal) => listPipelines(signal));
-  const choices = useFetch(`run-choices:of:${v.name}`, (signal) => runChoices({ pipeline: v.name }, signal));
+  const choices = useFetch(`run-choices:of:${v.name}`, (signal) => runChoices({ pipeline: [v.name] }, signal));
   const images = useImages(v);
   const asked = at.get("tab") ?? "";
   const tab: TabName = Object.hasOwn(TABS, asked) ? (asked as TabName) : "overview";

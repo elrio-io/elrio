@@ -44,6 +44,8 @@
   --spacing-box-tall: 28rem;
   --spacing-log: 60vh;
   --spacing-text: 50vh;
+  /* A table that fills the page: what is left under its filters. */
+  --spacing-list: max(20rem, calc(100dvh - 17rem));
   --spacing-sidebar: 13.5rem;
   --spacing-square: 14px;
   /* What a table of many columns needs (`@wide:`). */

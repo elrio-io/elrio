@@ -5384,7 +5384,7 @@
         "type": "object"
       },
       "RunCounts": {
-        "description": "How many runs stand at each state.",
+        "description": "How many runs there are, by each thing that a list of them can be narrowed\nby. Each is counted as if nothing were asked of that thing itself, so that\nit says how many runs another choice would give.",
         "properties": {
           "cancelled": {
             "format": "int64",
@@ -5398,17 +5398,58 @@
             "format": "int64",
             "type": "integer"
           },
+          "pipelines": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "By the pipeline's name, whatever version is asked for.",
+            "type": "object"
+          },
+          "projects": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "By project key, with `-` for runs in no project.",
+            "type": "object"
+          },
           "running": {
             "format": "int64",
             "type": "integer"
+          },
+          "sign_offs": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "By sign-off: `accepted`, `rejected`, `superseded`, or `none`.",
+            "type": "object"
+          },
+          "started_by": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "By who started them, by the keys of [`crate::run_filter::RunStarter`].",
+            "type": "object"
           },
           "succeeded": {
             "format": "int64",
             "type": "integer"
           },
           "total": {
+            "description": "Those at any state.",
             "format": "int64",
             "type": "integer"
+          },
+          "versions": {
+            "additionalProperties": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "description": "By version, when a pipeline is asked for.",
+            "type": "object"
           }
         },
         "required": [
@@ -5417,7 +5458,12 @@
           "succeeded",
           "failed",
           "cancelled",
-          "lost"
+          "lost",
+          "sign_offs",
+          "projects",
+          "pipelines",
+          "versions",
+          "started_by"
         ],
         "type": "object"
       },
@@ -10331,7 +10377,7 @@
             }
           },
           {
-            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project",
+            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project; given several times, in any of them",
             "in": "query",
             "name": "project",
             "required": false,
@@ -10349,7 +10395,7 @@
             }
           },
           {
-            "description": "Only runs of this pipeline, by its name, such as rnaseq",
+            "description": "Only runs of this pipeline, by its name, such as rnaseq; given several times, of any of them",
             "in": "query",
             "name": "pipeline",
             "required": false,
@@ -10358,7 +10404,7 @@
             }
           },
           {
-            "description": "Only runs of this version of the pipeline, or `draft` for files that were not a version",
+            "description": "Only runs of this version of the pipeline, or `draft` for files that were not a version; given several times, of any of them",
             "in": "query",
             "name": "version",
             "required": false,
@@ -10367,7 +10413,7 @@
             }
           },
           {
-            "description": "Only runs signed off so: accepted, rejected, superseded, or none",
+            "description": "Only runs signed off so: accepted, rejected, superseded, or none; given several times, any of them",
             "in": "query",
             "name": "sign_off",
             "required": false,
@@ -10376,7 +10422,7 @@
             }
           },
           {
-            "description": "Only runs that this one started, by a key from /api/v1/runs/choices, such as account:2",
+            "description": "Only runs that this one started, by a key from /api/v1/runs/choices, such as account:2; given several times, any of them",
             "in": "query",
             "name": "started_by",
             "required": false,
@@ -10412,7 +10458,7 @@
             }
           },
           {
-            "description": "Only runs that stand here now: running, succeeded, failed, cancelled or lost",
+            "description": "Only runs that stand here now: running, succeeded, failed, cancelled or lost; given several times, at any of them",
             "in": "query",
             "name": "state",
             "required": false,
@@ -10421,12 +10467,30 @@
             }
           },
           {
-            "description": "Which comes first: newest (when absent), oldest, longest or shortest, by how long each took",
+            "description": "Only this run, by its run id, if it also fits the other filters; given several times, any of them",
+            "in": "query",
+            "name": "run",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "What the runs are ordered by: name, title, pipeline, project, analysis, state, started_by, started, ended or took, with a `-` before it for the largest or newest first (`-started` when absent)",
             "in": "query",
             "name": "order",
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "Leave out this many of the first runs, for a page further on",
+            "in": "query",
+            "name": "skip",
+            "required": false,
+            "schema": {
+              "type": "integer"
             }
           },
           {
@@ -10549,7 +10613,7 @@
         "operationId": "run_choices",
         "parameters": [
           {
-            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project",
+            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project; given several times, in any of them",
             "in": "query",
             "name": "project",
             "required": false,
@@ -10587,7 +10651,7 @@
         "operationId": "run_counts",
         "parameters": [
           {
-            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project",
+            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project; given several times, in any of them",
             "in": "query",
             "name": "project",
             "required": false,
@@ -10605,7 +10669,7 @@
             }
           },
           {
-            "description": "Only runs of this pipeline, by its name, such as rnaseq",
+            "description": "Only runs of this pipeline, by its name, such as rnaseq; given several times, of any of them",
             "in": "query",
             "name": "pipeline",
             "required": false,
@@ -10614,7 +10678,7 @@
             }
           },
           {
-            "description": "Only runs of this version of the pipeline, or `draft` for files that were not a version",
+            "description": "Only runs of this version of the pipeline, or `draft` for files that were not a version; given several times, of any of them",
             "in": "query",
             "name": "version",
             "required": false,
@@ -10623,7 +10687,7 @@
             }
           },
           {
-            "description": "Only runs signed off so: accepted, rejected, superseded, or none",
+            "description": "Only runs signed off so: accepted, rejected, superseded, or none; given several times, any of them",
             "in": "query",
             "name": "sign_off",
             "required": false,
@@ -10632,7 +10696,7 @@
             }
           },
           {
-            "description": "Only runs that this one started, by a key from /api/v1/runs/choices, such as account:2",
+            "description": "Only runs that this one started, by a key from /api/v1/runs/choices, such as account:2; given several times, any of them",
             "in": "query",
             "name": "started_by",
             "required": false,
@@ -10666,6 +10730,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Only runs that stand here now: running, succeeded, failed, cancelled or lost; given several times, at any of them",
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this run, by its run id, if it also fits the other filters; given several times, any of them",
+            "in": "query",
+            "name": "run",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -10680,7 +10762,7 @@
             "description": "OK"
           }
         },
-        "summary": "How many runs there are, and at each state"
+        "summary": "How many runs there are, and how many each choice of a filter would give"
       }
     },
     "/api/v1/runs/places": {
@@ -10688,7 +10770,7 @@
         "operationId": "run_places",
         "parameters": [
           {
-            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project",
+            "description": "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project; given several times, in any of them",
             "in": "query",
             "name": "project",
             "required": false,

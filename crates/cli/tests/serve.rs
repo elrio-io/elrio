@@ -650,8 +650,22 @@ fn the_api_narrows_the_list_of_runs_and_orders_it() {
     let started = server.get("/api/v1/runs").json()[0]["started_ms"].clone();
     for (asked, want) in [
         ("", vec![&second, &first]),
-        ("order=oldest", vec![&first, &second]),
+        ("order=started", vec![&first, &second]),
+        ("order=-name", vec![&second, &first]),
+        ("order=project", vec![&first, &second]),
+        ("project=-&project=ATLAS", vec![&second, &first]),
+        (
+            "state=failed&state=succeeded&pipeline=toy&pipeline=other",
+            vec![&second, &first],
+        ),
         ("project=ATLAS", vec![&first]),
+        (&format!("run={first}"), vec![&first]),
+        (&format!("run={first}&run={second}"), vec![&second, &first]),
+        (
+            &format!("run={first}&run={second}&project=-"),
+            vec![&second],
+        ),
+        (&format!("run={first}&sign_off=accepted"), vec![]),
         ("project=-", vec![&second]),
         ("pipeline=toy", vec![&second, &first]),
         (
@@ -675,11 +689,22 @@ fn the_api_narrows_the_list_of_runs_and_orders_it() {
         let counts = server.get(&format!("/api/v1/runs/counts?{asked}")).json();
         assert_eq!(counts["total"], want.len(), "{asked}");
     }
+    let later = server.get("/api/v1/runs?skip=1&limit=1").json();
+    assert_eq!(later[0]["run_id"], first.as_str());
+    let counts = server.get("/api/v1/runs/counts?project=ATLAS").json();
+    assert_eq!(
+        counts["projects"],
+        serde_json::json!({ "-": 1, "ATLAS": 1 })
+    );
     let choices = server.get("/api/v1/runs/choices").json();
     assert_eq!(choices["pipelines"][0]["name"], "toy");
     assert_eq!(choices["started_by"][0]["key"], "operator");
     for (wrong, why) in [
-        ("order=best", "newest, oldest"),
+        ("order=best", "name, title"),
+        ("order=newest", "name, title"),
+        ("order=took&order=name", "only once"),
+        ("limit=many", "whole number"),
+        ("run=TOY-1", "not a run id"),
         ("sign_off=maybe", "accepted, rejected"),
         ("version=1.0", "give the pipeline too"),
     ] {
