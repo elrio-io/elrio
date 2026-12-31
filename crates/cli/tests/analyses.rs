@@ -270,15 +270,18 @@ fn a_run_is_rejected_with_a_reason_or_without() {
     let sb = Sandbox::new();
     sb.ok(&["analyses", "add", "Batch 3 quantification"]);
     sb.run(&["--analysis", "1"]);
-    for (extra, reason) in [(&[][..], ""), (&["swapped samples"][..], "swapped samples")] {
+    for (extra, verdict) in [
+        (&[][..], serde_json::json!({ "type": "rejected" })),
+        (
+            &["swapped samples"][..],
+            serde_json::json!({ "type": "rejected", "reason": "swapped samples" }),
+        ),
+    ] {
         let args = [&["runs", "sign-off", "TOY-DRAFT-1", "--reject"][..], extra].concat();
         assert!(
             sb.ok(&args)
                 .starts_with("TOY-DRAFT-1 is rejected in analysis 1")
         );
-        assert_eq!(
-            sb.runs(&[])[0]["verdict"]["verdict"],
-            serde_json::json!({ "type": "rejected", "reason": reason })
-        );
+        assert_eq!(sb.runs(&[])[0]["verdict"]["verdict"], verdict);
     }
 }

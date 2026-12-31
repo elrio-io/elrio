@@ -539,8 +539,8 @@ enum RunsAction {
         accept: bool,
         /// Not to be used, with a reason if you like, such as "wrong
         /// annotation".
-        #[arg(long, value_name = "REASON", num_args = 0..=1, default_missing_value = "")]
-        reject: Option<String>,
+        #[arg(long, value_name = "REASON", num_args = 0..=1)]
+        reject: Option<Option<String>>,
         /// Replaced by this run, in the same analysis.
         #[arg(long, value_name = "RUN")]
         superseded_by: Option<String>,

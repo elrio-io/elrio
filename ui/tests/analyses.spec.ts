@@ -167,6 +167,11 @@ test("a_run_is_signed_off_on_its_page_and_its_analysis_shows_the_verdict", async
   await page.getByLabel("Reason").fill("wrong annotation");
   await page.getByRole("button", { name: "Save the verdict" }).click();
   await expect(page.locator('[data-field="run-verdict"]')).toHaveText("Rejected by someone in the web UI: wrong annotation");
+  // The reason is there when the form opens again.
+  await page.getByRole("button", { name: "Sign off" }).click();
+  await page.getByLabel("Verdict").selectOption("rejected");
+  await expect(page.getByLabel("Reason")).toHaveValue("wrong annotation");
+  await page.getByRole("button", { name: "Cancel" }).click();
   // Wherever the run or its files are shown, it no longer looks fine.
   await page.locator('[data-step="count"] > button[aria-expanded]').click();
   const file = await page.locator('[data-step="count"] a', { hasText: "counts.txt" }).getAttribute("href");

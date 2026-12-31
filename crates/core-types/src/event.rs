@@ -745,12 +745,10 @@ mod tests {
 pub enum Verdict {
     /// These are the results to use. Only a run that succeeded.
     Accepted,
-    /// Not to be used, for this reason, or an empty one when none was
-    /// given. It is always written: older versions can't read an event
-    /// without it.
+    /// Not to be used, for this reason if one was given.
     Rejected {
-        #[serde(default)]
-        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Replaced by another run in the same analysis.
     Superseded { by_run: RunId },

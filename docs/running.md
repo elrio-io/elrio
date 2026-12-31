@@ -329,6 +329,10 @@ under `inputs`, no longer starts with a new samplesheet alone. Before, the steps
 read that input used the old one. elrio says which input it is. Give the new file for
 both, or [change the pipeline](writing-pipelines.md#combine-the-samples).
 
+Before anyone rejects a run without a reason, update every computer and server that
+shares your database. elrio 0.3.0 and older can't read such a rejection, so they can't
+list the runs that include it.
+
 ## Windows
 
 elrio should work in WSL2, the Linux that comes with Windows, but nobody has tried it.

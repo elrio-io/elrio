@@ -2645,7 +2645,7 @@ changes what a run computes or reuses.
 - **Sign-off** (§19 has who may). `Event::
   RunSignedOff { analysis, verdict, by }` is appended to the run's history;
   `Verdict` is `Accepted`, `Rejected { reason }` (up to 500 characters,
-  written as `""` when none is given), `Superseded { by_run: RunId }` or `Cleared`. The run's
+  and absent when none is given), `Superseded { by_run: RunId }` or `Cleared`. The run's
   verdict is its latest `RunSignedOff` (`Cleared` is none); `RunView` and
   `RunSummary` carry `verdict: Option<VerdictView { verdict, by, ts_ms }>`,
   so the analysis's page shows each run's. `EventLog::sign_off(run,

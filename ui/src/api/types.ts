@@ -101,7 +101,7 @@ export type Verdict =
       type: "accepted";
     }
   | {
-      reason?: string;
+      reason?: string | null;
       type: "rejected";
     }
   | {

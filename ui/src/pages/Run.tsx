@@ -465,7 +465,9 @@ function EditDetails({
 /** A person's verdict on a run, within its analysis (ARCHITECTURE.md §18). */
 function SignOff({ v, onChanged, onClose }: { v: RunView; onChanged: () => void; onClose: () => void }) {
   const [verdict, setVerdict] = useState<Verdict["type"]>("accepted");
-  const [reason, setReason] = useState("");
+  // Rejecting it again keeps the reason, unless someone changes it.
+  const given = v.verdict?.verdict;
+  const [reason, setReason] = useState((given?.type === "rejected" && given.reason) || "");
   const [supersededBy, setSupersededBy] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
@@ -481,7 +483,7 @@ function SignOff({ v, onChanged, onClose }: { v: RunView; onChanged: () => void;
     try {
       const chosen: Verdict =
         verdict === "rejected"
-          ? { type: "rejected", reason }
+          ? { type: "rejected", ...(reason.trim() && { reason }) }
           : verdict === "superseded"
             ? { type: "superseded", by_run: supersededBy }
             : { type: verdict };
