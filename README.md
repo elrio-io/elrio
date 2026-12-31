@@ -166,13 +166,13 @@ steps can run on different workers, so several samples can run at once.
 ### Publish the revision you tested
 
 Commit the change and push it to a Git repository the server can read.
-Suppose you've tagged that commit `expression-v1.1` in your team's fork.
+Suppose you've tagged that commit `expression-v1.1` in your team's pipelines repository.
 An admin can add it on the Pipelines page or from a terminal. Substitute
 your server address and repository below.
 
 ```sh
 elrio login https://elrio.example.com
-elrio pipelines add expression github.com/your-lab/elrio//examples/expression@expression-v1.1 \
+elrio pipelines add expression github.com/your-lab/pipelines//examples/expression@expression-v1.1 \
   --version 1.1 --api https://elrio.example.com
 ```
 
