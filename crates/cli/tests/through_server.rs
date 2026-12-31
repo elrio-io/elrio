@@ -530,7 +530,9 @@ fn watch_through_a_server_ends_when_the_run_is_lost() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // Long, because a database that has only just started makes no run lost
+    // for its first minute.
+    let deadline = Instant::now() + Duration::from_secs(90);
     while watch.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {
             watch.kill().unwrap();
