@@ -359,7 +359,7 @@ test("steps_that_have_not_started_are_listed_from_the_start", async ({ page }) =
   await expect(listed).toContainText("0 of 3 tasks, 1 running");
   release();
   await done;
-  await expect(listed).toContainText("3 of 3 tasks");
+  await expect(listed).toContainText("Succeeded");
   expect(errors).toEqual([]);
 });
 

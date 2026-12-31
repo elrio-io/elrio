@@ -258,7 +258,7 @@ async fn runs_are_found_by_name_title_sign_off_and_project() {
     };
     assert_eq!(runs.listed(&no_project).await, [3]);
     let rejected = Verdict::Rejected {
-        reason: "swapped".into(),
+        reason: Some("swapped".into()),
     };
     for (run, verdict) in [
         (0, Verdict::Accepted),
