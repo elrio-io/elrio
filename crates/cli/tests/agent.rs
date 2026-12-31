@@ -1601,6 +1601,10 @@ fn a_run_is_stopped_from_its_page() {
     assert!(took < Duration::from_secs(20), "it took {took:?}");
     let view = server.get(&format!("/api/v1/runs/{run}")).json();
     assert_eq!(view["stop"]["by"], json!({ "type": "web_page" }), "{view}");
+    let history = server.get("/api/v1/runs/SLOW-1/history").json();
+    let last = &history["deeds"][0];
+    assert_eq!(last["type"], "stop_asked", "{history}");
+    assert_eq!(last["by"], json!({ "type": "web_page" }), "{history}");
     // What had finished is kept, the running step ended, the next never ran.
     assert_eq!(view["steps"]["first"]["state"], "committed");
     assert_eq!(view["steps"]["hold"]["state"], "cancelled");

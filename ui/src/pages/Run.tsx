@@ -84,15 +84,16 @@ function failureTitle(failed: StepView[], skipped: string[]): string {
 }
 
 /** How many tasks it has, and how they went: "193, all done". */
-function tasksWords(shape: RunShape): string {
+function tasksWords(shape: RunShape, over: boolean): string {
   const tasks = shape.ordered.length + shape.toCome;
   // How many rows a step runs for is not always known before it starts.
   const more = [...shape.totals.values()].includes(undefined);
   if (more && tasks === 0) return "Not known yet";
   const n = (t: Tone) => shape.ordered.filter((s) => toneOf(s.state) === t).length;
-  const [ok, bad] = [n("ok"), n("bad")];
+  const [ok, bad, stopped] = [n("ok"), n("bad"), n("warn")];
+  const missed = over ? n("wait") + shape.toCome : 0;
   if (ok === tasks && !more) return `${tasks}, all done`;
-  return `${more ? "at least " : ""}${tasks}: ${[`${ok} done`, bad && `${bad} failed`].filter(Boolean).join(", ")}`;
+  return `${more ? "at least " : ""}${tasks}: ${[`${ok} done`, bad && `${bad} failed`, stopped && `${stopped} cancelled`, missed && `${missed} not run`].filter(Boolean).join(", ")}`;
 }
 
 function Header({
@@ -180,7 +181,7 @@ function Header({
     value: `${day(v.started_ms)}${by ? `, by ${by}` : ""}${v.approved_by ? `, ${agreedBy(v.approved_by, accounts)}` : ""}`,
   });
   if (v.started_ms != null) went.push({ label: v.ended_ms ? "Took" : "Running for", value: duration((v.ended_ms ?? now) - v.started_ms) });
-  went.push({ label: "Tasks", field: "run-tasks", value: tasksWords(shape) });
+  went.push({ label: "Tasks", field: "run-tasks", value: tasksWords(shape, v.state !== "running") });
   // Who stopped it, or asked for that (ARCHITECTURE.md §15).
   if (v.stop) {
     const agreed = agreedBy(v.stop.approved_by, accounts);
@@ -643,8 +644,6 @@ export function Run() {
   const tab: TabName = Object.hasOwn(TABS, asked) ? (asked as TabName) : "overview";
   const address = (t: TabName, step?: string) =>
     runAddress(v) + (t === "overview" ? "" : `?tab=${t}${step ? `&step=${encodeURIComponent(step)}` : ""}`);
-  // Shown to begin with: the first step that failed, else one that runs.
-  const first = failed[0] ?? ordered.find((s) => s.state === "running");
   const failedGroups = [...new Set(failed.map((s) => s.group))];
   /** Why none of a step's tasks ran. */
   const why = (group: string) => {
@@ -844,13 +843,14 @@ export function Run() {
       )}
       {tab === "steps" && (
         <RunSteps
+          key={v.run_id}
           v={v}
           run={run}
           shape={shape}
           why={why}
           now={now}
           readings={readings}
-          chosen={at.get("step") ?? first?.group}
+          asked={at.get("step") ?? undefined}
           onChoose={(step) => navigate(address("steps", step), { replace: true })}
         />
       )}

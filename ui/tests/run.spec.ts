@@ -42,7 +42,10 @@ test("a_run_is_stopped_from_its_page", async ({ page }) => {
   await expect(state).toHaveText("Cancelled");
   await expect(page.locator('[data-field="run-stop"]')).toHaveText("by someone in the web UI");
   await expect(page.locator(row("repeat"))).toContainText("cancelled");
+  await expect(page.locator('[data-field="run-tasks"]')).toHaveText("1: 0 done, 1 cancelled");
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
+  await page.getByRole("link", { name: "History" }).click();
+  await expect(page.locator("[data-deed]").first()).toContainText("Asked it to stop");
   expect(errors).toEqual([]);
 });
 
@@ -131,6 +134,7 @@ test("a_failed_run_lists_each_failed_task_with_its_reason", async ({ page }) => 
   const run = fixture().runs.wide_failed;
   await page.goto(`/runs/${run}`);
   await expect(page.locator('[data-field="run-state"]')).toHaveText("Failed");
+  await expect(page.locator('[data-field="run-tasks"]')).toHaveText("193: 189 done, 3 failed, 1 not run");
   const banner = page.locator('[data-field="failures"]');
   await expect(banner).toContainText("3 tasks failed in quant, so merge did not run");
   const rows = banner.locator("[data-failed]");
@@ -508,6 +512,28 @@ test("steps_that_have_not_started_are_listed_from_the_start", async ({ page }) =
   await done;
   await expect(listed).toContainText("Succeeded");
   expect(errors).toEqual([]);
+});
+
+test("the_step_that_is_open_stays_while_the_run_goes_on", async ({ page }) => {
+  let later = false;
+  await page.route(/\/api\/v1\/runs\/[^/?]+$/, async (route) => {
+    const res = await route.fetch();
+    const view = await res.json();
+    view.state = "running";
+    view.steps.merge.state = later ? "committed" : "running";
+    if (later) Object.values(view.steps as Record<string, { group: string; state: string }>).find((s) => s.group === "trim")!.state = "failed";
+    await route.fulfill({ response: res, json: view });
+  });
+  await page.goto(`/runs/${runAt("wide_ok")}?tab=steps`);
+  const details = page.locator('[data-field="step-details"]');
+  await expect(details).toHaveAttribute("data-chosen", "merge");
+  // Nobody pressed anything, so a failure elsewhere doesn't take its place.
+  later = true;
+  await expect(page.locator('[data-node="steps.trim"]')).toContainText("1 failed", { timeout: 40_000 });
+  await expect(details).toHaveAttribute("data-chosen", "merge");
+  // Whoever opens the page now sees the failure first.
+  await page.reload();
+  await expect(details).toHaveAttribute("data-chosen", "trim");
 });
 
 test("a_step_says_how_many_of_its_rows_are_still_to_come", async ({ page }) => {

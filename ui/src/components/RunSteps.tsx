@@ -1,6 +1,6 @@
 // The steps of a run on their graph, each colored by how it went, and the
 // chosen one beside it: its tasks, or for a step that runs once, that task.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "react-router";
 import { getRunGraph, stepPath, type RunView, type StepView } from "../api/client";
 import { useFetch } from "../api/useFetch";
@@ -63,7 +63,7 @@ export function RunSteps({
   why,
   now,
   readings,
-  chosen,
+  asked,
   onChoose,
 }: {
   v: RunView;
@@ -74,12 +74,18 @@ export function RunSteps({
   why: (group: string) => string | undefined;
   now: number;
   readings: Record<string, Reading>;
-  chosen: string | undefined;
+  /** The step that the address names. */
+  asked: string | undefined;
   onChoose: (step: string) => void;
 }) {
   const graph = useFetch(`run-graph:${v.run_id}`, (signal) => getRunGraph(v.run_id, signal));
   const { groups, order, totals } = shape;
-  const group = chosen && groups.has(chosen) ? chosen : order[0];
+  // Without one in the address, it opens on the first step that failed, or
+  // else on one that runs. That one stays while the run goes on: whoever
+  // reads its log must not lose their place.
+  const opened = useRef<string>(undefined);
+  opened.current ??= (shape.failed[0] ?? shape.ordered.find((s) => s.state === "running"))?.group ?? order[0];
+  const group = asked && groups.has(asked) ? asked : opened.current;
   if (!group) return <p className="text-muted">No steps yet.</p>;
   const words = (g: string) => countWords(groups.get(g) ?? [], totals.get(g), v.state, why(g));
   const looks = Object.fromEntries(order.map((g) => [g, { tone: toneOfAll(groups.get(g) ?? []), words: words(g) }]));

@@ -1,6 +1,6 @@
 // Analyses on the pages (ARCHITECTURE.md §18).
 import { expect, test } from "@playwright/test";
-import { editDetails, fixture, noBrowserErrors, openStep, runAt, runMenu, startRun } from "./fixture";
+import { editDetails, fixture, noBrowserErrors, openStep, runAt, runMenu, signIn, startRun } from "./fixture";
 
 test("the_analyses_page_lists_each_analysis_and_its_runs", async ({ page }) => {
   const errors = noBrowserErrors(page);
@@ -213,6 +213,22 @@ test("nobody_signs_off_without_allow_launch", async ({ page }) => {
   await page.goto(`${fixture().url_no_launch}/runs/${fixture().runs.fanout}`);
   await expect(page.locator('[data-field="run-analysis"]')).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign off" })).toHaveCount(0);
+});
+
+test("someone_who_only_looks_is_not_offered_what_changes_a_run", async ({ page }) => {
+  // It is in an analysis, so whoever may start runs can sign it off.
+  const run = `/runs/${fixture().runs.fanout}`;
+  await signIn(page, run, "priya@example.com");
+  const actions = page.locator('[data-component="PageHeader"]').getByRole("button");
+  await expect(page.getByRole("button", { name: "Sign off" })).toBeVisible();
+  await page.context().clearCookies();
+  await signIn(page, run, "lee@example.com");
+  await expect(page.locator('[data-field="run-analysis"]')).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await expect(actions).toHaveCount(1);
+  await runMenu(page);
+  // The menu's own button, and the one thing in it.
+  await expect(actions).toHaveCount(2);
 });
 
 test("a_long_reason_for_a_rejection_is_read_whole_beside_its_date", async ({ page }) => {
