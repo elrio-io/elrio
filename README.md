@@ -1,25 +1,37 @@
 # elrio
 
-elrio is an open-source workflow engine for bioinformatics. **Develop a
-pipeline on your laptop. Give your lab a web page where they can run it
-at scale in your own AWS account.**
+elrio is an open-source workflow engine for bioinformatics. **Develop
+pipelines on your laptop, run them at scale on AWS, and give your team a
+web UI to run them themselves.**
 
-Getting an analysis to work on six samples is often only half the job.
-Someone has to set up the cloud machines, build a way for colleagues to
-submit the next batch and work out why one sample failed overnight.
-On a small biotech team, that someone is often the person who wrote the
-analysis.
+Building a bioinformatics pipeline is only part of the work. You also need
+somewhere to run it, a way for other scientists to use it, and a way to
+figure out what went wrong when it fails. Most workflow engines leave much
+of that to you.
 
-We're building elrio to take on that work, with two goals.
+elrio brings it all together in one program.
 
-- **Make scaling up as easy as sharing a pipeline.** Keep your Python or R
-  scripts and describe how they fit together in a [JSON file](examples/expression/pipeline.json).
-  Test it locally with Docker. Publish the same pipeline from Git and elrio
-  starts AWS workers as samples queue up, then shuts them down when idle.
-- **Make production-grade omics pipelines practical for small teams.**
-  A run can carry on when AWS takes a worker away. Months later, you can
-  open a result and see exactly which inputs, script and software produced
-  it, even if the pipeline has changed since.
+- **From laptop to AWS.** Develop and test locally with Docker. Run the same
+  pipeline across multiple machines in your own AWS account, without
+  rewriting it or managing workers yourself.
+- **A built-in web UI.** Give scientists a way to prepare samplesheets,
+  launch pipelines, follow runs and explore results without touching a
+  terminal.
+- **Designed for AI-assisted development.** An AI agent can help you write a
+  pipeline, test changes and investigate failures. Because elrio manages both
+  the pipeline and the infrastructure, the agent has access to the same
+  information you use to debug a run.
+- **Built for production.** Recover from worker failures, reuse completed
+  work and trace every result back to the inputs, scripts and software that
+  produced it.
+
+Write your scripts in Python, R or whatever you already use. Describe how
+they fit together in a [JSON file](examples/expression/pipeline.json).
+There's no new programming language to learn.
+
+elrio is free and open source under the [Apache 2.0 license](LICENSE).
+
+The name comes from *el río*, Spanish for "the river", and is said the same way.
 
 [Try it locally](#try-it) · [Develop with an AI agent](#develop-a-pipeline-with-an-ai-agent) · [Run on AWS](#share-the-pipeline-on-aws)
 
@@ -41,8 +53,7 @@ measurements alongside the code it's helping you change. It can link you
 to the same evidence in your browser. When you're ready to test the fix,
 elrio can tell you which work you'd have to repeat.
 
-elrio is free under the [Apache 2.0 licence](LICENSE). It's early in
-development. See [what we've tested](docs/status.md) and
+elrio is early in development. See [what we've tested](docs/status.md) and
 [what's still missing](#what-it-cant-do-yet).
 
 ## Try it
@@ -99,7 +110,7 @@ Running `expression` by name uses the copy you saved as version 1.0.
 Running the folder tests your working copy as a draft. You can try as many
 changes as you like without changing version 1.0.
 
-In `examples/expression/scripts/compare_groups.R`, change the plot colour from
+In `examples/expression/scripts/compare_groups.R`, change the plot color from
 `firebrick` to `navy`. Ask which results the draft
 could reuse from the first run.
 
@@ -166,7 +177,7 @@ elrio pipelines add expression github.com/your-lab/elrio//examples/expression@ex
 ```
 
 **Logging in leaves local commands local.** Here `--api` tells the server
-to fetch the pipeline from Git. Your laptop's catalogue, runs and files
+to fetch the pipeline from Git. Your laptop's catalog, runs and files
 stay on your laptop. This example includes its test data. For your own
 pipeline, check the [shared server rules](docs/running.md#what-a-pipeline-may-do-on-a-shared-server)
 and put large inputs in S3.
@@ -186,7 +197,7 @@ works, publish a new version. The old version stays available for earlier runs.
 
 ## Why describe a pipeline in JSON?
 
-Suppose you change the colour of a plot. You know you shouldn't have to
+Suppose you change the color of a plot. You know you shouldn't have to
 process every sample again. How does elrio know?
 
 The pipeline file tells elrio which files each step reads and writes.
@@ -239,5 +250,3 @@ building next, in order.
 If something breaks, please [open an
 issue](https://github.com/elrio-io/elrio/issues). To work on elrio itself, start
 with [CONTRIBUTING.md](CONTRIBUTING.md).
-
-The name comes from *el río*, Spanish for "the river", and is said the same way.
