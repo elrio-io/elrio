@@ -186,6 +186,9 @@ pub struct RunReport {
     pub number: core_types::project::RunNumber,
     pub plan_hash: Digest,
     pub status: RunStatus,
+    /// Inputs that could not be copied. Only the steps that needed them were
+    /// skipped.
+    pub failed_inputs: BTreeMap<SourceId, SourceFailure>,
     pub steps: BTreeMap<StepId, StepReport>,
 }
 
@@ -1291,6 +1294,8 @@ impl Engine {
         // starts as soon as its own sources are in the store.
         let mut sources: BTreeMap<SourceId, (Digest, u64)> = BTreeMap::new();
         let mut mirroring: BTreeSet<SourceId> = BTreeSet::new();
+        // These stay in `mirroring`, so that they are not tried again.
+        let mut failed_inputs: BTreeMap<SourceId, SourceFailure> = BTreeMap::new();
         let mut done: BTreeMap<StepId, Done> = BTreeMap::new();
         let mut running: BTreeSet<StepId> = BTreeSet::new();
         let mut tasks: JoinSet<Finished> = JoinSet::new();
@@ -1358,7 +1363,7 @@ impl Engine {
                     if !deps.iter().all(|d| done.contains_key(d)) {
                         continue;
                     }
-                    if let Some(reason) = skip_reason(step, &done) {
+                    if let Some(reason) = skip_reason(step, &done, &failed_inputs) {
                         let (t, e) = Task::new(name.clone()).skip(reason);
                         inner.log.append(run_id, e).await?;
                         done.insert(
@@ -1470,6 +1475,12 @@ impl Engine {
                     done.insert(name, d);
                     None
                 }
+                // Its cause is in the history already. Like a failed step, it
+                // stops only what needs it.
+                Finished::Source(id, Err(EngineError::SourceCopy { cause, .. })) => {
+                    failed_inputs.insert(id, cause);
+                    None
+                }
                 Finished::Source(_, Err(e)) => Some((e, None)),
                 Finished::Step(name, Err(e)) => Some((e, Some(name))),
             };
@@ -1501,7 +1512,8 @@ impl Engine {
         }
         let status = if cancel.is_cancelled() {
             RunStatus::Cancelled
-        } else if done.len() == plan.steps.len()
+        } else if failed_inputs.is_empty()
+            && done.len() == plan.steps.len()
             && done
                 .values()
                 .all(|d| !matches!(d.state, TaskState::Failed | TaskState::Cancelled))
@@ -1510,12 +1522,13 @@ impl Engine {
         } else {
             RunStatus::Failed
         };
-        let reason = (status == RunStatus::Failed).then(|| RunFailure::Steps {
-            failed: done
+        let reason = (status == RunStatus::Failed).then(|| {
+            let steps = done
                 .iter()
                 .filter(|(_, d)| matches!(d.state, TaskState::Failed))
                 .map(|(name, _)| name.clone())
-                .collect(),
+                .collect();
+            why_failed(steps, &failed_inputs)
         });
         inner
             .log
@@ -1573,6 +1586,7 @@ impl Engine {
             number,
             plan_hash: lock.plan_hash,
             status,
+            failed_inputs,
             steps,
         })
     }
@@ -1664,7 +1678,11 @@ pub fn state_label(s: &TaskState) -> &'static str {
     }
 }
 
-fn skip_reason(step: &ResolvedStep, done: &BTreeMap<StepId, Done>) -> Option<SkipReason> {
+fn skip_reason(
+    step: &ResolvedStep,
+    done: &BTreeMap<StepId, Done>,
+    failed_inputs: &BTreeMap<SourceId, SourceFailure>,
+) -> Option<SkipReason> {
     for dep in dag::dependencies(step) {
         match done.get(&dep).map(|d| &d.state) {
             Some(TaskState::Failed | TaskState::Cancelled) => {
@@ -1674,15 +1692,22 @@ fn skip_reason(step: &ResolvedStep, done: &BTreeMap<StepId, Done>) -> Option<Ski
             _ => {}
         }
     }
-    let gate = step.when.as_ref()?;
-    let recorded = done
-        .get(&gate.decision)
-        .and_then(|d| d.decision.clone())
-        .unwrap_or_default();
-    (recorded != gate.equals).then(|| SkipReason::DecisionGate {
-        decision: gate.decision.clone(),
-        recorded,
-    })
+    if let Some(gate) = &step.when {
+        let recorded = done
+            .get(&gate.decision)
+            .and_then(|d| d.decision.clone())
+            .unwrap_or_default();
+        if recorded != gate.equals {
+            return Some(SkipReason::DecisionGate {
+                decision: gate.decision.clone(),
+                recorded,
+            });
+        }
+    }
+    step_sources(step)
+        .into_iter()
+        .find(|id| failed_inputs.contains_key(*id))
+        .map(|id| SkipReason::InputFailed { source: id.clone() })
 }
 
 pub(crate) async fn identity_for(
@@ -2923,16 +2948,27 @@ pub(crate) fn absolute_root(root: &Path) -> Result<PathBuf> {
 /// What a run-ending error says in the run's final entry: the input, or
 /// elrio's error and the step it happened in.
 fn run_failure(e: &EngineError, step: Option<&StepId>) -> RunFailure {
-    match e {
-        EngineError::SourceCopy { input, cause } => RunFailure::Source {
-            source: input.clone(),
+    RunFailure::Engine {
+        message: match step {
+            Some(step) => format!("step {step}: {}", cas::chain(e)),
+            None => cas::chain(e),
+        },
+    }
+}
+
+/// What a run that went on to its end failed for. An input that alone failed
+/// keeps its cause.
+fn why_failed(steps: Vec<StepId>, failed_inputs: &BTreeMap<SourceId, SourceFailure>) -> RunFailure {
+    let mut inputs = failed_inputs.iter();
+    match (inputs.next(), inputs.next()) {
+        (None, _) => RunFailure::Steps { failed: steps },
+        (Some((source, cause)), None) if steps.is_empty() => RunFailure::Source {
+            source: source.clone(),
             cause: cause.clone(),
         },
-        other => RunFailure::Engine {
-            message: match step {
-                Some(step) => format!("step {step}: {}", cas::chain(other)),
-                None => cas::chain(other),
-            },
+        _ => RunFailure::Inputs {
+            failed: failed_inputs.keys().cloned().collect(),
+            steps,
         },
     }
 }

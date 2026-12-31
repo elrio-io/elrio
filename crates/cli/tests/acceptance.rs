@@ -534,3 +534,48 @@ async fn criterion_6_runs_at_the_same_time_each_keep_their_own_results() {
         assert_eq!(sb.blob(&r["steps"]["count"]["outputs"]["out"]), "6 9 51\n");
     }
 }
+
+#[test]
+fn an_input_that_cannot_be_copied_is_named_with_the_steps_it_stopped() {
+    let sb = Sandbox::new();
+    let mut spec = sb.spec();
+    // A step that needs no input beside those that need the words.
+    spec["steps"]["alone"] = json!({
+        "env": { "process": {} },
+        "command": { "script": "toytool say stdout hello > {outputs.out}" },
+        "outputs": { "out": { "path": "out.txt" } }
+    });
+    sb.set_spec(&spec);
+    let plan = sb.elrio(&["plan", "spec.json", "--out", "lock.json"]);
+    assert!(
+        plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    std::fs::write(sb.path("data/words.txt"), "edited since\n").unwrap();
+    let out = sb.elrio(&["run", "lock.json", "--lockfile"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    let line = |start: &str| {
+        said.lines()
+            .find(|l| l.trim_start().starts_with(start))
+            .unwrap_or_else(|| panic!("no line about {start}: {said}"))
+    };
+    assert!(line("alone").contains("committed"), "{said}");
+    for stopped in ["count", "repeat", "transform"] {
+        assert!(line(stopped).contains("skipped"), "{said}");
+    }
+    assert!(
+        line("could not copy input words:").contains("changed"),
+        "{said}"
+    );
+    // Someone who follows the run reads it there too.
+    let watched = sb.elrio(&["watch"]);
+    let watched = String::from_utf8_lossy(&watched.stdout);
+    assert!(
+        watched
+            .lines()
+            .any(|l| l.starts_with("  could not copy input words:")),
+        "{watched}"
+    );
+}

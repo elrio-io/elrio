@@ -12,7 +12,7 @@ use core_types::exec::{CancellationToken, NoImages};
 use core_types::plan::{Lockfile, SourcePin};
 use core_types::spec::Spec;
 use engine::resolve::{ResolveOptions, resolve};
-use engine::run::{Engine, EngineError};
+use engine::run::Engine;
 use executor_local::ProcessExecutor;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload, path::Path as ObjPath};
 use serde_json::{Value, json};
@@ -135,21 +135,16 @@ async fn s3_source_changed_after_planning_is_rejected() {
 
     s3.put("words.txt", b"different content\n").await;
     let engine = engine(&tmp.path().join("store")).await;
-    let err = engine
-        .run(&lock, CancellationToken::new())
-        .await
-        .unwrap_err();
+    let r = engine.run(&lock, CancellationToken::new()).await.unwrap();
+    assert_eq!(r.status, core_types::event::RunStatus::Failed);
     assert!(
         matches!(
-            err,
-            EngineError::SourceCopy {
-                cause: core_types::event::SourceFailure::Changed { .. },
-                ..
-            }
+            r.failed_inputs[&"words".parse().unwrap()],
+            core_types::event::SourceFailure::Changed { .. }
         ),
-        "{err}"
+        "{:?}",
+        r.failed_inputs
     );
-    assert!(err.to_string().contains("words"), "{err}");
     // The history says so too, without retrying.
     let run = engine.log().latest_run().await.unwrap().unwrap();
     let events: Vec<_> = engine

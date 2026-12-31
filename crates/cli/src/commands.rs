@@ -1019,6 +1019,9 @@ async fn run(
                 }
             }
         }
+        for (input, cause) in &report.failed_inputs {
+            outln!("  could not copy input {input}: {cause}")?;
+        }
         let reused = report
             .steps
             .values()
