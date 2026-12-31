@@ -89,7 +89,9 @@ The form takes files from the computer that elrio runs on. Type a path, such as
 `~/batch-3/samples.csv`, or press Browse, which starts in your home folder. Nothing is
 uploaded. elrio reads each of these files whole to check it, and again when the run
 starts, so large FASTQ files make the review slow. Files whose names start with a dot are
-not listed, but you can type their paths. Two kinds of server take only files in S3 here:
+not listed, but you can type their paths. If a FASTQ file in a folder can't be read,
+such as a link to a disk that isn't connected, elrio names it and builds no
+samplesheet, so that no sample goes missing. Two kinds of server take only files in S3 here:
 
 - A server with logins. Its disk isn't yours, and anyone who can log in could look
   through it.
