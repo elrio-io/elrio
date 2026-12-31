@@ -122,8 +122,9 @@ elrio pipelines add rnaseq github.com/your-lab/pipelines//rnaseq@rnaseq-v1.0 \
   --version 1.0 --api https://elrio.example.com
 ```
 
-[Run and follow pipelines](../../docs/running.md) explains the rest: starting runs,
-adding colleagues, and connecting an agent.
+Next, [let people sign in](../../docs/sign-in.md), [share a
+pipeline](../../docs/share-a-pipeline.md) with them, or [connect an AI
+agent](../../docs/ai-agent.md).
 
 ### A private repository
 

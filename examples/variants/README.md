@@ -47,5 +47,5 @@ without an error.
 
 [data/chromosomes.csv](data/chromosomes.csv) lists the chromosomes to look at.
 
-[Write a pipeline](../../docs/writing-pipelines.md#run-once-per-lane-pair-or-chromosome)
+[Run a step for each sample, lane or pair](../../docs/repeat-a-step.md)
 explains how `pipeline.json` says all this.
