@@ -37,11 +37,11 @@ The name comes from *el río*, Spanish for "the river", and is said the same way
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/run-dark.png">
-  <img src="docs/images/run-light.png" alt="A finished RNA-seq run in the web UI: a graph of its steps, each marked as done, and beside it the eight samples of the salmon step with their times and memory.">
+  <img width="720" src="docs/images/run-light.png" alt="A finished RNA-seq run in the web UI: a graph of its steps, each marked as done, and beside it the eight samples of the salmon step with their times and memory.">
 </picture>
 
-The samples and people in the pictures on this page are made up, and small
-stand-in programs take the place of the real tools.
+The samples in the pictures on this page are made up, and small stand-in
+programs take the place of the real tools.
 
 ## Why build the web UI and the engine together?
 
@@ -57,7 +57,7 @@ run out of memory? Did AWS take the machine back?
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/failed-step-dark.png">
-  <img src="docs/images/failed-step-light.png" alt="The page of a failed step for the sample kidney_2: its peak memory, the error that its two read files hold different numbers of reads, and its log.">
+  <img width="720" src="docs/images/failed-step-light.png" alt="The page of a failed step for the sample kidney_2: its peak memory, the error that its two read files hold different numbers of reads, and its log.">
 </picture>
 
 A coding agent gets the benefit of that integration too. Ask it to
@@ -178,7 +178,7 @@ steps can run on different workers, so several samples can run at once.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/runs-dark.png">
-  <img src="docs/images/runs-light.png" alt="The list of runs in the web UI, with filters for status, pipeline, project, sign-off, person and date. One run is going on, one failed, and one was accepted.">
+  <img width="720" src="docs/images/runs-light.png" alt="The list of runs in the web UI, with filters for status, pipeline, project, sign-off, person and date. One run is going on, one failed, and one was accepted.">
 </picture>
 
 ### Publish the revision you tested

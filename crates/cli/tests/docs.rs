@@ -163,10 +163,18 @@ fn inline_links(prose: &str) -> Vec<(usize, String)> {
 /// names, as `<picture>` does for a light and a dark version of an image.
 fn pictures(prose: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    for attribute in [" src=\"", " srcset=\"", "\nsrc=\"", "\nsrcset=\""] {
+    for attribute in ["src=", "srcset="] {
         for (at, _) in prose.match_indices(attribute) {
+            // Not the end of a longer name, such as data-src.
+            if !prose[..at].ends_with(char::is_whitespace) {
+                continue;
+            }
             let value = &prose[at + attribute.len()..];
-            let Some(end) = value.find('"') else {
+            let Some(quote) = value.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+                continue;
+            };
+            let value = &value[1..];
+            let Some(end) = value.find(quote) else {
                 continue;
             };
             // A srcset may list several files, each with a size after it.
@@ -490,7 +498,7 @@ fn the_checker_reads_markdown_like_github() {
         inline_links("see [a](b.md#c) and ![i](img.png \"t\") and [x]\n(y) [w](\nz)"),
         vec![(6, "b.md#c".to_owned()), (23, "img.png".to_owned())]
     );
-    let picture = "<picture>\n  <source srcset=\"d.png 1x, e.png 2x\">\n  <img alt=\"A\" src=\"l.png\">\n</picture>\n";
+    let picture = "<picture>\n  <source srcset=\"d.png 1x, e.png 2x\">\n  <img alt=\"A\" src='l.png' data-src=\"no.png\">\n</picture>\n";
     let mut targets: Vec<String> = parse(picture).links.into_iter().map(|(_, t)| t).collect();
     targets.sort();
     assert_eq!(targets, ["d.png", "e.png", "l.png"]);

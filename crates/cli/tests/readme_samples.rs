@@ -7,8 +7,8 @@
 //! It makes a fresh database and store, adds pipelines with the names and
 //! shapes of a lab's, writes `ui/test-results/readme.json`, and then runs
 //! `elrio serve` with logins until it is stopped. ui/readme/pictures.spec.ts
-//! starts the runs. The samples and people are made up, and `toytool` stands
-//! in for the real tools, but every run goes through elrio as any other does.
+//! starts the runs. The samples and accounts are made up, and `toytool`
+//! stands in for the real tools, but every run goes through elrio as any other does.
 //!
 //! The browser tests have a server of their own (ui_fixture.rs), whose runs
 //! suit tests and mean nothing to a reader.
@@ -254,7 +254,7 @@ fn serve_the_readme_samples() {
     ]);
     done(&["projects", "add", "Liver regeneration", "--key", "LIVER"]);
     for (email, name, role) in [
-        ("priya@example.com", "Priya Shah", "admin"),
+        ("jordan@example.com", "Jordan Speizer", "admin"),
         ("sam@example.com", "Sam Okafor", "launch"),
     ] {
         done(&["accounts", "add", email, "--name", name, "--role", role]);

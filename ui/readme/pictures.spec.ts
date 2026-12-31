@@ -8,6 +8,9 @@ import { type Browser, expect, type Page, test } from "@playwright/test";
 const IMAGES = join(import.meta.dirname, "../../docs/images");
 const { gate } = JSON.parse(readFileSync(join(import.meta.dirname, "../test-results/readme.json"), "utf8")) as { gate: string };
 
+/** Gray enough to show on GitHub's white, and on its near-black. */
+const OUTLINE = { light: "#afb8c1", dark: "#656c76" };
+
 async function logIn(browser: Browser, email: string): Promise<Page> {
   const page = await browser.newPage();
   await page.goto("/");
@@ -54,44 +57,51 @@ async function picture(page: Page, name: string, [width, height]: [number, numbe
     await page.evaluate(() => document.fonts.ready);
     await expect(page.getByText("Loading…")).toHaveCount(0);
     await shows();
+    // Part of the picture, because GitHub takes styles out of a README.
+    const style = await page.addStyleTag({
+      content: `body::after { content: ""; position: fixed; inset: 0; z-index: 9999; border: 2px solid ${OUTLINE[scheme]}; pointer-events: none; }`,
+    });
     await page.screenshot({ path: join(IMAGES, `${name}-${scheme}.png`) });
+    await style.evaluate((e) => (e as Element).remove());
   }
 }
 
 test("the_pictures_in_the_readme", async ({ browser }) => {
-  const priya = await logIn(browser, "priya@example.com");
+  const jordan = await logIn(browser, "jordan@example.com");
   const sam = await logIn(browser, "sam@example.com");
 
   await run(sam, "atacseq@1.0", { project: "LIVER" }, "Day 3 after surgery", "succeeded");
-  await run(priya, "variants@2.0", { project: "ATLAS" }, "First four tissues", "succeeded");
+  await run(jordan, "variants@2.0", { project: "ATLAS" }, "First four tissues", "succeeded");
   const failed = await run(sam, "rnaseq@1.0", { analysis: 1 }, "Batch 1", "failed");
-  const good = await run(priya, "rnaseq@1.1", { analysis: 1 }, "Batch 2", "succeeded");
-  await ask(priya, `/runs/${good}/sign-off`, { verdict: { type: "accepted" }, by: { type: "web_page" } });
+  const good = await run(jordan, "rnaseq@1.1", { analysis: 1 }, "Batch 2", "succeeded");
+  await ask(jordan, `/runs/${good}/sign-off`, { verdict: { type: "accepted" }, by: { type: "web_page" } });
 
-  await priya.goto(`/runs/${good.toLowerCase()}?tab=steps&step=salmon`);
-  await picture(priya, "run", [1120, 760], async () => {
-    await expect(priya.locator('[data-field="run-state"]')).toHaveText("Succeeded");
-    await expect(priya.locator('[data-node="steps.multiqc"]')).toBeInViewport();
-    await expect(priya.locator('[data-field="step-details"]')).toContainText("kidney_2");
+  await jordan.goto(`/runs/${good.toLowerCase()}?tab=steps&step=salmon`);
+  await picture(jordan, "run", [1120, 760], async () => {
+    await expect(jordan.locator('[data-field="run-state"]')).toHaveText("Succeeded");
+    await expect(jordan.locator('[data-node="steps.multiqc"]')).toBeInViewport();
+    await expect(jordan.locator('[data-field="step-details"]')).toContainText("kidney_2");
   });
 
-  await priya.goto(`/runs/${failed.toLowerCase()}/steps/trim/kidney_2`);
-  await picture(priya, "failed-step", [1120, 545], async () => {
-    await expect(priya.locator('[data-field="stderr"]')).toContainText("kidney_2_R2.fastq has 3");
-    await expect(priya.locator('[data-field="peak-memory"]')).toBeInViewport();
-    await expect(priya.getByText("Trimming kidney_2")).toBeInViewport();
+  await jordan.goto(`/runs/${failed.toLowerCase()}/steps/trim/kidney_2`);
+  await picture(jordan, "failed-step", [1120, 545], async () => {
+    await expect(jordan.locator('[data-field="stderr"]')).toContainText("kidney_2_R2.fastq has 3");
+    await expect(jordan.locator('[data-field="peak-memory"]')).toBeInViewport();
+    await expect(jordan.getByText("Trimming kidney_2")).toBeInViewport();
   });
 
   // One that is still running, with its first step done.
   await run(sam, "variants@2.1", { project: "LIVER" }, "Day 7 after surgery", "running");
-  await priya.goto("/");
-  await picture(priya, "runs", [1280, 520], async () => {
-    await expect(priya.getByRole("search", { name: "Filter the runs" })).toBeInViewport();
-    await expect(priya.locator("[data-run]")).toHaveCount(5);
-    await expect(priya.locator("[data-run]").first()).toContainText("8 of 17");
-    await expect(priya.locator("[data-run]").last()).toBeInViewport();
+  await jordan.goto("/");
+  await picture(jordan, "runs", [1280, 520], async () => {
+    await expect(jordan.getByRole("search", { name: "Filter the runs" })).toBeInViewport();
+    await expect(jordan.locator("[data-run]")).toHaveCount(5);
+    // Its filters are as wide as their longest choice, which the counts change.
+    await expect(jordan.getByRole("combobox", { name: "Status" })).toContainText("Failed (1)");
+    await expect(jordan.locator("[data-run]").first()).toContainText("8 of 17");
+    await expect(jordan.locator("[data-run]").last()).toBeInViewport();
   });
   // Let it finish, so that no step is left behind.
   writeFileSync(gate, "");
-  await expect.poll(async () => (await ask<Run[]>(priya, "/runs"))[0]?.state, { timeout: 60_000 }).toBe("succeeded");
+  await expect.poll(async () => (await ask<Run[]>(jordan, "/runs"))[0]?.state, { timeout: 60_000 }).toBe("succeeded");
 });
