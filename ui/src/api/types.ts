@@ -51,6 +51,9 @@ export type Actor =
  *
  * This interface was referenced by `undefined`'s JSON-Schema definition
  * via the `patternProperty` "^[0-9A-HJKMNP-TV-Z]{26}$".
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[0-9A-HJKMNP-TV-Z]{26}$".
  */
 export type RunNumber = string;
 /**
@@ -582,7 +585,7 @@ export type OutputKind = "file" | "dir";
  * Adds an account that may log in (ARCHITECTURE.md §19).
  * Which of `elrio cloud up` or `down` to keep in the install's history.
  */
-export type Change = "up" | "down";
+export type Change2 = "up" | "down";
 /**
  * Where a launch that did not start at once stands.
  */
@@ -726,6 +729,36 @@ export type StepState =
   | ("pending" | "ready" | "running" | "succeeded" | "committed" | "failed" | "skipped" | "cancelled")
   | "queued"
   | "reused";
+/**
+ * One way two task identities differ, in plain words.
+ */
+export type Change =
+  | {
+      a: string;
+      b: string;
+      type: "program";
+    }
+  | {
+      type: "command";
+    }
+  | {
+      name: Name;
+      type: "input";
+    }
+  | {
+      a?: string | null;
+      b?: string | null;
+      name: Name;
+      type: "param";
+    }
+  | {
+      type: "outputs";
+    }
+  | {
+      type: "sandbox";
+    };
+export type StepStatus =
+  ("only_in_a" | "only_in_b") | "same" | "reused" | "differs" | "differs_though_nothing_changed" | "unfinished";
 export type Deed = {
   /**
    * Who agreed, when an agent asked.
@@ -851,6 +884,7 @@ export interface ApiTypes {
   run_analysis: RunAnalysis;
   run_changed: RunChanged;
   run_choices: RunChoices;
+  run_comparison: RunComparison;
   run_counts: RunCounts;
   run_filing: RunFiling;
   run_graph: PipelineGraph;
@@ -1426,7 +1460,7 @@ export interface ImageWait {
  */
 export interface InstallChange {
   by: Actor;
-  change: Change;
+  change: Change2;
   /**
    * When, in milliseconds since the Unix epoch.
    */
@@ -1754,7 +1788,7 @@ export interface NewAnalysis {
  * server goes, `elrio cloud up` once it answers again.
  */
 export interface NewInstallChange {
-  change: Change;
+  change: Change2;
   /**
    * The version the server runs.
    */
@@ -2741,6 +2775,87 @@ export interface RunStarter {
    * What to ask the list of runs for, such as `account:2`.
    */
   key: string;
+}
+/**
+ * The answer of `GET /api/v1/runs/{run}/compare/{other}`.
+ */
+export interface RunComparison {
+  a: RunId;
+  b: RunId;
+  /**
+   * The numbers of the two runs, and of those that they reused results
+   * from, of the runs that the caller sees.
+   */
+  numbers: {
+    [k: string]: RunNumber;
+  };
+  steps: {
+    [k: string]: StepComparison;
+  };
+}
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}(\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\])?$".
+ */
+export interface StepComparison {
+  /**
+   * The run each side's result was reused from, if it was.
+   */
+  a_from?: RunId | null;
+  /**
+   * How it ended in each run; absent in one that does not have it.
+   */
+  a_state?: StepState | null;
+  b_from?: RunId | null;
+  b_state?: StepState | null;
+  changes: Change[];
+  /**
+   * The steps that made what differs in each changed input, by input. One
+   * that no step made, or that is a file in a step's folder, is not here.
+   */
+  made_by?: {
+    /**
+     * This interface was referenced by `undefined`'s JSON-Schema definition
+     * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+     */
+    [k: string]: string[];
+  };
+  outputs: {
+    [k: string]: OutputComparison;
+  };
+  /**
+   * Differences outside the fingerprint, when there are any.
+   */
+  outside?: Outside | null;
+  status: StepStatus;
+}
+/**
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+ */
+export interface OutputComparison {
+  a?: Digest | null;
+  b?: Digest | null;
+  same: boolean;
+  /**
+   * Signs that the output can never reproduce, such as its run's date.
+   */
+  warnings: string[];
+}
+/**
+ * Settings that are not part of the fingerprint, as each run had them.
+ */
+export interface Outside {
+  /**
+   * @minItems 2
+   * @maxItems 2
+   */
+  cpus?: [unknown, unknown] | null;
+  /**
+   * @minItems 2
+   * @maxItems 2
+   */
+  memory_mb?: [unknown, unknown] | null;
 }
 /**
  * How many runs stand at each state.

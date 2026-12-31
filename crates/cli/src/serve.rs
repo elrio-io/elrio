@@ -490,6 +490,7 @@ fn handler(id: &str) -> Option<MethodRouter<Shared>> {
         "run" => get(run),
         "run_history" => get(run_history),
         "run_graph" => get(run_graph),
+        "run_comparison" => get(run_comparison),
         "events" => get(events),
         "log" => get(log_once),
         "sample_log" => get(log_sample),
@@ -1238,6 +1239,25 @@ async fn run_graph(
         return Err(Fail::NotFound(format!("run {run} not found")));
     };
     Ok(Json(app.engine.run_graph(&v)).into_response())
+}
+
+/// How many bytes of the files that differ a comparison may search for a page.
+/// They come from S3, and someone waits for the answer.
+const COMPARISON_SEARCH: u64 = 32 * 1024 * 1024;
+
+async fn run_comparison(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Path((run, other)): Path<(String, String)>,
+) -> Result<Response, Fail> {
+    let a = visible_run(&app, &caller, &run).await?;
+    let b = visible_run(&app, &caller, &other).await?;
+    let report = app.engine.compare(a, b, COMPARISON_SEARCH).await?;
+    let from = report.steps.values().flat_map(|s| [s.a_from, s.b_from]);
+    let named: std::collections::BTreeSet<RunId> = from.flatten().chain([a, b]).collect();
+    let named: Vec<RunId> = named.into_iter().collect();
+    let numbers = numbers_seen(&app, &caller, &named).await?;
+    Ok(Json(engine::compare::RunComparison { report, numbers }).into_response())
 }
 
 /// The numbers of `runs`, without those of runs the caller does not see.

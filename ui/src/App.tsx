@@ -8,6 +8,7 @@ import { AppShell } from "./components/ui/AppShell";
 import { Analyses } from "./pages/Analyses";
 import { Analysis } from "./pages/Analysis";
 import { Build, Builds } from "./pages/Builds";
+import { ChooseRun, Compare } from "./pages/Compare";
 import { File } from "./pages/File";
 import { Launch } from "./pages/Launch";
 import { Accounts } from "./pages/Accounts";
@@ -37,6 +38,8 @@ export function App() {
           <Route path="/analyses" element={<Analyses />} />
           <Route path="/analyses/:number" element={<Analysis />} />
           <Route path="/runs/:run" element={<Run />} />
+          <Route path="/runs/:run/compare" element={<ChooseRun />} />
+          <Route path="/runs/:run/compare/:other" element={<Compare />} />
           <Route path="/runs/:run/steps/:step" element={<Step />} />
           <Route path="/runs/:run/steps/:step/:key" element={<Step />} />
           <Route path="/files/:digest" element={<File />} />

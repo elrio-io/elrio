@@ -218,6 +218,13 @@ compare …  …
   transform            differs: its param mode changed (upper → lower)
 ```
 
+In the browser, open a run, press ⋯ and choose "Compare with another run". The page
+also shows which input files and settings differ, and links to both versions of each
+file that isn't the same.
+
+If a step failed in one of the runs, elrio says so, because a missing result is no sign
+that the results agree.
+
 If a step differs and nothing about it changed, the tool itself doesn't repeat
 exactly. We tested common tools to see which do. Alignment with bwa, and sorting and
 indexing with samtools, gave the same bytes on two different machines. So did variant

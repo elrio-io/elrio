@@ -305,6 +305,22 @@ pub const ENDPOINTS: &[Endpoint] = &[
         answer: Answer::Json("PipelineGraph"),
     },
     Endpoint {
+        id: "run_comparison",
+        method: Method::Get,
+        body: None,
+        path: "/api/v1/runs/{run}/compare/{other}",
+        summary: "Two runs, step by step: which steps gave the same files, and why the others didn't. `a` is the first run, `b` the other",
+        params: &[
+            RUN,
+            Param {
+                name: "other",
+                about: "The run to compare it with: its number or its run ID",
+                ..RUN
+            },
+        ],
+        answer: Answer::Json("RunComparison"),
+    },
+    Endpoint {
         id: "events",
         method: Method::Get,
         body: None,

@@ -259,8 +259,8 @@ test("someone_who_only_looks_is_not_offered_what_changes_a_run", async ({ page }
   await page.waitForLoadState("networkidle");
   await expect(actions).toHaveCount(1);
   await runMenu(page);
-  // The menu's own button, and the one thing in it.
-  await expect(actions).toHaveCount(2);
+  // The menu's own button, and the two things in it, which change nothing.
+  await expect(actions).toHaveText(["⋯", "Compare with another run", "Copy the run's address"]);
 });
 
 test("a_long_reason_for_a_rejection_is_read_whole_beside_its_date", async ({ page }) => {

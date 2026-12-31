@@ -1422,7 +1422,8 @@ fn every_endpoint_is_in_the_openapi_document() {
             .replace("{name}", "fanout")
             .replace("{version}", "1.0")
             .replace("{analysis}", "1")
-            .replace("{key}", "ATLAS");
+            .replace("{key}", "ATLAS")
+            .replace("{other}", &run);
         let a = server.get(&real);
         assert!(
             matches!(a.status, 200 | 307),

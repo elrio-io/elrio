@@ -776,6 +776,114 @@
         "type": "object"
       },
       "Change": {
+        "description": "One way two task identities differ, in plain words.",
+        "oneOf": [
+          {
+            "description": "The container image, or between a container and process mode.",
+            "properties": {
+              "a": {
+                "type": "string"
+              },
+              "b": {
+                "type": "string"
+              },
+              "type": {
+                "const": "program",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "a",
+              "b"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "command",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An input's files, or its name, list or staging.",
+            "properties": {
+              "name": {
+                "$ref": "#/components/schemas/Name"
+              },
+              "type": {
+                "const": "input",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "a": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "b": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "$ref": "#/components/schemas/Name"
+              },
+              "type": {
+                "const": "param",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "outputs",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The sandbox or the identity rules themselves.",
+            "properties": {
+              "type": {
+                "const": "sandbox",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Change2": {
         "description": "Adds an account that may log in (ARCHITECTURE.md §19).\nWhich of `elrio cloud up` or `down` to keep in the install's history.",
         "oneOf": [
           {
@@ -2791,7 +2899,7 @@
             "$ref": "#/components/schemas/Actor"
           },
           "change": {
-            "$ref": "#/components/schemas/Change"
+            "$ref": "#/components/schemas/Change2"
           },
           "ts_ms": {
             "description": "When, in milliseconds since the Unix epoch.",
@@ -3632,7 +3740,7 @@
         "description": "An up or a down to record: `elrio cloud down` sends it before the\nserver goes, `elrio cloud up` once it answers again.",
         "properties": {
           "change": {
-            "$ref": "#/components/schemas/Change"
+            "$ref": "#/components/schemas/Change2"
           },
           "version": {
             "description": "The version the server runs.",
@@ -3734,6 +3842,45 @@
         ],
         "type": "object"
       },
+      "OutputComparison": {
+        "properties": {
+          "a": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Digest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "b": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Digest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "same": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "description": "Signs that the output can never reproduce, such as its run's date.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "same",
+          "warnings"
+        ],
+        "type": "object"
+      },
       "OutputKind": {
         "enum": [
           "file",
@@ -3775,6 +3922,52 @@
           "size",
           "kind"
         ],
+        "type": "object"
+      },
+      "Outside": {
+        "description": "Settings that are not part of the fingerprint, as each run had them.",
+        "properties": {
+          "cpus": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "memory_mb": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "PairedRow": {
@@ -5145,6 +5338,43 @@
         ],
         "type": "object"
       },
+      "RunComparison": {
+        "description": "The answer of `GET /api/v1/runs/{run}/compare/{other}`.",
+        "properties": {
+          "a": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "b": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "numbers": {
+            "additionalProperties": false,
+            "description": "The numbers of the two runs, and of those that they reused results\nfrom, of the runs that the caller sees.",
+            "patternProperties": {
+              "^[0-9A-HJKMNP-TV-Z]{26}$": {
+                "$ref": "#/components/schemas/RunNumber"
+              }
+            },
+            "type": "object"
+          },
+          "steps": {
+            "additionalProperties": false,
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$": {
+                "$ref": "#/components/schemas/StepComparison"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "steps",
+          "numbers"
+        ],
+        "type": "object"
+      },
       "RunCounts": {
         "description": "How many runs stand at each state.",
         "properties": {
@@ -6404,6 +6634,101 @@
         ],
         "type": "object"
       },
+      "StepComparison": {
+        "properties": {
+          "a_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run each side's result was reused from, if it was."
+          },
+          "a_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How it ended in each run; absent in one that does not have it."
+          },
+          "b_from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "b_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            },
+            "type": "array"
+          },
+          "made_by": {
+            "additionalProperties": false,
+            "description": "The steps that made what differs in each changed input, by input. One\nthat no step made, or that is a file in a step's folder, is not here.",
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "type": "object"
+          },
+          "outputs": {
+            "additionalProperties": false,
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                "$ref": "#/components/schemas/OutputComparison"
+              }
+            },
+            "type": "object"
+          },
+          "outside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Outside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Differences outside the fingerprint, when there are any."
+          },
+          "status": {
+            "$ref": "#/components/schemas/StepStatus"
+          }
+        },
+        "required": [
+          "status",
+          "changes",
+          "outputs"
+        ],
+        "type": "object"
+      },
       "StepCount": {
         "description": "A step and how many times it would run.",
         "properties": {
@@ -6524,6 +6849,42 @@
           {
             "const": "reused",
             "description": "Copied in from another run (ARCHITECTURE.md §16.5).",
+            "type": "string"
+          }
+        ]
+      },
+      "StepStatus": {
+        "oneOf": [
+          {
+            "enum": [
+              "only_in_a",
+              "only_in_b"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "same",
+            "description": "Same fingerprint, same bytes.",
+            "type": "string"
+          },
+          {
+            "const": "reused",
+            "description": "One run reused it from the other, or both from the same run.",
+            "type": "string"
+          },
+          {
+            "const": "differs",
+            "description": "Its fingerprint differs: see `changes`.",
+            "type": "string"
+          },
+          {
+            "const": "differs_though_nothing_changed",
+            "description": "Same fingerprint, different bytes: it did not reproduce.",
+            "type": "string"
+          },
+          {
+            "const": "unfinished",
+            "description": "It gave no result in one of them, or in neither: `a_state` and\n`b_state` say how it ended.",
             "type": "string"
           }
         ]
@@ -10487,6 +10848,64 @@
           }
         },
         "summary": "With --allow-launch: puts a run in an analysis, and so in its project, moves it to another, or takes it out; its number stays. An agent's goes through the rules (file-run-in-analysis, and file-run when its project changes), `202 LaunchWaiting` when it waits for a person"
+      }
+    },
+    "/api/v1/runs/{run}/compare/{other}": {
+      "get": {
+        "operationId": "run_comparison",
+        "parameters": [
+          {
+            "description": "A run: its number, such as RNASEQ-14, or its run id",
+            "in": "path",
+            "name": "run",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The run to compare it with: its number or its run ID",
+            "in": "path",
+            "name": "other",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunComparison"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          }
+        },
+        "summary": "Two runs, step by step: which steps gave the same files, and why the others didn't. `a` is the first run, `b` the other"
       }
     },
     "/api/v1/runs/{run}/events": {

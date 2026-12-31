@@ -151,6 +151,7 @@ export function RunList({
   analysis,
   pipeline,
   nameOf,
+  choose,
 }: {
   /** Only a project's runs, by its key. */
   project?: string;
@@ -160,6 +161,9 @@ export function RunList({
   pipeline?: string;
   /** A run's name from its ID, where the page knows it. */
   nameOf?: (run: string) => string;
+  /** Where a run's name leads, where the list is there to choose one; nowhere
+   * for one that can't be chosen. */
+  choose?: (r: RunSummary) => string | undefined;
 }) {
   const { filters: f, order, query, set, setOrder, clear } = useRunFilters(pipeline);
   const here = { project, analysis, pipeline };
@@ -332,18 +336,31 @@ export function RunList({
                 label: "Run",
                 narrow: "title",
                 width: 2,
-                cell: (r) => (
-                  <Link to={runAddress(r)} className="grid min-w-0 gap-0.5 hover:underline">
-                    <span data-field="number" className="font-mono font-semibold whitespace-nowrap text-ink">
-                      {runName(r)}
-                    </span>
-                    {r.title && (
-                      <span data-field="title" className="wrap-anywhere text-ink-2">
-                        {r.title}
+                cell: (r) => {
+                  const to = choose ? choose(r) : runAddress(r);
+                  const name = (
+                    <>
+                      <span data-field="number" className="font-mono font-semibold whitespace-nowrap text-ink">
+                        {runName(r)}
                       </span>
-                    )}
-                  </Link>
-                ),
+                      {r.title && (
+                        <span data-field="title" className="wrap-anywhere text-ink-2">
+                          {r.title}
+                        </span>
+                      )}
+                    </>
+                  );
+                  return to ? (
+                    <Link to={to} className="grid min-w-0 gap-0.5 hover:underline">
+                      {name}
+                    </Link>
+                  ) : (
+                    <span className="grid min-w-0 gap-0.5">
+                      {name}
+                      <span className="text-xs text-muted">The run you chose first</span>
+                    </span>
+                  );
+                },
               },
               {
                 key: "pipeline",
