@@ -1,114 +1,32 @@
 # elrio
 
-elrio is an open-source workflow engine for bioinformatics, under the Apache 2.0
-licence. We are building it for two things:
+elrio is an open-source workflow engine for bioinformatics. Write your steps in
+Python, R or whatever you use, and list them in a [JSON file](examples/expression/pipeline.json).
+We're building elrio for two things.
 
-- **Scaling beyond your laptop.** Computational biologists can take an analysis
-  from their laptop to many machines in the cloud without rewriting it, and give
-  the people who use the results a web UI to start runs, follow them and explore
-  what came out.
-- **Durable, production-grade omics pipelines.** Start from a ready-made pipeline
-  or your own scripts, and change any step to suit your assay. Runs carry on when
-  a machine fails, and every file keeps a record of the inputs, script and
-  software that made it.
+- **From a laptop to a team on AWS.** Test a pipeline on your laptop with
+  Docker. Publish the same pipeline to a shared server in your AWS account.
+  Your colleagues can start runs in the built-in web UI while elrio starts
+  worker machines as work arrives and shuts them down when they're idle.
+- **Production-grade omics pipelines.** We want teams to be able to rely on
+  their pipelines even when machines fail. Today a run can survive losing a
+  worker. If the server itself stops, you [resume the run yourself](#what-it-cant-do-yet).
 
-The tools most teams use today were designed over ten years ago. They run the
-steps but leave you to find or build the rest: the cloud setup, the web UI for
-starting and following runs, and a way to work out why runs
-fail. elrio puts these in one program. Because it starts the machines and runs
-the steps itself, it can tell you why a step failed, and which inputs, script
-and software version made any file.
+The web UI works on your laptop too. Start a run in the terminal and you can
+open it in your browser, read a step's log or trace a result back to the
+script and software that made it. A connected AI agent can read the same
+records and link you straight to the evidence for a suggested fix.
 
-You list a pipeline's steps in a JSON file and keep your own scripts in Python,
-R or whatever you use. You can start a run from the command line or a browser,
-or ask an AI agent such as Claude to do it. An agent connected to elrio [asks
-you](docs/running.md#with-an-ai-agent) before it starts one.
-
-elrio is new. The first commit was on 20 October 2026, and nobody outside the
-project runs it yet.
-
-The name comes from *el río*, Spanish for "the river", and is said the same way.
-
-## Why a new workflow engine?
-
-Most teams choose between Nextflow, Snakemake and WDL. All three were designed
-at least ten years ago, and people have built excellent pipelines with them,
-such as the nf-core collection for Nextflow. A lot has changed since then, and
-we wanted things that are hard to add to them now.
-
-### One tool from the samplesheet to the machine
-
-When a run fails, the cause might be in the script, the settings or
-the cloud machine. If each belongs to a different tool, you go through them one
-by one. elrio starts the machines and runs the steps itself, so it can tell you
-that a step ran out of memory, or that AWS took its machine away.
-
-Nextflow has reports of each run, and since version 25.04 it can record where a
-file came from, a feature it still calls experimental. In elrio that record is
-always on.
-
-### The everyday parts included
-
-Workflow engines mostly leave the web UI for starting and following runs to
-someone else, so teams buy one or build one. The person who started elrio has
-built one several times, for different teams. elrio has a web UI built in. It can
-make a samplesheet from a folder of FASTQ files, and check it for missing files
-before the run starts.
-
-### No downloads halfway through
-
-Some pipelines download a file from a university website in the middle of a run.
-When that website is down, the run fails, and there is nothing wrong with your
-data or your pipeline. elrio copies every input into its own storage before a
-step uses it, and steps have no network access. If a website goes down later,
-your pipeline still has its copy.
-
-### No new language to learn
-
-Nextflow and WDL each have a language of their own, and Snakemake adds its own
-rules to Python. That is one more thing for a scientist to learn, and in our
-experience it is harder for AI agents to write. In elrio you write your scripts
-in Python, R or whatever you use, and list the steps in a JSON file. elrio
-itself is one program, with no Java to install.
-
-The price is that you can't run your existing pipelines here, and there are few
-ready-made ones. If what you use now works well for your team, that is a good
-reason to stay with it.
-
-## Why are pipelines JSON files?
-
-elrio can read the whole file before it starts anything. That is how it draws a
-graph of the steps, and how it tells you what a change will rerun. It also
-catches mistakes early. Misspell `resources` and elrio stops before the first
-step:
-
-```
-error: cannot parse pipeline.json: unknown field `resorces`, expected one of `kind`, `for_each`, …
-```
-
-AI agents write JSON well, and they can check their work against the
-[schema](schema/spec.schema.json). We picked it over YAML because pipelines are
-deeply nested. In YAML the nesting depends on indentation, so one wrong space
-can change what a file means. With JSON you give up comments, and you type more
-brackets.
-
-## Who is it for?
-
-Small biotech teams, where a few people do the science and also look after the
-pipelines. A bigger team can use it too, but the tools for managing many teams
-come later.
-
-We only build for biotech. That lets us spend time on things like pairing FASTQ
-files, which a general workflow engine would leave to you.
-
-elrio is free, including everything you need to run, follow and debug a
-pipeline.
+elrio is new. See [what we've tested](docs/status.md). It's free under the
+[Apache 2.0 licence](LICENSE).
 
 ## Try it
 
-You need Docker, because every step runs in a container and elrio keeps its
-history in a small database there. You also need a Mac or an x86-64 Linux
-computer. Install elrio:
+You need Git, Docker and a Mac or an x86-64 Linux computer. This example runs
+entirely on your laptop. You don't need an AWS account. elrio uses Docker for
+the steps and for a small Postgres database that keeps your run history.
+
+Install elrio:
 
 ```sh
 curl -fsSL https://github.com/elrio-io/elrio/releases/latest/download/install.sh | sh
@@ -140,14 +58,25 @@ run EXPRESSION-1  plan 1cea3ec2bc88…
 Succeeded
 ```
 
+### Open the run in your browser
+
 To see the results, start the web UI with `elrio serve` and open
 http://127.0.0.1:8080. In the run, open the `report` step. Two genes changed,
 GENE003 up and GENE007 down, which is what the made-up data was built to show.
 
-## Change something and run it again
+The [web UI](docs/running.md#in-a-browser) also shows the files between steps
+and how much memory each step used. To start runs from the browser as well,
+use `elrio serve --allow-launch` when you start the server.
 
-Edit `examples/expression/scripts/compare_groups.R`, then ask what a new run
-could take from the first one:
+## Test a change on your laptop
+
+Running `expression` by name uses the copy you saved as version 1.0.
+Running the folder tests your working copy as a draft. You can try as many
+changes as you like without changing version 1.0.
+
+In `examples/expression/scripts/compare_groups.R`, change the plot colour from
+`firebrick` to `navy`. Ask which results the draft
+could reuse from the first run.
 
 ```
 $ elrio plan ./examples/expression --reuse-from EXPRESSION-1
@@ -158,15 +87,96 @@ $ elrio plan ./examples/expression --reuse-from EXPRESSION-1
 6 reused, 2 to run
 ```
 
-Use `elrio run` with the same options to run it.
+Run the draft and compare the files. Use the run IDs elrio printed if yours
+differ.
+
+```sh
+elrio run ./examples/expression --reuse-from EXPRESSION-1
+elrio compare EXPRESSION-1 EXPRESSION-DRAFT-1
+```
+
+Look for a changed plot and an unchanged table of differential expression results.
 
 Without `--reuse-from`, elrio runs every step, even if nothing changed. Some
 tools give slightly different results each time, so whether an old result is
 good enough is your decision. When you do reuse one, the new run records which
 run it came from.
 
-`elrio compare EXPRESSION-1 EXPRESSION-DRAFT-1` then lists which steps gave
-different files, and why.
+## Develop a pipeline with an AI agent
+
+Suppose the draft fails after you edit the R script. Ask a
+[connected coding agent](docs/running.md#with-an-ai-agent):
+
+> Why did compare_groups fail in EXPRESSION-DRAFT-1? Show me the log and
+> check memory use before suggesting a change to the script.
+
+Through elrio's MCP interface, the agent can look up the failed step, read
+its log and check its resource measurements. You don't have to collect logs
+from a worker or explain which script ran. Open the link it gives you in the
+web UI to check its diagnosis. A coding agent with access to your working
+copy can then edit the script and check the pipeline against the
+[JSON schema](schema/spec.schema.json).
+
+elrio asks for approval when an agent requests a run through MCP. Keep your
+agent's terminal prompts on too. Shell commands have separate permissions.
+
+## Share the pipeline on AWS
+
+If your team already has a server, you can use it for the next step.
+Otherwise, the [AWS guide](deploy/aws/README.md) covers setup and costs.
+The server keeps a shared run history and stores files in S3. Independent
+steps can run on different workers, so several samples can run at once.
+
+### Publish the revision you tested
+
+Commit the change and push it to a Git repository the server can read.
+Suppose you've tagged that commit `expression-v1.1` in your team's fork.
+An admin can add it on the Pipelines page or from a terminal. Substitute
+your server address and repository below.
+
+```sh
+elrio login https://elrio.example.com
+elrio pipelines add expression github.com/your-lab/elrio//examples/expression@expression-v1.1 \
+  --version 1.1 --api https://elrio.example.com
+```
+
+**Logging in leaves local commands local.** Here `--api` tells the server
+to fetch the pipeline from Git. Your laptop's catalogue, runs and files
+stay on your laptop. This example includes its test data. For your own
+pipeline, check the [shared server rules](docs/running.md#what-a-pipeline-may-do-on-a-shared-server)
+and put large inputs in S3.
+
+Open the server's web UI and start a run of version 1.1 with the same six
+samples. Check the report against your local draft. The first version added
+to a server becomes the default. If the team already uses 1.0, you can test
+1.1 before [changing the default](docs/writing-pipelines.md#give-it-to-other-people).
+
+### Take a problem back to your laptop
+
+If a colleague reports a problem, open their run in the shared web UI.
+Check which version ran and read the failing step's log. Check out the
+corresponding Git revision locally and run the folder with a small example
+that reproduces the problem. Use local run IDs for comparisons. When the fix
+works, publish a new version. The old version stays available for earlier runs.
+
+## Why elrio?
+
+Small biotech teams often look after their own pipelines. When a step fails,
+the person who wrote it needs to know whether the script failed, the machine
+ran out of memory or AWS took the worker away. elrio manages the workers and
+runs the steps, so it can report what happened in the same place you inspect
+the results.
+
+The web UI also helps the person starting the run. It can build a samplesheet
+from a folder of FASTQ files and check for missing files before work starts.
+elrio copies inputs into its own storage before a step uses them. Container
+steps run without network access, so they don't depend on a download site
+being available halfway through a run.
+
+The [pipeline file](docs/writing-pipelines.md) describes how steps fit
+together. elrio can read it before running anything, draw the graph and
+tell you what an edit will rerun. You keep your scripts, though you'll need
+to describe the steps again if you're moving from another workflow engine.
 
 ## Does it get the right answer?
 
