@@ -479,21 +479,21 @@ pub const ENDPOINTS: &[Endpoint] = &[
         method: Method::Get,
         body: None,
         path: "/api/v1/folders",
-        summary: "An S3 folder's files, with their names and sizes, and its sub-folders: at most 1,000 of each",
+        summary: "A folder's files, with their names and sizes, and its sub-folders: at most 1,000 of each. In S3 or, where `local_files` in the permissions is true, on the machine `elrio serve` runs on",
         params: &[Param {
             name: "location",
             place: In::Query,
             kind: "string",
-            about: "An `s3://` folder",
+            about: "An `s3://` folder, or where `local_files` is true a path that starts with `/` or `~/`",
         }],
-        answer: Answer::Json("S3Folder"),
+        answer: Answer::Json("Folder"),
     },
     Endpoint {
         id: "table_from_folder",
         method: Method::Get,
         body: None,
         path: "/api/v1/tables/from-folder",
-        summary: "A table's columns, with rows built from an S3 folder's files, for a table whose pipeline allows it (`from_folder`), and the files that made no row",
+        summary: "A table's columns, with rows built from a folder's files, for a table whose pipeline allows it (`from_folder`), and the files that made no row",
         params: &[
             Param {
                 name: "pipeline",

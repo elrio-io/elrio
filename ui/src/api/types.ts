@@ -497,6 +497,10 @@ export type SkipReason =
   | {
       type: "upstream_skipped";
       upstream: StepId;
+    }
+  | {
+      source: SourceId;
+      type: "input_failed";
     };
 /**
  * What ended a failed run.
@@ -510,6 +514,11 @@ export type RunFailure =
       cause: SourceFailure;
       source: SourceId;
       type: "source";
+    }
+  | {
+      failed: SourceId[];
+      steps: StepId[];
+      type: "inputs";
     }
   | {
       message: string;
@@ -728,6 +737,7 @@ export interface ApiTypes {
   analysis: AnalysisView;
   analysis_filing: AnalysisFiling;
   analysis_name: AnalysisName;
+  browsed_folder: Folder;
   build: BuildDetail;
   builds: BuildView[];
   built_table: BuiltTable;
@@ -799,7 +809,6 @@ export interface ApiTypes {
   run_stopping: RunStopping;
   run_title: RunTitle;
   runs: RunSummary[];
-  s3_folder: S3Folder;
   sign_off: SignOff;
   signed_out: SignedOut;
   stop_run: StopRun;
@@ -1014,6 +1023,29 @@ export interface AnalysisFiling {
 export interface AnalysisName {
   by?: Actor | null;
   name: string;
+}
+/**
+ * A folder's contents, in S3 or on this machine: names and sizes only.
+ */
+export interface Folder {
+  files: FolderFile[];
+  /**
+   * Each sub-folder's `s3://` address or path, ending in `/`.
+   */
+  folders: string[];
+  location: string;
+  /**
+   * How many more files and sub-folders there are than are listed here.
+   */
+  not_listed?: number;
+}
+/**
+ * One file in a [`Folder`].
+ */
+export interface FolderFile {
+  location: string;
+  name: string;
+  size: number;
 }
 /**
  * One build with its log: the whole log once it ended, or what it has
@@ -1753,6 +1785,11 @@ export interface Permissions {
    */
   invites?: boolean;
   /**
+   * Whether the launch form may list and use files on the machine this
+   * server runs on: true with `--allow-launch` and no logins.
+   */
+  local_files?: boolean;
+  /**
    * The elrio version this server runs.
    */
   version?: string;
@@ -1771,6 +1808,10 @@ export interface PermissionRule {
  */
 export interface PipelineVersionView {
   default: boolean;
+  /**
+   * What the pipeline does, if it says.
+   */
+  description?: string | null;
   error?: string | null;
   graph: PipelineGraph;
   name: string;
@@ -1839,6 +1880,10 @@ export interface LaunchOption {
    */
   default?: string | null;
   /**
+   * What it is, if the pipeline says.
+   */
+  description?: string | null;
+  /**
    * For a samplesheet: the kind of folder it can be built from, if its
    * pipeline allows that.
    */
@@ -1891,6 +1936,10 @@ export interface PipelineListing {
  */
 export interface VersionListing {
   default: boolean;
+  /**
+   * What the pipeline does, if it says.
+   */
+  description?: string | null;
   error?: string | null;
   options: LaunchOption[];
   retired: boolean;
@@ -2589,29 +2638,6 @@ export interface RunStopping {
 export interface RunTitle {
   by?: Actor | null;
   title?: string | null;
-}
-/**
- * An S3 folder's contents: names and sizes only.
- */
-export interface S3Folder {
-  files: S3File[];
-  /**
-   * Each sub-folder's `s3://` address, ending in `/`.
-   */
-  folders: string[];
-  location: string;
-  /**
-   * How many more files and sub-folders there are than are listed here.
-   */
-  not_listed?: number;
-}
-/**
- * One file in an S3 folder.
- */
-export interface S3File {
-  location: string;
-  name: string;
-  size: number;
 }
 /**
  * A run's verdict within its analysis (ARCHITECTURE.md §18).

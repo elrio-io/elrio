@@ -324,6 +324,10 @@ fn input_lines(p: &InputProgress) -> Vec<String> {
             human_ms(i64::try_from(r.retry_in_ms).unwrap_or(i64::MAX))
         ));
     }
+    // The run goes on without them, so say so before it ends.
+    for (source, cause) in &p.failed {
+        out.push(format!("  could not copy input {source}: {cause}"));
+    }
     out
 }
 

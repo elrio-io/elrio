@@ -262,6 +262,13 @@ The first run waits for the copy. In one RNA-seq run, four workers copied 98 GB 
 about 11 minutes. Later runs use the copy that is already there. elrio doesn't
 accept `https://` links yet, so put files in S3 or on your disk first.
 
+If an input can't be copied, for example because someone deleted it, elrio leaves
+out the steps that need it and finishes the others. A 40-minute index build isn't lost
+because one sample's file is missing. The run still ends as failed and names the
+input. Once the file is back, `--resume` runs the steps that were left out.
+The cost is that a run which can't fully succeed goes on using machines until the other
+steps are done. Stop it yourself if you don't want them.
+
 ## Agents ask a person first
 
 An AI agent such as Claude can look at everything you can: runs, logs, files and

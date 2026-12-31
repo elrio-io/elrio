@@ -24,15 +24,15 @@ pub struct S3Sources {
     closed: Vec<String>,
 }
 
-/// An S3 folder's contents: names and sizes only.
+/// A folder's contents, in S3 or on this machine: names and sizes only.
 #[derive(
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
-pub struct S3Folder {
+pub struct Folder {
     pub location: String,
-    /// Each sub-folder's `s3://` address, ending in `/`.
+    /// Each sub-folder's `s3://` address or path, ending in `/`.
     pub folders: Vec<String>,
-    pub files: Vec<S3File>,
+    pub files: Vec<FolderFile>,
     /// How many more files and sub-folders there are than are listed here.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_listed: usize,
@@ -42,11 +42,11 @@ fn is_zero(n: &usize) -> bool {
     *n == 0
 }
 
-/// One file in an S3 folder.
+/// One file in a [`Folder`].
 #[derive(
     Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
-pub struct S3File {
+pub struct FolderFile {
     pub name: String,
     pub location: String,
     pub size: u64,
@@ -163,7 +163,7 @@ impl S3Sources {
     /// Lists an `s3://bucket/prefix/` folder: its sub-folders and its files
     /// with their sizes, at most `max` of each, and how many it left out.
     /// Never reads a file.
-    pub async fn list_async(&self, url: &str, max: usize) -> Result<S3Folder> {
+    pub async fn list_async(&self, url: &str, max: usize) -> Result<Folder> {
         let rest = url
             .strip_prefix("s3://")
             .ok_or_else(|| CasError::Config(format!("not an s3:// address: {url}")))?;
@@ -200,13 +200,13 @@ impl S3Sources {
             .objects
             .iter()
             .take(max)
-            .map(|o| S3File {
+            .map(|o| FolderFile {
                 name: o.location.filename().unwrap_or_default().to_owned(),
                 location: format!("{base}{}", o.location),
                 size: o.size,
             })
             .collect();
-        Ok(S3Folder {
+        Ok(Folder {
             location: url.to_owned(),
             folders,
             files,

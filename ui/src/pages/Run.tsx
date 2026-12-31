@@ -55,7 +55,7 @@ import { ProgressBar } from "../components/ui/ProgressBar";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { StepRows, type StepRow } from "../components/ui/StepRows";
 import { agreedBy, bytes, duration, failure, pipelineName, runFailure, sourceFailure, stateWord, toneOf, verdictWords, when, who, type Tone } from "../lib/format";
-import { allSkipped, builtSheet, shapeOf, toneOfAll, type RunShape } from "../lib/run";
+import { allSkipped, builtSheet, missedInput, shapeOf, toneOfAll, type RunShape } from "../lib/run";
 
 const TONE_TEXT: Record<Tone, string> = {
   ok: "text-ok-ink",
@@ -101,12 +101,14 @@ function countWords(list: StepView[], total: number | undefined, state: RunView[
   if (allSkipped(list)) return why ? `not run: ${why}` : "not run";
   if (total === 1) return stateWord(list[0]?.state ?? "pending");
   const toCome = (total ?? list.length) - list.length;
-  if (bad === 0 && run === 0 && queued === 0 && cut === 0 && total !== undefined) return `${ok} of ${total} done`;
+  const left = list.filter((s) => s.state === "skipped").length;
+  if (bad === 0 && run === 0 && queued === 0 && cut === 0 && left === 0 && total !== undefined) return `${ok} of ${total} done`;
   const parts = [`${ok} done`];
   if (run) parts.push(`${run} running`);
   if (queued) parts.push(`${queued} waiting for a machine`);
   if (bad) parts.push(`${bad} failed`);
   if (cut) parts.push(`${cut} cancelled`);
+  if (left) parts.push(`${left} not run`);
   if (toCome > 0) parts.push(going ? `${toCome} to start` : `${toCome} did not start`);
   return parts.join(" · ");
 }
@@ -649,6 +651,12 @@ export function Run() {
     const total = totals.get(group);
     const toCome = (total ?? list.length) - list.length;
     const single = list[0];
+    const missed = [...new Set(list.map((s) => missedInput(v, s)))];
+    const why = missed.every((i) => i !== undefined)
+      ? `${missed.length === 1 ? `input ${missed[0]}` : `${missed.length} inputs`} could not be copied`
+      : failedGroups.length
+        ? `${failedGroups.join(", ")} failed`
+        : undefined;
     const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
     return {
       name: group,
@@ -658,7 +666,7 @@ export function Run() {
       done: n("ok"),
       running: n("run"),
       failed: n("bad"),
-      count: countWords(list, total, v.state, failedGroups.length ? `${failedGroups.join(", ")} failed` : undefined),
+      count: countWords(list, total, v.state, why),
       time: many ? groupTime(list, now, readings) : single ? stepTime(single, now, readings[single.name]) || "–" : "–",
       open: open === group,
       canOpen: list.length > 0 && !allSkipped(list),
@@ -679,7 +687,11 @@ export function Run() {
   });
   const tally = (t: Tone) => ordered.filter((s) => toneOf(s.state) === t).length;
   const queued = ordered.filter((s) => s.state === "queued").length;
-  const others = tally("wait") - queued + shape.toCome;
+  // The steps that a failure stopped will not come, however long the run goes on.
+  const left = ordered.filter((s) => s.state === "skipped").length;
+  const toCome = going ? tally("wait") - queued - left + shape.toCome : 0;
+  const notRun = going ? left : tally("wait") - queued + shape.toCome;
+  const copying = v.inputs.copied + Object.keys(v.inputs.failed).length < v.inputs.total;
 
   return (
     <div className="grid gap-4">
@@ -784,7 +796,7 @@ export function Run() {
       {Object.entries(v.inputs.retrying).map(([source, r]) => (
         <Banner key={source} tone="warn" title={`Retrying input ${source}: try ${r.attempt} failed: ${sourceFailure(r.cause)}`} />
       ))}
-      {v.inputs.total > 0 && v.inputs.copied < v.inputs.total && v.state === "running" && (
+      {copying && v.state === "running" && (
         <Card label="Inputs">
           <ProgressBar
             total={v.inputs.total}
@@ -812,7 +824,8 @@ export function Run() {
             {tally("bad") > 0 && <span className="font-semibold text-bad-ink">{tally("bad")} failed</span>}
             {tally("warn") > 0 && <span className="font-semibold text-warn-ink">{tally("warn")} cancelled</span>}
             {queued > 0 && <span>{queued} waiting for a machine</span>}
-            {others > 0 && <span>{others} {going ? "to come" : "not run"}</span>}
+            {toCome > 0 && <span>{toCome} to come</span>}
+            {notRun > 0 && <span>{notRun} not run</span>}
           </p>
         }
       >

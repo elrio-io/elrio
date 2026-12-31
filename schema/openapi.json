@@ -2177,6 +2177,61 @@
         ],
         "type": "object"
       },
+      "Folder": {
+        "description": "A folder's contents, in S3 or on this machine: names and sizes only.",
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/FolderFile"
+            },
+            "type": "array"
+          },
+          "folders": {
+            "description": "Each sub-folder's `s3://` address or path, ending in `/`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "location": {
+            "type": "string"
+          },
+          "not_listed": {
+            "description": "How many more files and sub-folders there are than are listed here.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "location",
+          "folders",
+          "files"
+        ],
+        "type": "object"
+      },
+      "FolderFile": {
+        "description": "One file in a [`Folder`].",
+        "properties": {
+          "location": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "location",
+          "size"
+        ],
+        "type": "object"
+      },
       "FolderListing": {
         "description": "A folder output's entries, as the API lists them.",
         "properties": {
@@ -2644,6 +2699,13 @@
           },
           "default": {
             "description": "The spec's own location, which the option replaces.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "What it is, if the pipeline says.",
             "type": [
               "string",
               "null"
@@ -3645,6 +3707,11 @@
             "description": "Whether adding an account emails an invite, and an admin can send\nit again: true with Cognito (`--cognito-user-pool`).",
             "type": "boolean"
           },
+          "local_files": {
+            "default": false,
+            "description": "Whether the launch form may list and use files on the machine this\nserver runs on: true with `--allow-launch` and no logins.",
+            "type": "boolean"
+          },
           "version": {
             "default": "",
             "description": "The elrio version this server runs.",
@@ -3847,6 +3914,13 @@
         "properties": {
           "default": {
             "type": "boolean"
+          },
+          "description": {
+            "description": "What the pipeline does, if it says.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "error": {
             "type": [
@@ -4956,6 +5030,34 @@
           },
           {
             "additionalProperties": false,
+            "description": "These inputs could not be copied, and these steps failed as well, if\nany did. The cause of each is in its `SourceFailed` or `TaskFailed`.",
+            "properties": {
+              "failed": {
+                "items": {
+                  "$ref": "#/components/schemas/SourceId"
+                },
+                "type": "array"
+              },
+              "steps": {
+                "items": {
+                  "$ref": "#/components/schemas/StepId"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "inputs",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "failed",
+              "steps"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
             "description": "elrio itself failed.",
             "properties": {
               "message": {
@@ -5524,61 +5626,6 @@
         ],
         "type": "object"
       },
-      "S3File": {
-        "description": "One file in an S3 folder.",
-        "properties": {
-          "location": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "size": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "name",
-          "location",
-          "size"
-        ],
-        "type": "object"
-      },
-      "S3Folder": {
-        "description": "An S3 folder's contents: names and sizes only.",
-        "properties": {
-          "files": {
-            "items": {
-              "$ref": "#/components/schemas/S3File"
-            },
-            "type": "array"
-          },
-          "folders": {
-            "description": "Each sub-folder's `s3://` address, ending in `/`.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "location": {
-            "type": "string"
-          },
-          "not_listed": {
-            "description": "How many more files and sub-folders there are than are listed here.",
-            "format": "uint",
-            "minimum": 0,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "location",
-          "folders",
-          "files"
-        ],
-        "type": "object"
-      },
       "SavedLog": {
         "additionalProperties": false,
         "description": "A saved log or readings file, as recorded in the history.",
@@ -5788,6 +5835,24 @@
             "required": [
               "type",
               "upstream"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "An input that it reads could not be copied.",
+            "properties": {
+              "source": {
+                "$ref": "#/components/schemas/SourceId"
+              },
+              "type": {
+                "const": "input_failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "source"
             ],
             "type": "object"
           }
@@ -6592,6 +6657,13 @@
         "properties": {
           "default": {
             "type": "boolean"
+          },
+          "description": {
+            "description": "What the pipeline does, if it says.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "error": {
             "type": [
@@ -7789,7 +7861,7 @@
         "operationId": "folders",
         "parameters": [
           {
-            "description": "An `s3://` folder",
+            "description": "An `s3://` folder, or where `local_files` is true a path that starts with `/` or `~/`",
             "in": "query",
             "name": "location",
             "required": false,
@@ -7803,14 +7875,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/S3Folder"
+                  "$ref": "#/components/schemas/Folder"
                 }
               }
             },
             "description": "OK"
           }
         },
-        "summary": "An S3 folder's files, with their names and sizes, and its sub-folders: at most 1,000 of each"
+        "summary": "A folder's files, with their names and sizes, and its sub-folders: at most 1,000 of each. In S3 or, where `local_files` in the permissions is true, on the machine `elrio serve` runs on"
       }
     },
     "/api/v1/install/changes": {
@@ -10593,7 +10665,7 @@
             "description": "OK"
           }
         },
-        "summary": "A table's columns, with rows built from an S3 folder's files, for a table whose pipeline allows it (`from_folder`), and the files that made no row"
+        "summary": "A table's columns, with rows built from a folder's files, for a table whose pipeline allows it (`from_folder`), and the files that made no row"
       }
     }
   }

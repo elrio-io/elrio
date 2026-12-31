@@ -43,8 +43,6 @@ merged, with real containers, a real Postgres and an imitation of S3.
 - A run stops if the computer that started it does. On AWS that is the server machine.
   Steps that finished are kept, but somebody has to notice and resume the run. [Another
   machine taking over](https://github.com/elrio-io/elrio/issues/111) is planned.
-- If one input can't be copied, the [whole run
-  stops](https://github.com/elrio-io/elrio/issues/105), including steps that don't need it.
 - A pipeline can't decide while running how many steps to start.
 - AWS is the only cloud, and S3 the only remote storage. Other clouds are
   [planned](https://github.com/elrio-io/elrio/issues/71).

@@ -982,7 +982,8 @@ Pending ─► Ready ─┬─► Reused                           (terminal, su
                   ├─► Running ─┬─► Succeeded ─► Committed  (terminal, success)
                   │            ├─► Failed              (terminal)
                   │            └─► Cancelled           (terminal)
-                  └─► Skipped                          (decision gate false / upstream failed)
+                  └─► Skipped                          (decision gate false / upstream failed or
+                                                        skipped / an input could not be copied)
 ```
 
 ## 10. Event log and provenance
@@ -1120,8 +1121,9 @@ attempt's last reading then. It is not a state transition. The orchestrator
 appends every hand-back of an attempt just before that attempt's
 `AttemptLogged`, in the order they happened.
 For invariant 6: `RunFinished` carries `reason: Option<RunFailure>`
-(`Steps { failed }`, `Source { source, cause }` or `Engine { message }`;
-absent for succeeded and cancelled runs, and in histories written before
+(`Steps { failed }`, `Source { source, cause }` for one input that alone
+failed, `Inputs { failed, steps }` for several inputs, or for inputs and steps,
+or `Engine { message }`; absent for succeeded and cancelled runs, and in histories written before
 it). A failed input copy is `SourceFailed { source, attempts, cause }` and
 each retry before it `SourceRetried { source, attempt, cause, retry_in_ms }`,
 where `cause` is a `SourceFailure`: `Changed`, `Gone`, `Denied`, `Network`,
@@ -1669,9 +1671,17 @@ count is read from the queue, not from events. Before dispatching, the orchestra
 object imported by any earlier run costs one database read and no worker.
 Then it copies the import into the run's area (`copy_in`, §5.1). Each source
 gets a `SourceMirrored` event (`fetched: false` when the store had already
-imported it, `copied: true` once the run holds its copy). A source that fails
-to import or to copy fails the run; a copy that does not match is
-`CopyMismatch`, not retried.
+imported it, `copied: true` once the run holds its copy). A copy that does not
+match is `CopyMismatch`, not retried.
+
+**A source that fails to import or to copy stops only what needs it.** Each
+step that reads it is skipped with `SkipReason::InputFailed { source }`, once
+the steps before it are done, and what follows is `UpstreamSkipped`. If a
+decision gate is also false, the gate is the reason, because the step would
+not have run anyway. Everything else goes on, and the run ends
+`Failed`, even when no step reads the source. `RunReport.failed_inputs` has each
+cause. Only an error that is not about one input, such as elrio's own, still
+ends the run at once.
 
 **When a copy fails** (invariant 6), the cause is named (`SourceFailure`):
 an ETag/version or local digest mismatch is `Changed`, `NotFound` is
@@ -1859,9 +1869,9 @@ for anything missing and 400 for a malformed id.
 | `GET /api/v1/projects` | `[ProjectView]`, as `elrio projects --json` (§18) |
 | `GET /api/v1/pipelines` | as `elrio pipelines --json` |
 | `GET /api/v1/pipelines/{name}/{version}` | `PipelineVersionView`: the version's listing and its `PipelineGraph`; `default` as the version picks the default |
-| `GET /api/v1/folders?location=s3://…` | an S3 folder's files (names and sizes) and sub-folders, at most 1,000 of each; `not_listed` counts the rest |
+| `GET /api/v1/folders?location=` | `Folder`: an S3 folder's files (names and sizes) and sub-folders, at most 1,000 of each; `not_listed` counts the rest. Also a folder on this machine, where `local_files` allows it (below) |
 | `POST /api/v1/launches/preview` | `LaunchPreview` for `{pipeline, options, reuse}`, or `422 LaunchProblems` when a check fails; `can_start` says whether `--allow-launch` is on |
-| `GET /api/v1/tables/from-folder?pipeline=&option=&location=` | `BuiltTable`: a table's columns, and rows built from an S3 folder's files, for a table whose spec has `from_folder`; 400 for any other |
+| `GET /api/v1/tables/from-folder?pipeline=&option=&location=` | `BuiltTable`: a table's columns, and rows built from a folder's files, in S3 or where `local_files` allows it on this machine, for a table whose spec has `from_folder`; 400 for any other |
 | `POST /api/v1/runs` | with `--allow-launch`: starts a preview, `201 LaunchStarted {run_id, starting, …}` within about 10 s; `started_by` absent (the operator) or `web_page`; for an agent, `202 LaunchWaiting` or `403` (§15.1) |
 | `POST /api/v1/runs/{run}/stop` | with `--allow-launch`: stops a run, `RunStopping {run_id, number}`; for an agent, `202 LaunchWaiting` (§15.2) |
 | `GET /api/v1/permissions` | `Permissions`: every `Action` with its rule (§15.1) |
@@ -1917,16 +1927,33 @@ resolution, so a repeated key is not a problem. `422` answers
 `LaunchProblems { error, problems }`; `elrio mcp`'s `preview_launch` gives
 the problems to the agent as a result, not an error.
 
+**Files on this machine** (`cli::this_machine`). `Permissions.local_files` is
+true with `--allow-launch` and without logins, when whoever uses the pages is
+at this machine and could read the files anyway. Only then do `GET /folders`
+and `GET /tables/from-folder` list a local folder: names and sizes, without
+names that start with a dot, and with `~` standing for the home folder of
+whoever runs `elrio serve`. These two also need a local `Host` and no foreign
+`Origin`, unlike other `GET`s. A website can point its own name at 127.0.0.1,
+and a browser then lets its pages read the answers, but the `Host` it sends is
+still the website's name. A `Sec-Fetch-Site` other than `same-origin` or
+`none` is refused as well: a link or an embedded object on another site's page
+sends no `Origin`, and tells that page whether the folder exists. A listing
+counts links that lead nowhere and names that aren't UTF-8 in `not_listed`,
+and a table is refused if one of them looks like a FASTQ file, because it
+would leave out a sample. `elrio mcp` lists only S3 folders: the person at
+the computer can see its files, and hasn't said that an agent may.
+
 **The launch form** (`/pipelines/<name>/<version>/start`) accepts `s3://`
-locations only, browsed through `GET /api/v1/folders`; leaving a field
-empty keeps the spec's own file. It sends the preview, shows problems by
+locations and, where `local_files` is true, whole paths on the machine that
+`elrio serve` runs on, both browsed through `GET /api/v1/folders`; leaving a
+field empty keeps the spec's own file. It sends the preview, shows problems by
 field, and starts with `started_by: {type: "web_page"}`, which `elrio run`
 records as `Actor::WebPage` (`--started-from-web`).
-`?like=<run>` fills it in from that run's view: the `s3://` locations of its
-samplesheets and files, and its analysis, project and title. A samplesheet built
+`?like=<run>` fills it in from that run's view: the locations of its
+samplesheets and files that this form accepts, and its analysis, project and title. A samplesheet built
 in the form (`<store>/samplesheets/<digest>.csv`) is read back and sent again
 as text, so it gets the same fingerprint. The pipeline's own files stay empty, and
-a file on a computer is named but not filled in. While the server can't be
+a file on a computer is named but not filled in where `local_files` is false. While the server can't be
 reached there is no form, because an empty one would start a run on the
 pipeline's own files. It never resumes the run, because
 work is reused only when someone asks for that
@@ -1945,6 +1972,13 @@ change is thrown away. A start on its way is ended only by its own answer, so
 that pressing Start twice can't start two runs. The form is kept with a mark
 until that answer. If it never comes, because the page was left or the connection
 broke, the form says that its run may have started.
+
+**Descriptions.** `Spec`, `SpecInput` and `TableSpec` may each have a
+`description` for the people who start the pipeline. It is not part of the
+plan, so it changes no fingerprint. `core_types::spec::shown` puts it on one
+line of at most 500 characters, without control characters or marks that turn
+the direction of text, since a pipeline from git could otherwise
+change what a terminal shows; `VersionListing` and `LaunchOption` carry that.
 
 **Tables built from a folder** (`engine::sheets`). A table opts in with
 `TableSpec.from_folder` (`FromFolder::Fastq`, `"fastq"`, the only kind),
@@ -3013,6 +3047,12 @@ tag being a good hash.
 arrives for 60 s.** The S3 library's default limits ended any download longer
 than about 3 minutes, however well it was going. A copy that can never work
 takes about 2.5 minutes longer to fail.
+
+**An input that can't be copied stops only the steps that need it.** It once
+ended the whole run, and cancelled steps that did not use it, such as a
+40-minute index build. The cost is that a run which can no longer succeed goes on
+using machines until its other steps are done; `--resume` then reuses them
+(§14.4).
 
 **A step fails when any tool in a pipe fails.** elrio once checked only the
 last one, so a step could lose data and succeed. A script needs `|| true` where

@@ -23,8 +23,9 @@ expression/
 {
   "scheme": 1,
   "pipeline": "expression",
+  "description": "Finds the genes whose expression differs between two groups of samples.",
   "inputs": {
-    "genes": { "path": "data/genes.fa" },
+    "genes": { "path": "data/genes.fa", "description": "The genes to count, as FASTA." },
     "compare_groups": { "path": "scripts/compare_groups.R" }
   },
   "tables": {
@@ -35,6 +36,13 @@ expression/
 
 `scheme` is the version of the format, and is always 1 for now. `pipeline` is the
 pipeline's name. elrio uses it to number the runs, such as `EXPRESSION-14`.
+
+A `description` is optional, for the pipeline, for each input and for each samplesheet.
+The person who starts a run sees it in the start form, on the Pipelines page and in
+`elrio run <name> --help`, and an agent reads it too. Without one, all they have to go
+on is a name such as `genes`. Keep it to a sentence or two: elrio shows the first 500
+characters. Changing a description changes no fingerprint, so the
+steps don't have to run again.
 
 `inputs` lists the files the pipeline needs. Your scripts are inputs too. elrio
 fingerprints every input, so when you edit `compare_groups.R` it knows which steps
@@ -53,7 +61,7 @@ starts. Rows with the same key are one sample with several files, which is how y
 list a sample that was sequenced twice.
 
 If those files are FASTQ files, you can add `"from_folder": "fastq"` to the table.
-The web pages then offer to fill in the samplesheet from a folder in S3, pairing the
+The web pages then offer to fill in the samplesheet from a folder, pairing the
 files by name. elrio doesn't offer this by itself, because it can't know which tables
 list reads.
 

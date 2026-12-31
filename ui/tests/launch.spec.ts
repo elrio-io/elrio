@@ -5,6 +5,9 @@
 // LocalStack: `good/`, `bad/` (a missing file and an empty prefix),
 // `fastq/` and `wide-batch/`.
 import AxeBuilder from "@axe-core/playwright";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, noBrowserErrors, runs, signIn } from "./fixture";
 
@@ -45,14 +48,110 @@ test("a_launch_form_has_a_step_for_each_kind_of_input", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test("only_s3_locations_are_accepted", async ({ page }) => {
-  await page.goto("/pipelines/fanout/1.0/start");
+/** Answers as a server that takes no files from its own computer. */
+async function s3Only(page: Page) {
+  await page.route("**/api/v1/permissions", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...((await response.json()) as object), local_files: false } });
+  });
+}
+
+test("a_server_with_logins_accepts_only_s3_locations", async ({ page }) => {
+  await signIn(page, "/pipelines/fanout/1.0/start", "priya@example.com");
+  await expect(field(page, "samplesheet")).toContainText("CSV file in S3");
+  await expect(field(page, "samplesheet")).toContainText("reads: a file: its s3:// address, or its path from the samplesheet's folder");
+  await expect(field(page, "samplesheet")).not.toContainText("on the computer");
   await useFile(page, "samplesheet", "/data/samples.csv");
   await next(page).click();
   await expect(field(page, "samplesheet").getByRole("alert")).toHaveText(
     "Give an s3:// location, such as s3://lab-data/2026-11-10/samples.csv",
   );
   await expect(current(page)).toHaveAttribute("data-step-name", "Samplesheet");
+});
+
+test("a_run_starts_on_files_from_the_computer_elrio_runs_on", async ({ page }) => {
+  test.setTimeout(120_000);
+  const errors = noBrowserErrors(page);
+  // The samplesheet and its data/ folder, as a person has them on a laptop.
+  const batch = fixture().pipelines.fanout;
+  await page.goto("/pipelines/fanout/1.0/start");
+  const sheet = field(page, "samplesheet");
+  await useFile(page, "samplesheet", "samples.csv");
+  await expect(sheet).toContainText("A path on the computer that elrio runs on, or an address in S3.");
+  await next(page).click();
+  await expect(sheet.getByRole("alert")).toHaveText(
+    "Give the file's whole path, such as ~/data/samples.csv, or an s3:// location, such as s3://lab-data/2026-11-10/samples.csv",
+  );
+  // Typed, it opens the folder that the file is in.
+  await sheet.getByRole("textbox").fill(`${batch}/samples.csv`);
+  await sheet.getByRole("button", { name: "Browse" }).click();
+  const list = sheet.getByRole("list", { name: "Files" });
+  await list.getByRole("button", { name: "data/" }).click();
+  await expect(list).toContainText("alpha_1.txt");
+  await list.getByRole("button", { name: "↑ up" }).click();
+  await sheet.getByRole("textbox").fill("");
+  await list.getByRole("button", { name: /^samples\.csv/ }).click();
+  await expect(sheet.getByRole("textbox")).toHaveValue(`${batch}/samples.csv`);
+  await next(page).click();
+  await next(page).click();
+  const preview = page.locator('[data-field="preview"]');
+  await expect(preview).toContainText("samplesheet: 3 rows: alpha, beta, gamma");
+  await next(page).click();
+  await page.getByRole("button", { name: "Start the run" }).click();
+  await expect(page).toHaveURL(/\/runs\/fanout-\d+$/, { timeout: 45_000 });
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded", { timeout: 60_000 });
+  // Run again has the same file ready.
+  await page.getByRole("link", { name: "Run again" }).click();
+  await expect(sheet.getByRole("textbox")).toHaveValue(`${batch}/samples.csv`);
+  await expect(page.locator('[data-field="was-local"]')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("a_folder_on_the_computer_makes_a_samplesheet", async ({ page }) => {
+  const batch = mkdtempSync(join(tmpdir(), "elrio batch "));
+  mkdirSync(join(batch, "reads"));
+  for (const sample of ["alpha", "beta"]) writeFileSync(join(batch, "reads", `${sample}.fastq.gz`), sample);
+  await page.goto("/pipelines/fanout/1.0/start");
+  const sheet = field(page, "samplesheet");
+  await sheet.getByRole("radio", { name: "Build it from a folder of FASTQ files" }).check();
+  await sheet.getByLabel("Folder", { exact: true }).fill(batch);
+  await sheet.getByRole("button", { name: "Browse" }).click();
+  await sheet.getByRole("list", { name: "Files" }).getByRole("button", { name: "reads/" }).click();
+  await expect(sheet.getByRole("list", { name: "Files" })).toContainText("alpha.fastq.gz");
+  await sheet.getByRole("button", { name: "Use this folder" }).click();
+  await expect(sheet.getByLabel("Folder", { exact: true })).toHaveValue(`${batch}/reads/`);
+  await sheet.getByRole("button", { name: "Build rows" }).click();
+  await expect(sheet.locator("[data-row]")).toHaveCount(2);
+  await sheet.getByLabel("Set mode for every row").selectOption("upper");
+  await next(page).click();
+  await next(page).click();
+  const preview = page.locator('[data-field="preview"]');
+  await expect(preview).toContainText("samplesheet: 2 rows: alpha, beta");
+  await preview.getByText(/files to read/).click();
+  await expect(preview).toContainText(`${batch}/reads/alpha.fastq.gz`);
+});
+
+test("browse_opens_the_home_folder_when_the_field_is_empty", async ({ page }) => {
+  await page.route("**/api/v1/folders?*", (route) => {
+    const asked = new URL(route.request().url()).searchParams.get("location") ?? "";
+    // As elrio answers: `~/` by the home folder's own path.
+    const location = asked === "~/" ? "/home/priya/" : asked;
+    const folders: Record<string, string[]> = { "/home/priya/": ["/home/priya/batch/"], "/home/": ["/home/priya/"], "/": ["/home/"] };
+    return route.fulfill({ json: { location, folders: folders[location] ?? [], files: [] } });
+  });
+  await page.goto("/pipelines/fanout/1.0/start");
+  const sheet = field(page, "samplesheet");
+  await sheet.getByRole("radio", { name: "Use a CSV file" }).check();
+  await sheet.getByRole("button", { name: "Browse" }).click();
+  const list = sheet.getByRole("list", { name: "Files" });
+  await expect(sheet).toContainText("/home/priya/");
+  await expect(list.getByRole("button", { name: "batch/", exact: true })).toBeVisible();
+  // Up as far as the top folder, and no further.
+  await list.getByRole("button", { name: "↑ up" }).click();
+  await list.getByRole("button", { name: "priya/", exact: true }).waitFor();
+  await list.getByRole("button", { name: "↑ up" }).click();
+  await list.getByRole("button", { name: "home/", exact: true }).waitFor();
+  await expect(list.getByRole("button", { name: "↑ up" })).toHaveCount(0);
 });
 
 test("a_file_can_be_chosen_by_browsing_s3", async ({ page }) => {
@@ -302,6 +401,7 @@ test("browse_says_what_it_needs_and_opens_a_bucket_without_its_slash", async ({ 
     asked.push(location);
     return route.fulfill({ json: { location, folders: [`${location}batch/`], files: [], not_listed: 0 } });
   });
+  await s3Only(page);
   await page.goto("/pipelines/fanout/1.0/start");
   const sheet = field(page, "samplesheet");
   await sheet.getByRole("radio", { name: "Use a CSV file" }).check();
@@ -391,6 +491,7 @@ test("run_again_fills_in_the_form_with_what_the_run_was_given", async ({ page })
 });
 
 test("run_again_says_which_file_was_on_a_computer", async ({ page }) => {
+  await s3Only(page);
   const run = fixture().runs.fanout;
   await page.route(`**/api/v1/runs/${run}`, async (route) => {
     const response = await route.fetch();
@@ -777,7 +878,7 @@ test("the_form_says_which_columns_a_samplesheet_has", async ({ page }) => {
   await expect(page.getByText("A table with a row for each sample.")).toBeVisible();
   await expect(sheet.locator("[data-column]")).toHaveText([
     /^sample: a name for the row/,
-    "reads: a file: its s3:// address, or its path from the samplesheet's folder",
+    "reads: a file: its path, whole or from the samplesheet's folder, or its s3:// address",
     /^mode: /,
   ]);
   // Built from a folder, the rows have the columns already.

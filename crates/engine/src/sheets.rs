@@ -276,6 +276,11 @@ pub(crate) fn reads_from(spec: &Spec, step: &SpecStep, table: &Name, column: &Na
     }
 }
 
+/// Whether a file's name says that it holds FASTQ reads.
+pub fn is_fastq(name: &str) -> bool {
+    fastq_stem(name).is_some()
+}
+
 /// A FASTQ file's name without its extension, or `None` if it is not one.
 fn fastq_stem(name: &str) -> Option<&str> {
     let lower = name.to_ascii_lowercase();

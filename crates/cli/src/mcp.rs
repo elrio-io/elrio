@@ -115,6 +115,16 @@ fn failed(message: String) -> Answer {
     Ok(CallToolResult::error(vec![ContentBlock::text(message)]))
 }
 
+/// Refuses to list a folder on this machine. The launch form lists them for
+/// the person at the computer, who hasn't said that an agent may look too.
+fn only_s3(location: &str) -> Option<Answer> {
+    (!location.starts_with("s3://")).then(|| {
+        failed(format!(
+            "only s3:// folders can be listed, not {location}; ask the person for the paths of files on their computer"
+        ))
+    })
+}
+
 /// Where a run's page is: its number in lowercase, or its run id if it has
 /// none.
 fn run_address(v: &Value) -> String {
@@ -805,6 +815,9 @@ impl Elrio {
         annotations(read_only_hint = true)
     )]
     async fn list_folder(&self, Parameters(a): Parameters<FolderArg>) -> Answer {
+        if let Some(refused) = only_s3(&a.location) {
+            return refused;
+        }
         let mut url = match reqwest::Url::parse(&format!("{}/api/v1/folders", self.api)) {
             Ok(u) => u,
             Err(e) => return failed(format!("bad elrio serve address {}: {e}", self.api)),
@@ -819,6 +832,9 @@ impl Elrio {
         annotations(read_only_hint = true)
     )]
     async fn table_from_folder(&self, Parameters(a): Parameters<FromFolderArgs>) -> Answer {
+        if let Some(refused) = only_s3(&a.location) {
+            return refused;
+        }
         let mut url = match reqwest::Url::parse(&format!("{}/api/v1/tables/from-folder", self.api))
         {
             Ok(u) => u,
