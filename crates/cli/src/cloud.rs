@@ -229,24 +229,56 @@ struct Change {
 
 impl Change {
     fn from_resource(r: &aws_sdk_cloudformation::types::ResourceChange) -> Self {
-        let mut details: Vec<String> = r
-            .details()
+        // AWS can report a parameter change twice, once without the cause.
+        // Match by path so separate entries in a list keep their own values.
+        #[derive(Default)]
+        struct Target<'a> {
+            name: &'a str,
+            path: Option<&'a str>,
+            before: Option<&'a str>,
+            after: Option<&'a str>,
+            cause: Option<&'a str>,
+        }
+        let mut targets: Vec<Target> = Vec::new();
+        for d in r.details() {
+            let Some(t) = d.target() else { continue };
+            let name = t
+                .name()
+                .or_else(|| t.attribute().map(|a| a.as_str()))
+                .unwrap_or("Property");
+            let cause = match d.change_source().map(|x| x.as_str()) {
+                Some("ResourceReference" | "ResourceAttribute" | "ParameterReference") => {
+                    d.causing_entity()
+                }
+                _ => None,
+            };
+            let target = if let Some(existing) = targets.iter_mut().find(|x| {
+                x.name == name
+                    && x.path == t.path()
+                    && (x.cause.is_none() || cause.is_none() || x.cause == cause)
+                    && (x.before.is_none()
+                        || t.before_value().is_none()
+                        || x.before == t.before_value())
+                    && (x.after.is_none()
+                        || t.after_value().is_none()
+                        || x.after == t.after_value())
+            }) {
+                existing
+            } else {
+                targets.push(Target {
+                    name,
+                    path: t.path(),
+                    ..Default::default()
+                });
+                targets.last_mut().unwrap()
+            };
+            target.before = target.before.or(t.before_value());
+            target.after = target.after.or(t.after_value());
+            target.cause = target.cause.or(cause);
+        }
+        let mut details: Vec<_> = targets
             .iter()
-            .map(|d| {
-                let t = d.target();
-                let cause = match d.change_source().map(|x| x.as_str()) {
-                    Some("ResourceReference" | "ResourceAttribute" | "ParameterReference") => {
-                        d.causing_entity()
-                    }
-                    _ => None,
-                };
-                detail(
-                    t.and_then(|x| x.name()).unwrap_or("Property"),
-                    t.and_then(|x| x.before_value()),
-                    t.and_then(|x| x.after_value()),
-                    cause,
-                )
-            })
+            .map(|t| detail(t.name, t.before, t.after, t.cause))
             .collect();
         // Adds and removals can have no property targets. Read only the
         // fields needed to identify a firewall rule, never the whole context.
@@ -266,7 +298,18 @@ impl Change {
             if let Some(data) =
                 context.and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
             {
-                for key in ["IpProtocol", "FromPort", "ToPort", "CidrIp", "CidrIpv6"] {
+                for key in [
+                    "IpProtocol",
+                    "FromPort",
+                    "ToPort",
+                    "CidrIp",
+                    "CidrIpv6",
+                    "SourceSecurityGroupId",
+                    "DestinationSecurityGroupId",
+                    "SourcePrefixListId",
+                    "DestinationPrefixListId",
+                    "SourceSecurityGroupName",
+                ] {
                     if let Some(value) = data["Properties"].get(key) {
                         let raw = value.to_string();
                         let v = value.as_str().unwrap_or(&raw);
@@ -286,11 +329,7 @@ impl Change {
                 .replacement()
                 .map(|v| v.as_str().to_owned())
                 .unwrap_or_default(),
-            what: r
-                .details()
-                .iter()
-                .filter_map(|d| d.target()?.name().map(str::to_owned))
-                .collect(),
+            what: targets.iter().map(|t| t.name.to_owned()).collect(),
             details,
         }
     }
@@ -610,6 +649,11 @@ fn detail(name: &str, before: Option<&str>, after: Option<&str>, cause: Option<&
                     && v.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
             }
+            "SourceSecurityGroupId" | "DestinationSecurityGroupId" => {
+                v.strip_prefix("sg-").is_some_and(|id| {
+                    matches!(id.len(), 8 | 17) && id.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+            }
             "FromPort" | "ToPort" => v.parse::<u16>().is_ok(),
             "IpProtocol" => matches!(v, "tcp" | "udp" | "icmp" | "icmpv6" | "-1"),
             "CidrIp" | "CidrIpv6" => v.split_once('/').is_some_and(|(ip, bits)| {
@@ -630,8 +674,9 @@ fn detail(name: &str, before: Option<&str>, after: Option<&str>, cause: Option<&
     line
 }
 
-fn resource_diff(changes: &[Change]) -> String {
+fn resource_diff(changes: &[&Change]) -> String {
     let mut out = String::new();
+    let mut totals = BTreeMap::new();
     for c in changes {
         let action = match c.action.as_str() {
             "Add" => "[+] Add",
@@ -645,11 +690,28 @@ fn resource_diff(changes: &[Change]) -> String {
             "" => "[?] Unknown action",
             other => other,
         };
+        *totals.entry(action).or_insert(0usize) += 1;
         let access = if c.kind.starts_with("AWS::IAM::")
             || c.kind.contains("SecurityGroup")
             || c.kind.ends_with("Policy")
-            || c.details.iter().any(|d| d.starts_with("SecurityGroup"))
-        {
+            || c.what.iter().any(|d| {
+                matches!(
+                    d.as_str(),
+                    "IamInstanceProfile"
+                        | "SecurityGroups"
+                        | "SecurityGroupIds"
+                        | "SecurityGroupIngress"
+                        | "SecurityGroupEgress"
+                        | "VPCSecurityGroups"
+                        | "DBSecurityGroups"
+                        | "PubliclyAccessible"
+                        | "NetworkInterfaces"
+                        | "SourceSecurityGroupId"
+                        | "DestinationSecurityGroupId"
+                        | "AssociatePublicIpAddress"
+                        | "PublicAccessBlockConfiguration"
+                )
+            }) {
             "  [review access]"
         } else {
             ""
@@ -662,7 +724,15 @@ fn resource_diff(changes: &[Change]) -> String {
             out.push_str(&format!("        {d}\n"));
         }
     }
-    out
+    let summary = totals
+        .iter()
+        .map(|(action, n)| format!("{action} {n}"))
+        .collect::<Vec<_>>()
+        .join("   ");
+    format!(
+        "  AWS resource changes ({})   {summary}\n{out}",
+        changes.len()
+    )
 }
 
 /// The lines said while AWS changes the setup: each part in words, once
@@ -760,16 +830,14 @@ fn preview(
         "Upgrade {} (called {} in AWS, in {}):\n  {version}\n",
         at.api, at.stack, at.region
     );
-    if changes.is_empty() {
+    let visible: Vec<_> = changes
+        .iter()
+        .filter(|c| c.kind != "AWS::CDK::Metadata")
+        .collect();
+    if visible.is_empty() {
         s.push_str("  The setup in AWS stays as it is.\n");
     } else {
-        let count = |action: &str| changes.iter().filter(|c| c.action == action).count();
-        let (add, update, remove) = (count("Add"), count("Modify"), count("Remove"));
-        s.push_str(&format!(
-            "  AWS resource changes ({})   +{add} add   ~{update} modify   -{remove} remove\n",
-            changes.len()
-        ));
-        s.push_str(&resource_diff(changes));
+        s.push_str(&resource_diff(&visible));
         let kept: Vec<&str> = [
             "the bucket",
             "the database",
@@ -800,7 +868,7 @@ fn preview(
                 && (c.action == "Add" || c.action == "Remove" || c.replacement == "True")
         })
     {
-        s.push_str("  AWS may replace the server machine. If replaced, its pages are away for about a minute.\n");
+        s.push_str("  AWS may replace the server machine. If replaced, its pages are away for about a minute.\n  New runs wait until the upgrade finishes.\n");
     } else if effect.new_server {
         s.push_str(
             "  The server machine is replaced. The old one stays until the new one answers,\n\
@@ -2619,23 +2687,34 @@ mod tests {
         .to_vec()
     }
 
+    use aws_sdk_cloudformation::types::{
+        ChangeAction, Replacement, ResourceChange, ResourceChangeDetail, ResourceTargetDefinition,
+    };
     fn change(id: &str, kind: &str, action: &str, replacement: &str) -> Change {
-        Change {
-            id: id.to_owned(),
-            kind: kind.to_owned(),
-            action: action.to_owned(),
-            replacement: replacement.to_owned(),
-            what: Vec::new(),
-            details: Vec::new(),
-        }
+        Change::from_resource(
+            &ResourceChange::builder()
+                .logical_resource_id(id)
+                .resource_type(kind)
+                .action(ChangeAction::from(action))
+                .set_replacement((!replacement.is_empty()).then(|| Replacement::from(replacement)))
+                .build(),
+        )
     }
 
     fn modify(id: &str, kind: &str, replacement: &str, what: &[&str]) -> Change {
-        Change {
-            what: what.iter().map(|w| (*w).to_owned()).collect(),
-            details: what.iter().map(|w| (*w).to_owned()).collect(),
-            ..change(id, kind, "Modify", replacement)
+        let mut r = ResourceChange::builder()
+            .logical_resource_id(id)
+            .resource_type(kind)
+            .action(ChangeAction::Modify)
+            .replacement(Replacement::from(replacement));
+        for w in what {
+            r = r.details(
+                ResourceChangeDetail::builder()
+                    .target(ResourceTargetDefinition::builder().name(*w).build())
+                    .build(),
+            );
         }
+        Change::from_resource(&r.build())
     }
 
     #[test]
@@ -2662,16 +2741,174 @@ mod tests {
         assert!(check(&format!("{good}  other\n"), "elrio-pool", b"pool").is_err());
     }
 
+    #[tokio::test]
+    async fn preview_requests_property_values_and_preserves_the_bucket_wait() {
+        let (aws, _) = fake_aws_request(|action, _, request| match action {
+            "CreateChangeSet" => says(action,"<Id>arn:change</Id>"),
+            "DescribeChangeSet" if request.contains("IncludePropertyValues=true") => says(action,
+                "<Status>CREATE_COMPLETE</Status><Changes><member><ResourceChange>
+                <LogicalResourceId>Store1D2A845B</LogicalResourceId><ResourceType>AWS::S3::Bucket</ResourceType>
+                <Action>Modify</Action><Replacement>False</Replacement>
+                <Details><member><Target><Attribute>Properties</Attribute><Name>VersioningConfiguration</Name></Target></member></Details>
+                </ResourceChange></member></Changes>"),
+            _ => says(action,"<Status>FAILED</Status><StatusReason>unexpected request</StatusReason>"),
+        }).await;
+        let template = bucket_template(true);
+        let set = aws
+            .change_set("Elrio", &template, &BTreeMap::new())
+            .await
+            .unwrap()
+            .unwrap();
+        let effect = Effect::of(Some(&set.changes), Some(&template));
+        assert!(effect.keeps_files && effect.runs_wait());
+        assert_eq!(WAITS.bucket, Duration::from_secs(900));
+    }
+
+    #[test]
+    fn preview_merges_parameter_details_and_distinguishes_replacements() {
+        use aws_sdk_cloudformation::types::{ChangeSource, ResourceAttribute};
+        let tag = ResourceTargetDefinition::builder()
+            .attribute(ResourceAttribute::Tags)
+            .before_value("private")
+            .build();
+        let size = ResourceTargetDefinition::builder()
+            .name("InstanceType")
+            .before_value("t3.medium")
+            .after_value("t3.large")
+            .build();
+        let parameter = |target, name: &str| {
+            ResourceChangeDetail::builder()
+                .target(target)
+                .change_source(ChangeSource::ParameterReference)
+                .causing_entity(name)
+                .build()
+        };
+        let server = ResourceChange::builder()
+            .logical_resource_id("Server")
+            .resource_type(SERVER)
+            .action(ChangeAction::Modify)
+            .replacement(Replacement::Conditional)
+            .details(ResourceChangeDetail::builder().target(tag.clone()).build())
+            .details(parameter(tag, "MaxWorkers"))
+            .details(
+                ResourceChangeDetail::builder()
+                    .target(
+                        ResourceTargetDefinition::builder()
+                            .name("IamInstanceProfile")
+                            .build(),
+                    )
+                    .change_source(ChangeSource::ResourceReference)
+                    .causing_entity("Role")
+                    .build(),
+            )
+            .details(parameter(size.clone(), "MachineSize"))
+            .details(ResourceChangeDetail::builder().target(size).build())
+            .details(
+                ResourceChangeDetail::builder()
+                    .target(
+                        ResourceTargetDefinition::builder()
+                            .name("UserData")
+                            .after_value("private script")
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build();
+        let setup = [
+            Change::from_resource(&server),
+            modify("Role", "AWS::IAM::Role", "True", &[]),
+            modify(
+                "Db",
+                "AWS::RDS::DBInstance",
+                "False",
+                &["VPCSecurityGroups"],
+            ),
+            change("New", "AWS::SNS::Topic", "Add", ""),
+            change("Old", "AWS::SNS::Topic", "Remove", ""),
+            change("Metadata", "AWS::CDK::Metadata", "Modify", ""),
+        ];
+        let here = Install {
+            api: "example",
+            stack: "Elrio",
+            region: "eu-west-1",
+        };
+        let p = preview(
+            &here,
+            Some("1"),
+            "2",
+            &[],
+            Some(&setup),
+            Effect::of(Some(&setup), None),
+        );
+        assert_eq!(p, "Upgrade example (called Elrio in AWS, in eu-west-1):
+  elrio 1 → 2
+  AWS resource changes (5)   [!] Replace 1   [+] Add 1   [-] Remove 1   [~] Update (may replace) 1   [~] Update in place 1
+    [~] Update (may replace)  AWS::EC2::Instance  Server  [review access]
+        Tags  (values hidden or unavailable)  ← MaxWorkers
+        IamInstanceProfile  (values hidden or unavailable)  ← Role
+        InstanceType  t3.medium → t3.large  ← MachineSize
+        UserData  (values hidden or unavailable)
+    [!] Replace  AWS::IAM::Role  Role  [review access]
+        Property details unavailable
+    [~] Update in place  AWS::RDS::DBInstance  Db  [review access]
+        VPCSecurityGroups  (values hidden or unavailable)
+    [+] Add  AWS::SNS::Topic  New
+        Property details unavailable
+    [-] Remove  AWS::SNS::Topic  Old
+        Property details unavailable
+  Stays as it is: the bucket, people's accounts and the network.
+  AWS may replace the server machine. If replaced, its pages are away for about a minute.
+  New runs wait until the upgrade finishes.
+  No runs are in progress.
+");
+    }
+
+    #[test]
+    fn access_markers_cover_network_settings_and_rule_peers() {
+        for name in [
+            "IamInstanceProfile",
+            "VPCSecurityGroups",
+            "DBSecurityGroups",
+            "PubliclyAccessible",
+            "NetworkInterfaces",
+            "SecurityGroups",
+            "SecurityGroupIds",
+            "SecurityGroupIngress",
+            "SecurityGroupEgress",
+            "AssociatePublicIpAddress",
+            "PublicAccessBlockConfiguration",
+            "SourceSecurityGroupId",
+            "DestinationSecurityGroupId",
+        ] {
+            let resource = modify("Machine", SERVER, "False", &[name]);
+            assert!(
+                resource_diff(&[&resource]).contains("[review access]"),
+                "{name}"
+            );
+        }
+        for (kind, key) in [
+            ("Ingress", "SourceSecurityGroupId"),
+            ("Egress", "DestinationSecurityGroupId"),
+        ] {
+            let rule = ResourceChange::builder()
+                .resource_type(format!("AWS::EC2::SecurityGroup{kind}"))
+                .action(ChangeAction::Add)
+                .after_context(serde_json::json!({"Properties":{(key):"sg-1234abcd"}}).to_string())
+                .build();
+            let c = Change::from_resource(&rule);
+            assert_eq!(c.details, [format!("{key}  proposed: sg-1234abcd")]);
+        }
+    }
+
     #[test]
     fn firewall_preview_reads_only_rule_fields_from_context() {
-        use aws_sdk_cloudformation::types::{ChangeAction, ResourceChange};
         let rule = ResourceChange::builder()
             .action(ChangeAction::Add)
             .resource_type("AWS::EC2::SecurityGroupIngress")
             .logical_resource_id("AllowHttps")
             .after_context(r#"{"Properties":{"FromPort":443,"CidrIp":"192.0.2.0/24","Description":"private text"}}"#)
             .build();
-        let output = resource_diff(&[Change::from_resource(&rule)]);
+        let output = resource_diff(&[&Change::from_resource(&rule)]);
         assert!(output.contains("FromPort  proposed: 443"));
         assert!(output.contains("CidrIp  proposed: 192.0.2.0/24"));
         assert!(!output.contains("private text"));
@@ -2709,16 +2946,14 @@ mod tests {
             None,
             Effect::of(None, None),
         );
-        assert!(
-            p.starts_with("Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):"),
-            "{p}"
-        );
-        assert!(p.contains("elrio 0.1.230 → 0.1.234"), "{p}");
-        assert!(p.contains("The setup in AWS stays as it is."), "{p}");
-        assert!(p.contains("The server machine stays"), "{p}");
-        assert!(
-            p.contains("2 runs are in progress (RNASEQ-14, SAREK-3): they finish on 0.1.230."),
-            "{p}"
+        assert_eq!(
+            p,
+            "Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
+  elrio 0.1.230 → 0.1.234
+  The setup in AWS stays as it is.
+  The server machine stays; its pages are away for about 10 seconds.
+  2 runs are in progress (RNASEQ-14, SAREK-3): they finish on 0.1.230.
+"
         );
         let none = preview(&here, None, "0.1.234", &[], None, Effect::of(None, None));
         assert!(
@@ -2830,10 +3065,11 @@ mod tests {
             Effect::of(Some(&setup), None),
         );
         assert!(
-            p.contains("AWS resource changes (16)   +3 add   ~11 modify   -2 remove"),
+            p.contains("AWS resource changes (15)   [!] Replace 1   [+] Add 3   [-] Remove 1   [~] Update (may replace) 2   [~] Update in place 8"),
             "{p}"
         );
-        for c in &setup {
+        assert!(!p.contains("CDKMetadata"));
+        for c in setup.iter().filter(|c| c.id != "CDKMetadata") {
             assert!(p.contains(&format!("{}  {}", c.kind, c.id)), "{p}");
         }
         assert!(p.contains("[!] Replace  AWS::IAM::Role"), "{p}");
@@ -3092,12 +3328,12 @@ mod tests {
         let want = "\
 Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
   elrio 0.3.0 → 0.4.0
-  AWS resource changes (2)   +0 add   ~2 modify   -0 remove
+  AWS resource changes (2)   [~] Update in place 2
     [~] Update in place  AWS::S3::Bucket  Store1D2A845B
-        VersioningConfiguration
-        LifecycleConfiguration
+        VersioningConfiguration  (values hidden or unavailable)
+        LifecycleConfiguration  (values hidden or unavailable)
     [~] Update in place  AWS::RDS::DBInstance  Db5D02A0A9
-        DeletionProtection
+        DeletionProtection  (values hidden or unavailable)
   Stays as it is: people's accounts and the network.
   The bucket starts keeping deleted and replaced files. AWS needs 15 minutes for
   that, this once, and runs started until the upgrade is done wait.
@@ -3458,6 +3694,12 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
     async fn fake_aws(
         answer: impl Fn(&str, usize) -> Option<String> + Send + 'static,
     ) -> (Aws, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        fake_aws_request(move |action, n, _| answer(action, n)).await
+    }
+
+    async fn fake_aws_request(
+        answer: impl Fn(&str, usize, &str) -> Option<String> + Send + 'static,
+    ) -> (Aws, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -3479,7 +3721,7 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
                     };
                     // S3 has only the address. The whole body is read, or the
                     // connection breaks off before the answer arrives.
-                    if text.starts_with("PUT ") {
+                    if text.starts_with("PUT ") || text.starts_with("POST ") {
                         let length = text.to_lowercase();
                         let whole = text.split_once("\r\n\r\n").is_some_and(|(_, body)| {
                             let n = length
@@ -3490,6 +3732,8 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
                         if !whole && n > 0 {
                             continue;
                         }
+                    }
+                    if text.starts_with("PUT ") {
                         let put = if text.contains("?versioning") {
                             "PutBucketVersioning"
                         } else {
@@ -3509,7 +3753,7 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
                     all.push(action.clone());
                     all.iter().filter(|a| **a == action).count()
                 };
-                if let Some(body) = answer(&action, n) {
+                if let Some(body) = answer(&action, n, &text) {
                     let _ = write!(
                         s,
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
