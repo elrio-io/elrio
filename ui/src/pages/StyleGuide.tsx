@@ -4,6 +4,7 @@
 // did (screenshots, in CI).
 import { useState, type ReactNode } from "react";
 import { AddButton, useAdding } from "../components/ui/AddButton";
+import { Applied } from "../components/ui/Applied";
 import { AskFirst } from "../components/ui/AskFirst";
 import { Badge } from "../components/ui/Badge";
 import { Banner } from "../components/ui/Banner";
@@ -12,6 +13,7 @@ import { Card } from "../components/ui/Card";
 import { Chips } from "../components/ui/Chips";
 import { cellInputClass, Field, inputClass } from "../components/ui/Field";
 import { PageHeader } from "../components/ui/PageHeader";
+import { Picker } from "../components/ui/Picker";
 import { ProgressBar } from "../components/ui/ProgressBar";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { Split } from "../components/ui/Split";
@@ -38,6 +40,7 @@ export function StyleGuide() {
   const adding = useAdding();
   const [filter, setFilter] = useState<"all" | "failed" | "done">("all");
   const [open, setOpen] = useState<string | null>("salmon");
+  const [picked, setPicked] = useState("failed");
   const rows = samples
     .map((s, i) => ({ sample: s, state: i === 5 ? "failed" : "done" }))
     .filter((r) => filter === "all" || r.state === filter);
@@ -167,6 +170,33 @@ export function StyleGuide() {
             </Card>
           }
         />
+      </Section>
+
+      <Section title="Filters above a long table">
+        <div className="flex flex-wrap items-center gap-2">
+          <Picker label="Status" none="Any status" value={picked} onChange={setPicked} options={[{ value: "failed", label: "Failed (3)" }]} />
+          <Picker label="Pipeline" none="Any pipeline" value="" onChange={() => {}} options={[{ value: "rnaseq", label: "rnaseq" }]} />
+        </div>
+        <Applied
+          filters={[
+            { key: "status", label: "Status: Failed", remove: () => {} },
+            { key: "pipeline", label: "Pipeline: rnaseq", remove: () => {} },
+          ]}
+          onClear={() => {}}
+        />
+        <Card title="A table that can be ordered" flush>
+          <ScrollTable
+            label="Runs in order"
+            height="none"
+            rows={["RNASEQ-14", "RNASEQ-13"]}
+            rowKey={(r) => r}
+            columns={[
+              { key: "run", label: "Run", narrow: "title", width: 2, cell: (r) => <span className="font-mono">{r}</span> },
+              { key: "started", label: "Started", sort: { now: "descending", onSort: () => {} }, cell: (r) => (r === "RNASEQ-14" ? "30 Dec 2026" : "29 Dec 2026") },
+              { key: "took", label: "Took", align: "end", sort: { onSort: () => {} }, cell: () => "2h 14m" },
+            ]}
+          />
+        </Card>
       </Section>
 
       <Section title="Step rows and progress">

@@ -1785,6 +1785,11 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     // Nor does the count of runs give away that there is one.
     let (_, counts) = get(&server, Some(&lee), "/api/v1/runs/counts").await;
     assert_eq!(counts["total"], 0, "{counts}");
+    // Nor do the filters: which pipelines ran, and who started them.
+    let (_, choices) = get(&server, Some(&lee), "/api/v1/runs/choices").await;
+    assert_eq!(choices, json!({ "pipelines": [], "started_by": [] }));
+    let asked = "/api/v1/runs?project=ATLAS&search=COUNT-1";
+    assert_eq!(get(&server, Some(&lee), asked).await.1, json!([]));
     for path in [
         "/api/v1/runs/COUNT-1",
         "/api/v1/runs/COUNT-1/events",
@@ -1811,6 +1816,8 @@ async fn a_projects_runs_are_seen_only_by_its_members() {
     assert!(listed(&server, &lee).await.contains(&"COUNT-1".to_owned()));
     let (_, counts) = get(&server, Some(&lee), "/api/v1/runs/counts").await;
     assert_eq!(counts["total"], 1, "{counts}");
+    let (_, choices) = get(&server, Some(&lee), "/api/v1/runs/choices").await;
+    assert_eq!(choices["pipelines"][0]["name"], "count", "{choices}");
     let (status, _) = get(&server, Some(&lee), "/api/v1/runs/COUNT-1").await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = get(&server, Some(&lee), "/api/v1/analyses/1").await;

@@ -804,6 +804,7 @@ export interface ApiTypes {
   run: RunView;
   run_analysis: RunAnalysis;
   run_changed: RunChanged;
+  run_choices: RunChoices;
   run_counts: RunCounts;
   run_filing: RunFiling;
   run_stopping: RunStopping;
@@ -2600,6 +2601,53 @@ export interface RunChanged {
   project?: ProjectKey | null;
   run_id: RunId;
   title?: string | null;
+}
+/**
+ * What a list of runs can be narrowed to.
+ */
+export interface RunChoices {
+  /**
+   * The pipelines that were run, by name.
+   */
+  pipelines: RunPipeline[];
+  started_by: RunStarter[];
+}
+export interface RunPipeline {
+  name: string;
+  /**
+   * The versions that were run, the one run last first; `draft` for files
+   * that were not a version in the catalogue.
+   */
+  versions: string[];
+}
+export interface RunStarter {
+  /**
+   * Who proposed, started or approved something.
+   */
+  actor:
+    | {
+        type: "operator";
+      }
+    | {
+        for_account?: AccountNumber | null;
+        name: string;
+        type: "agent";
+      }
+    | {
+        app: string;
+        type: "prompt";
+      }
+    | {
+        type: "web_page";
+      }
+    | {
+        account: AccountNumber;
+        type: "account";
+      };
+  /**
+   * What to ask the list of runs for, such as `account:2`.
+   */
+  key: string;
 }
 /**
  * How many runs stand at each state.

@@ -1855,8 +1855,9 @@ for anything missing and 400 for a malformed id.
 
 | Route | Answer |
 |---|---|
-| `GET /api/v1/runs?before=&limit=&state=` | `RunSummary[]`, newest first, paged, each with its counts of tasks; `state` lists only the runs that stand there now, such as `failed` |
-| `GET /api/v1/runs/counts` | `RunCounts`: how many runs there are and at each state, since a page of the list cannot say |
+| `GET /api/v1/runs?before=&limit=&order=&state=` | `RunSummary[]`, newest first unless `order` says otherwise, paged, each with its counts of tasks; `state` lists only the runs that stand there now, such as `failed`, and the filters below narrow it further |
+| `GET /api/v1/runs/counts` | `RunCounts`: how many runs there are and at each state, since a page of the list cannot say; the same filters, but for `state` |
+| `GET /api/v1/runs/choices` | `RunChoices`: the pipelines, versions and people that the runs the caller sees can be narrowed to |
 | `GET /api/v1/runs/{run}` | `RunView`; `order` has its steps in the order the history first names them, and `numbers` the numbers of the other runs it names, of those the caller sees |
 | `GET /api/v1/runs/{run}/events` | Server-Sent Events: `entry` (id = `seq`, resumable with `Last-Event-ID`), `reading`, `waiting` (`StreamWaiting`: the steps that wait for a worker machine, each time that changes), and a comment every 15 s |
 | `GET /api/v1/runs/{run}/steps/{step}[/{sample}]/log` | a log, streamed; `?attempt=&stream=&follow=` |
@@ -1943,7 +1944,8 @@ and a table is refused if one of them looks like a FASTQ file, because it
 would leave out a sample. `elrio mcp` lists only S3 folders: the person at
 the computer can see its files, and hasn't said that an agent may.
 
-**The launch form** (`/pipelines/<name>/<version>/start`) accepts `s3://`
+**The launch form** (`/pipelines/<name>/<version>/start`, with `?project=` or
+`?analysis=` filled in from the page it was opened from) accepts `s3://`
 locations and, where `local_files` is true, whole paths on the machine that
 `elrio serve` runs on, both browsed through `GET /api/v1/folders`; leaving a
 field empty keeps the spec's own file. It sends the preview, shows problems by
@@ -2054,6 +2056,22 @@ only in S3 keeps no copy on the server. Such a stream holds its last 64 KiB
 back until the whole has matched its digest, so a changed object ends in an
 error, short of its `Content-Length`; one of up to 64 KiB is a 500. A signed URL is made per request and
 never written into a page.
+
+**Which runs a list holds** (`engine::run_filter::RunFilter`). A page holds
+only some of the runs, so the database does the filtering; a page that filtered
+its own rows would miss older runs and count wrongly. The filters are
+`project` (`-` for none), `analysis`, `pipeline` with `version` (`draft` for
+files that were not a version), `sign_off`, `started_by`, `started_from` and
+`started_until` (milliseconds, the second not included), and `search`, which
+looks for the text as it is in a run's name, title and run id. A starter is
+named by a key such as `account:2` or `agent:claude-code`; an agent is one,
+whoever it acted for. `order` is `newest`, `oldest`, `longest` or `shortest`.
+By time taken, a run under way counts what it has taken so far, and a lost run,
+whose time is not known, comes last either way. The next page starts after
+`before`, whose place is worked out in the same statement, so that runs under
+way keep their order. The interface keeps the same choices in the page's
+address, as days and words (`ui/src/lib/runFilters.ts`), because "today" and
+where a day starts depend on the reader.
 
 **The kept list of runs** (`engine::run_list::RunLists`). `elrio serve` holds
 a fold of each run it has listed, at most 500, and each request reads only the

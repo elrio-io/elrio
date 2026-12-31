@@ -124,7 +124,7 @@ test("an_admin_adds_a_pipeline_version_from_git_on_the_pipelines_page", async ({
   // Listed at once, ready to launch.
   const added = page.locator('[data-pipeline="greeting"] [data-version="1.0"]');
   await expect(added).toContainText("greeting-v1");
-  await expect(added.getByRole("link", { name: "Start a run" })).toBeVisible();
+  await expect(added.getByRole("link", { name: "New run" })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -165,7 +165,7 @@ test("a_pipeline_and_its_inputs_say_what_they_are", async ({ page }) => {
   await expect(page.locator('[data-pipeline="fanout"] [data-field="description"]')).toHaveCount(0);
   await page.goto("/pipelines/gated/1.0");
   await expect(page.locator('[data-field="description"]')).toHaveText(what);
-  await page.getByRole("link", { name: "Start a run" }).click();
+  await page.getByRole("link", { name: "New run" }).click();
   await expect(page.locator('[data-field="pipeline-description"]')).toHaveText(what);
   await expect(page.locator('[data-option="data"]')).toContainText("The text to count.");
 });

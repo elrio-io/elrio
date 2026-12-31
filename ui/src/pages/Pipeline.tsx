@@ -137,7 +137,7 @@ export function Pipeline() {
         actions={
           !v.retired && !v.error && permissions.data && whyNotStart(permissions.data) !== "role" ? (
             <Button variant="primary" to={`${at}/start`}>
-              Start a run
+              New run
             </Button>
           ) : undefined
         }

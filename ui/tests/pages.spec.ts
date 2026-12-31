@@ -124,13 +124,13 @@ test("on_a_phone_every_cell_of_a_table_is_in_sight_under_its_label", async ({ pa
     }
     expect(tables).toBeGreaterThan(4);
   }
-  // A run's status and progress are read without scrolling sideways.
+  // A run's status, and how far it got, are read without scrolling sideways.
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  await page.goto("/?status=failed");
   const run = page.locator("[data-run]").first();
   await expect(run.getByText("Status", { exact: true })).toBeVisible();
   await expect(run.locator('[data-field="state"]')).toBeInViewport({ ratio: 1 });
-  await expect(run.getByRole("progressbar")).toBeInViewport({ ratio: 1 });
+  await expect(run.locator('[data-field="progress"]')).toBeInViewport({ ratio: 1 });
 });
 
 test("no_page_makes_the_window_scroll_on_a_laptop", async ({ page }) => {

@@ -132,6 +132,63 @@ const ATTEMPT: Param = Param {
     kind: "string",
     about: "An attempt id; the step's latest when absent",
 };
+/// Which runs to list, count, or read the choices of.
+const FILTER: &[Param] = &[
+    Param {
+        name: "project",
+        place: In::Query,
+        kind: "string",
+        about: "Only runs now in this project, by its key, such as ATLAS, or `-` for runs in no project",
+    },
+    Param {
+        name: "analysis",
+        place: In::Query,
+        kind: "integer",
+        about: "Only runs now in this analysis, by its number, such as 12",
+    },
+    Param {
+        name: "pipeline",
+        place: In::Query,
+        kind: "string",
+        about: "Only runs of this pipeline, by its name, such as rnaseq",
+    },
+    Param {
+        name: "version",
+        place: In::Query,
+        kind: "string",
+        about: "Only runs of this version of the pipeline, or `draft` for files that were not a version",
+    },
+    Param {
+        name: "sign_off",
+        place: In::Query,
+        kind: "string",
+        about: "Only runs signed off so: accepted, rejected, superseded, or none",
+    },
+    Param {
+        name: "started_by",
+        place: In::Query,
+        kind: "string",
+        about: "Only runs that this one started, by a key from /api/v1/runs/choices, such as account:2",
+    },
+    Param {
+        name: "started_from",
+        place: In::Query,
+        kind: "integer",
+        about: "Only runs that started at this time or later, in milliseconds since the Unix epoch",
+    },
+    Param {
+        name: "started_until",
+        place: In::Query,
+        kind: "integer",
+        about: "Only runs that started before this time, in milliseconds since the Unix epoch",
+    },
+    Param {
+        name: "search",
+        place: In::Query,
+        kind: "string",
+        about: "Only runs with this in their name, title or run id, in any case",
+    },
+];
 const LOG: &[Param] = &[
     ATTEMPT,
     Param {
@@ -155,31 +212,34 @@ pub const ENDPOINTS: &[Endpoint] = &[
         method: Method::Get,
         body: None,
         path: "/api/v1/runs",
-        summary: "Runs, newest first, a page at a time",
+        summary: "Runs, a page at a time, newest first unless asked otherwise",
         params: &[
             Param {
                 name: "before",
                 place: In::Query,
                 kind: "string",
-                about: "Only runs that started before this run (its number or run id)",
+                about: "Only runs that come after this one in the list (its number or run id)",
             },
-            Param {
-                name: "project",
-                place: In::Query,
-                kind: "string",
-                about: "Only runs now in this project, by its key, such as ATLAS",
-            },
-            Param {
-                name: "analysis",
-                place: In::Query,
-                kind: "integer",
-                about: "Only runs now in this analysis, by its number, such as 12",
-            },
+            FILTER[0],
+            FILTER[1],
+            FILTER[2],
+            FILTER[3],
+            FILTER[4],
+            FILTER[5],
+            FILTER[6],
+            FILTER[7],
+            FILTER[8],
             Param {
                 name: "state",
                 place: In::Query,
                 kind: "string",
                 about: "Only runs that stand here now: running, succeeded, failed, cancelled or lost",
+            },
+            Param {
+                name: "order",
+                place: In::Query,
+                kind: "string",
+                about: "Which comes first: newest (when absent), oldest, longest or shortest, by how long each took",
             },
             Param {
                 name: "limit",
@@ -196,21 +256,17 @@ pub const ENDPOINTS: &[Endpoint] = &[
         body: None,
         path: "/api/v1/runs/counts",
         summary: "How many runs there are, and at each state",
-        params: &[
-            Param {
-                name: "project",
-                place: In::Query,
-                kind: "string",
-                about: "Only runs now in this project, by its key, such as ATLAS",
-            },
-            Param {
-                name: "analysis",
-                place: In::Query,
-                kind: "integer",
-                about: "Only runs now in this analysis, by its number, such as 12",
-            },
-        ],
+        params: FILTER,
         answer: Answer::Json("RunCounts"),
+    },
+    Endpoint {
+        id: "run_choices",
+        method: Method::Get,
+        body: None,
+        path: "/api/v1/runs/choices",
+        summary: "The pipelines, versions and people that the list of runs can be narrowed to",
+        params: &[FILTER[0], FILTER[1]],
+        answer: Answer::Json("RunChoices"),
     },
     Endpoint {
         id: "run",

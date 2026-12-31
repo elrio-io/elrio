@@ -74,9 +74,11 @@ test("an_analysis_page_starts_a_run_of_its_newest_pipeline_in_it", async ({ page
   test.setTimeout(120_000);
   const errors = noBrowserErrors(page);
   await page.goto("/analyses/1");
-  // No pipeline of its own: it suggests the one its newest run used.
-  await expect(page.getByLabel("Pipeline")).toHaveValue("fanout");
-  await page.getByRole("link", { name: "Start a run" }).click();
+  // No pipeline of its own: the one its newest run used comes first.
+  await page.getByRole("button", { name: "New run" }).click();
+  const first = page.locator('[data-field="which-pipeline"] a').first();
+  await expect(first).toHaveText(/^fanout.*as the newest run here$/);
+  await first.click();
   await expect(page).toHaveURL(/\/pipelines\/fanout\/1\.0\/start\?analysis=1$/);
   await page.locator('[data-option="samplesheet"]').getByRole("radio", { name: "Use a CSV file" }).check();
   await page.locator('[data-option="samplesheet"]').getByRole("textbox").fill(`${fixture().s3}good/samples.csv`);
@@ -106,8 +108,8 @@ test("an_analysis_page_starts_a_run_of_its_newest_pipeline_in_it", async ({ page
 test("the_launch_form_offers_every_analysis_and_any_pipeline_can_be_started_in_one", async ({ page }) => {
   const errors = noBrowserErrors(page);
   await page.goto("/analyses/1");
-  await page.getByLabel("Pipeline").selectOption("gated");
-  await expect(page.getByRole("link", { name: "Start a run" })).toHaveAttribute("href", /\/pipelines\/gated\/1\.0\/start\?analysis=1$/);
+  await page.getByRole("button", { name: "New run" }).click();
+  await expect(page.locator('[data-field="which-pipeline"]').getByRole("link", { name: /^gated/ })).toHaveAttribute("href", /\/pipelines\/gated\/1\.0\/start\?analysis=1$/);
   // Chosen on the form itself, without the address.
   await page.goto("/pipelines/fanout/1.0/start");
   await page.locator('[data-option="samplesheet"]').getByRole("radio", { name: "Use a CSV file" }).check();
@@ -204,17 +206,17 @@ test("nobody_signs_off_without_allow_launch", async ({ page }) => {
 
 test("a_long_reason_for_a_rejection_is_read_whole_beside_its_date", async ({ page }) => {
   const reason = "The samples of plates 3 and 4 were swapped";
-  await page.route("**/api/v1/analyses/1", async (route) => {
+  await page.route("**/api/v1/runs?*analysis=1*", async (route) => {
     const response = await route.fetch();
     const view = await response.json();
-    for (const r of view.runs) r.verdict = { verdict: { type: "rejected", reason }, by: { type: "operator" }, ts_ms: 1 };
+    for (const r of view) r.verdict = { verdict: { type: "rejected", reason }, by: { type: "operator" }, ts_ms: 1 };
     await route.fulfill({ response, json: view });
   });
   for (const width of [1280, 1440, 1920]) {
     await page.setViewportSize({ width, height: 800 });
     await page.goto("/analyses/1");
     const run = page.locator(`[data-run="${fixture().runs.fanout}"]`);
-    const verdict = run.locator('[data-field="verdict"]');
+    const verdict = run.locator('[data-field="verdict-words"]');
     await expect(verdict).toHaveText(`Rejected: ${reason}`);
     const [words, date] = [await verdict.boundingBox(), await run.locator('[data-field="started"]').boundingBox()];
     const wide = await verdict.evaluate((el) => el.scrollWidth - el.clientWidth);

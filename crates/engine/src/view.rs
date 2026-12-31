@@ -704,6 +704,7 @@ pub struct StreamWaiting {
 pub struct ApiTypes {
     pub runs: Vec<RunSummary>,
     pub run_counts: RunCounts,
+    pub run_choices: crate::run_filter::RunChoices,
     pub run: RunView,
     pub projects: Vec<crate::projects::ProjectView>,
     /// An `entry` message of a run's stream.
@@ -1485,17 +1486,7 @@ pub async fn list_folder(
     })
 }
 
-/// Which runs to list: those now in a project, an analysis, or both.
-#[derive(Debug, Clone, Default)]
-pub struct RunFilter {
-    pub project: Option<core_types::project::ProjectKey>,
-    pub analysis: Option<core_types::project::AnalysisNumber>,
-    /// On a server with logins, the only projects whose runs the caller
-    /// sees, besides runs in no project; `None` sees every project.
-    pub seen: Option<Vec<core_types::project::ProjectKey>>,
-    /// Only runs that stand here now.
-    pub state: Option<RunState>,
-}
+pub use crate::run_filter::RunFilter;
 
 /// How many runs stand at each state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1514,14 +1505,7 @@ pub async fn count_runs(
     engine: &crate::run::Engine,
     filter: &RunFilter,
 ) -> Result<RunCounts, EngineError> {
-    let by_state = engine
-        .log()
-        .count_runs(
-            filter.project.as_ref(),
-            filter.analysis,
-            filter.seen.as_deref(),
-        )
-        .await?;
+    let by_state = engine.log().count_runs(filter).await?;
     let at = |s: RunState| by_state.get(s.name()).copied().unwrap_or(0);
     Ok(RunCounts {
         total: by_state.values().sum(),
@@ -1533,8 +1517,8 @@ pub async fn count_runs(
     })
 }
 
-/// Runs newest first, a page at a time: at most `limit`, started before
-/// `before` when it is given.
+/// The runs that `filter` names, in its order, a page at a time: at most
+/// `limit`, only those after `before` when it is given.
 pub async fn list_runs(
     engine: &crate::run::Engine,
     before: Option<RunId>,

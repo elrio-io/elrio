@@ -190,6 +190,9 @@
     "run_changed": {
       "$ref": "#/$defs/RunChanged"
     },
+    "run_choices": {
+      "$ref": "#/$defs/RunChoices"
+    },
     "run_counts": {
       "$ref": "#/$defs/RunCounts"
     },
@@ -228,6 +231,7 @@
   "required": [
     "runs",
     "run_counts",
+    "run_choices",
     "run",
     "projects",
     "entry",
@@ -5235,6 +5239,29 @@
         "run_id"
       ]
     },
+    "RunChoices": {
+      "description": "What a list of runs can be narrowed to.",
+      "type": "object",
+      "properties": {
+        "pipelines": {
+          "description": "The pipelines that were run, by name.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunPipeline"
+          }
+        },
+        "started_by": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RunStarter"
+          }
+        }
+      },
+      "required": [
+        "pipelines",
+        "started_by"
+      ]
+    },
     "RunCounts": {
       "description": "How many runs stand at each state.",
       "type": "object",
@@ -5423,6 +5450,42 @@
       "description": "A run's number from its pipeline, such as RNASEQ-14 or RNASEQ-DRAFT-7.",
       "type": "string",
       "pattern": "^[A-Z][A-Z0-9]{1,9}-((DRAFT|TEST)-)?[1-9][0-9]*$"
+    },
+    "RunPipeline": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "versions": {
+          "description": "The versions that were run, the one run last first; `draft` for files\nthat were not a version in the catalogue.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "versions"
+      ]
+    },
+    "RunStarter": {
+      "type": "object",
+      "properties": {
+        "actor": {
+          "description": "Who it is. An agent stands for whoever it acted for.",
+          "$ref": "#/$defs/Actor"
+        },
+        "key": {
+          "description": "What to ask the list of runs for, such as `account:2`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "actor"
+      ]
     },
     "RunState": {
       "description": "Where a run stands.",

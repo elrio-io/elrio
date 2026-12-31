@@ -485,6 +485,7 @@ fn handler(id: &str) -> Option<MethodRouter<Shared>> {
     Some(match id {
         "runs" => get(runs),
         "run_counts" => get(run_counts),
+        "run_choices" => get(run_choices),
         "run" => get(run),
         "events" => get(events),
         "log" => get(log_once),
@@ -817,12 +818,37 @@ async fn fallback(State(app): State<Shared>, req: Request<Body>) -> Response {
 struct RunsQuery {
     before: Option<String>,
     limit: Option<i64>,
-    /// Only the runs now in this project, by its key.
+    /// Only the runs now in this project, by its key, or in none, by `-`.
     project: Option<String>,
     /// Only the runs now in this analysis, by its number.
     analysis: Option<String>,
     /// Only the runs that stand here now, such as `failed`.
     state: Option<String>,
+    /// Only runs of this pipeline, by its name, and of this version of it.
+    pipeline: Option<String>,
+    version: Option<String>,
+    /// Only runs whose results were `accepted`, `rejected` or `superseded`,
+    /// or that nobody signed off, by `none`.
+    sign_off: Option<String>,
+    /// Only runs that this one started, such as `account:2`.
+    started_by: Option<String>,
+    /// Only runs that started from this time until before that one, in
+    /// milliseconds since the Unix epoch.
+    started_from: Option<i64>,
+    started_until: Option<i64>,
+    /// Only runs with this in their name, title or run id.
+    search: Option<String>,
+    /// `newest`, `oldest`, `longest` or `shortest` first.
+    order: Option<String>,
+}
+
+/// One of a few words, such as a run's state.
+fn one_of<T: serde::de::DeserializeOwned>(s: Option<&str>, what: &str) -> Result<Option<T>, Fail> {
+    s.map(|s| {
+        serde_json::from_value(serde_json::json!(s))
+            .map_err(|_| Fail::Bad(format!("{s} is not {what}")))
+    })
+    .transpose()
 }
 
 /// Which runs a query names, of those the caller sees.
@@ -831,32 +857,56 @@ async fn run_filter(
     caller: &Caller,
     q: &RunsQuery,
 ) -> Result<engine::view::RunFilter, Fail> {
+    let no_project = q.project.as_deref() == Some("-");
     let project = q
         .project
         .as_deref()
+        .filter(|_| !no_project)
         .map(|p| {
             p.parse()
                 .map_err(|_| Fail::Bad(format!("{p} is not a project key")))
         })
         .transpose()?;
-    let analysis = q.analysis.as_deref().map(parse_analysis).transpose()?;
-    let state = q
-        .state
-        .as_deref()
-        .map(|s| {
-            serde_json::from_value(serde_json::json!(s)).map_err(|_| {
-                Fail::Bad(format!(
-                    "{s} is not a run's state: running, succeeded, failed, cancelled or lost"
-                ))
-            })
-        })
-        .transpose()?;
+    if q.version.is_some() && q.pipeline.is_none() {
+        return Err(Fail::Bad(
+            "a version is a version of a pipeline: give the pipeline too".into(),
+        ));
+    }
     Ok(engine::view::RunFilter {
         project,
-        analysis,
+        no_project,
+        analysis: q.analysis.as_deref().map(parse_analysis).transpose()?,
         seen: seeing(app, caller).await?.keys(),
-        state,
+        state: one_of(
+            q.state.as_deref(),
+            "a run's state: running, succeeded, failed, cancelled or lost",
+        )?,
+        pipeline: q.pipeline.clone(),
+        version: q.version.clone(),
+        sign_off: one_of(
+            q.sign_off.as_deref(),
+            "a sign-off: accepted, rejected, superseded or none",
+        )?,
+        started_by: q.started_by.clone(),
+        started_from: q.started_from,
+        started_until: q.started_until,
+        search: q.search.clone(),
+        order: one_of(
+            q.order.as_deref(),
+            "an order: newest, oldest, longest or shortest",
+        )?
+        .unwrap_or_default(),
     })
+}
+
+/// The pipelines, versions and people that a list of runs can be narrowed to.
+async fn run_choices(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Query(q): Query<RunsQuery>,
+) -> Result<Response, Fail> {
+    let filter = run_filter(&app, &caller, &q).await?;
+    Ok(Json(app.engine.log().run_choices(&filter).await?).into_response())
 }
 
 /// How many runs there are, and at each state: a page of the list cannot say.
@@ -914,10 +964,8 @@ async fn analysis_seen(
         return Err(Fail::NotFound(format!("no analysis {n}")));
     }
     let filter = engine::view::RunFilter {
-        project: None,
         analysis: Some(n),
-        seen: None,
-        state: None,
+        ..Default::default()
     };
     let runs = app.lists.list(&app.engine, None, MAX_PAGE, &filter).await?;
     Ok(AnalysisView {

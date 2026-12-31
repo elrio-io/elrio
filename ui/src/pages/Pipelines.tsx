@@ -71,7 +71,7 @@ function Versions({ p, start }: { p: PipelineListing; start: boolean }) {
                 <Button variant="quiet" to={at}>
                   Graph of steps
                 </Button>
-                {start && !v.retired && !v.error && <Button to={`${at}/start`}>Start a run</Button>}
+                {start && !v.retired && !v.error && <Button to={`${at}/start`}>New run</Button>}
               </div>
             </div>
             <p className="text-xs wrap-anywhere text-muted">From {source(v.source)}</p>
