@@ -96,20 +96,24 @@ function Rows({ pipelines, ran, start }: { pipelines: PipelineListing[]; ran: Ru
               </span>
             ),
           },
-          ...(start
-            ? [
-                {
-                  key: "start",
-                  label: "",
-                  align: "end" as const,
-                  narrow: "whole" as const,
-                  cell: (p: PipelineListing) => {
-                    const v = p.versions.find((x) => x.default && !x.retired && !x.error);
-                    return v && <Button to={`${pipelineAddress(p.name, v.version)}/start`}>New run</Button>;
-                  },
-                },
-              ]
-            : []),
+          {
+            key: "actions",
+            label: "",
+            width: start ? 1.8 : 1,
+            align: "end",
+            narrow: "whole",
+            cell: (p) => {
+              const v = start && p.versions.find((x) => x.default && !x.retired && !x.error);
+              return (
+                <span className="flex flex-wrap gap-2 @xl:justify-end">
+                  <Button to={`/?${new URLSearchParams({ pipeline: p.name }).toString()}`} aria-label={`View runs of ${p.name}`}>
+                    View runs
+                  </Button>
+                  {v && <Button to={`${pipelineAddress(p.name, v.version)}/start`}>New run</Button>}
+                </span>
+              );
+            },
+          },
         ]}
       />
     </Card>
