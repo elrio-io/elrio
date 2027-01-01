@@ -76,7 +76,7 @@ test("no setting is in the server machine's start-up script", () => {
   assert.deepEqual(tags["elrio-logins"], { Ref: "RequireLogins" });
   assert.match(text(tags["elrio-address"]), /"Ref":"PublicAddress"/);
   assert.match(text(tags["elrio-sign-in-front"]), /"Fn::If":\["Anywhere",\{"Ref":"UsersCommandLine/);
-  assert.deepEqual(s.Properties.MetadataOptions, { HttpTokens: "required", InstanceMetadataTags: "enabled" }, "which the machine can read");
+  assert.deepEqual(s.Properties.MetadataOptions, { HttpPutResponseHopLimit: 1, HttpTokens: "required", InstanceMetadataTags: "enabled" }, "which the machine can read");
 });
 
 test("the first admin is added only while there is none", () => {

@@ -116,3 +116,11 @@ test("the install role may set the tags of every resource that has them", () => 
     assert.ok(mayUse.some((a) => a === need || (a.endsWith("*") && need.startsWith(a.slice(0, -1)))), `the role may use ${need}`);
   }
 });
+
+// CloudFormation changes a running machine's metadata settings in place, as
+// the role. Without this right, an upgrade that changes them fails.
+test("the install role may change the server machine's metadata settings", () => {
+  const s = allowed(install).find((x) => actions(x).includes("ec2:ModifyInstanceMetadataOptions"));
+  assert.ok(s);
+  assert.deepEqual(s.Condition, { StringEquals: { "ec2:ResourceTag/project": "elrio" } }, "only elrio's machines");
+});

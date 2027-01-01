@@ -17,6 +17,15 @@ If you run your own Postgres, elrio stops after an update and asks you to run
 
 ## From 0.4.0 or older to a newer version
 
+**Upgrade AWS soon, because this closes a security hole.** In 0.4.0 and older, a harmful package
+in a pipeline's package list could use the AWS rights of elrio's machines while elrio built the
+pipeline's container. It could then read and change the files and runs of every project.
+
+**Update the `elrio-install` role when an admin has time.** This upgrade works without it, but a
+later one may need the role's new permission. Someone with admin rights runs [step 1 of the AWS
+page](../deploy/aws/README.md#1-make-the-elrio-install-role) again, with the same options as the
+first time.
+
 **If you run elrio on AWS with `--allow-from 0.0.0.0/0`,** the address is open to everyone.
 After this upgrade AWS asks each person to sign in with an authenticator app first. Read [Let
 people sign in from anywhere](look-after-aws.md#let-people-sign-in-from-anywhere) before you
