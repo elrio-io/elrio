@@ -30,6 +30,10 @@ later one may need the role's new permission. Someone with admin rights runs [st
 page](../deploy/aws/README.md#1-make-the-elrio-install-role) again, with the same options as the
 first time.
 
+**To choose files from your own S3 buckets on AWS,** the role has to be updated first. [Use your
+own S3 buckets](your-buckets.md) has the two commands. `--public-data` never opened a bucket in
+the same AWS account as elrio, and still doesn't.
+
 **If you run elrio on AWS with `--allow-from 0.0.0.0/0`,** the address is open to everyone.
 After this upgrade AWS asks each person to sign in with an authenticator app first. Read [Let
 people sign in from anywhere](look-after-aws.md#let-people-sign-in-from-anywhere) before you

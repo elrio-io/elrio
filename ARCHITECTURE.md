@@ -1727,13 +1727,19 @@ snapshots and backups, `cognito-idp:DeleteUserPool`,
 `secretsmanager:DeleteSecret`) and `cloudformation:DeleteStack`; it may make
 roles only named `elrio-machine-*` and only with the permissions boundary
 `elrio-boundary`, and may change neither the boundary nor itself.
+The boundary lets machines read buckets in other accounts and, in their own,
+only the install's bucket and those in the role stack's `DataBuckets`. So a
+team's own bucket needs both that, from an AWS admin, and the install's
+`DataBuckets` (`--data-buckets`), which adds the same read-only rights to the
+machines' role and, through the tag `elrio-data-buckets`, reaches
+`elrio serve --data-buckets` (§18). Both take names only, without `*`.
 The setup is one template, `pnpm run template` in `deploy/aws` (CDK with
 `DefaultStackSynthesizer({generateBootstrapVersionRule: false})`, no
 assets, no lookups, no region, under 51,200 bytes so it goes inline as
 `TemplateBody`), attached to each release with its SHA-256. Settings are
 `CfnParameter`s (`AlertEmail`, `AdminEmail`, `AdminName`, `RequireLogins`,
 `PublicAddress`, `ZoneId`, `AllowFrom`, `MaxWorkers`, `BudgetUsd`,
-`PublicDataBuckets`, `Running`); the address's resources are conditional
+`PublicDataBuckets`, `DataBuckets`, `Running`); the address's resources are conditional
 (`HasAddress`, and `Serving` for the load balancer), the allowed addresses'
 ingress rules come from `Fn::ForEach` (`AWS::LanguageExtensions`), and the
 machines (`IsRunning`) go when `Running` is `false`. Logical IDs are those
@@ -3843,6 +3849,10 @@ Otherwise everyone who may start runs could read each new bucket.
 - Each change is an event that says who made it.
 - A run can't be moved to a project that may not use its files, because
   everyone there could then open them.
+
+**An AWS admin opens each bucket to elrio, by name.** If the boundary let
+elrio's machines read every bucket, anyone who may use the `elrio-install` role
+could open any of them. The cost is a second command, run by someone else.
 
 The S3 folders that projects have now (§18) work differently: a folder that no
 project lists is open to everyone who may start runs, and only the person is

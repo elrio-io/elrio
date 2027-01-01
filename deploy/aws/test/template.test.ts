@@ -21,7 +21,7 @@ test("the release template has no region, lookup or asset", () => {
 
 test("every setting is a parameter of the install", () => {
   const params = Object.keys(template().Parameters as Record<string, unknown>);
-  for (const p of ["AlertEmail", "AdminEmail", "AdminName", "RequireLogins", "PublicAddress", "ZoneId", "AllowFrom", "MaxWorkers", "BudgetUsd", "PublicDataBuckets", "Running", "Zones"]) {
+  for (const p of ["AlertEmail", "AdminEmail", "AdminName", "RequireLogins", "PublicAddress", "ZoneId", "AllowFrom", "MaxWorkers", "BudgetUsd", "PublicDataBuckets", "DataBuckets", "Running", "Zones"]) {
     assert.ok(params.includes(p), p);
   }
 });

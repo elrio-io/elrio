@@ -6,9 +6,17 @@
       "Type": "String",
       "Default": "",
       "Description": "Who may use the role: the ARN of a user or role, such as arn:aws:iam::123456789012:role/admins. Empty: anyone in this account whose own permissions allow sts:AssumeRole on it."
+    },
+    "DataBuckets": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](,[a-z0-9][a-z0-9.-]{1,61}[a-z0-9])*$",
+      "MaxLength": 255,
+      "Description": "Your own S3 buckets in this account that elrio installs may read, with commas between them, such as lab-data,raw-data. They can read them and never write to them. Empty: none. Each install also has to be told, with elrio cloud upgrade --data-buckets."
     }
   },
   "Conditions": {
+    "HasDataBuckets": { "Fn::Not": [{ "Fn::Equals": [{ "Ref": "DataBuckets" }, ""] }] },
     "AnyoneAllowed": { "Fn::Equals": [{ "Ref": "TrustedPrincipal" }, ""] }
   },
   "Resources": {
@@ -50,6 +58,30 @@
               "Action": ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"],
               "Resource": "*",
               "Condition": { "StringNotEquals": { "s3:ResourceAccount": { "Ref": "AWS::AccountId" } } }
+            },
+            {
+              "Fn::If": [
+                "HasDataBuckets",
+                {
+                  "Sid": "YourOwnDataBuckets",
+                  "Effect": "Allow",
+                  "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+                  "Resource": { "Fn::Split": [",", { "Fn::Join": ["", ["arn:aws:s3:::", { "Fn::Join": [",arn:aws:s3:::", { "Fn::Split": [",", { "Ref": "DataBuckets" }] }] }, ""]] }] }
+                },
+                { "Ref": "AWS::NoValue" }
+              ]
+            },
+            {
+              "Fn::If": [
+                "HasDataBuckets",
+                {
+                  "Sid": "YourOwnDataFiles",
+                  "Effect": "Allow",
+                  "Action": ["s3:GetObject"],
+                  "Resource": { "Fn::Split": [",", { "Fn::Join": ["", ["arn:aws:s3:::", { "Fn::Join": ["/*,arn:aws:s3:::", { "Fn::Split": [",", { "Ref": "DataBuckets" }] }] }, "/*"]] }] }
+                },
+                { "Ref": "AWS::NoValue" }
+              ]
             },
             {
               "Sid": "TheDatabasePasswordAndDeployKey",

@@ -160,8 +160,8 @@ test("nothing depends on a resource that is not there, which AWS would not make 
   const loop = all["Fn::ForEach::AllowedAddresses"] as unknown as [string, unknown, Record<string, Resource>];
   const each = Object.entries({ ...all, ...loop[2] }) as [string, Resource & { DependsOn?: string | string[] }][];
   let checked = 0;
-  for (let n = 0; n < 8; n++) {
-    const way = { HasAddress: !!(n & 1), IsRunning: !!(n & 2), Anywhere: !!(n & 4) };
+  for (let n = 0; n < 16; n++) {
+    const way = { HasAddress: !!(n & 1), IsRunning: !!(n & 2), Anywhere: !!(n & 4), HasDataBuckets: !!(n & 8) };
     const made = (r: Resource) => !r.Condition || holds({ Condition: r.Condition }, way);
     for (const [id, r] of each) {
       if (id.startsWith("Fn::") || !made(r)) continue;
