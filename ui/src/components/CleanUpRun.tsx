@@ -54,6 +54,7 @@ export function CleanUpRun({
                   <Mono>{part.output}</Mono> of <Mono>{part.step}</Mono>{" "}
                   <span className="text-muted">
                     {files(part.files)}, {bytes(part.bytes)}
+                    {part.folder && ", a whole folder"}
                   </span>
                 </li>
               ))}
@@ -66,6 +67,9 @@ export function CleanUpRun({
                 </li>
               )}
             </ul>
+            {p.parts.some((part) => part.folder) && (
+              <p className="max-w-prose">A folder goes as a whole, with any file in it that no step read. To keep one, its pipeline marks it as a result.</p>
+            )}
             {p.frees_bytes < p.bytes && <p>That frees {bytes(p.frees_bytes)}: other runs or elrio's imported files share the rest.</p>}
             <p className="max-w-prose">
               {p.in_s3

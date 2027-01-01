@@ -1265,6 +1265,10 @@
           "format": "uint64",
           "minimum": 0
         },
+        "folder": {
+          "description": "Whether it is a folder. It goes as a whole, with any file in it that\nno step read.",
+          "type": "boolean"
+        },
         "output": {
           "type": "string"
         },
@@ -1276,7 +1280,8 @@
         "step",
         "output",
         "files",
-        "bytes"
+        "bytes",
+        "folder"
       ]
     },
     "CleanupPreview": {

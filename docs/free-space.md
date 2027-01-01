@@ -41,10 +41,14 @@ An AI agent can ask for a cleanup too, and a person has to say yes.
 
 | Stays | Goes |
 |---|---|
-| The end results, which no step of the run read | The files that a step made and a later one read |
+| The end results, which no step of the run read | The files that a step made and a later one read. A folder goes as a whole |
 | Files that the pipeline [marks as results](#keep-a-file-that-a-later-step-reads) | The run's own copies of its inputs. The ones elrio imported stay |
 | The logs, and the run's history | |
 | The name, size and fingerprint of every deleted file, and how it was made | |
+
+If a later step reads only one file of a folder, the others in it go too, such as a log that
+an aligner wrote beside its alignments. elrio says so before it deletes anything. To keep the
+folder, mark it as a result.
 
 - **On your own computer,** the files are gone at once.
 - **On AWS,** whoever looks after the install can [get them back for 7
@@ -88,5 +92,5 @@ ATLAS's runs are cleaned up only by hand, with `elrio runs clean-up`.
 - A pipeline must mark at least one output as a result. Otherwise elrio can't know whether
   its author thought about what to keep, and leaves its runs alone.
 - For runs that succeeded earlier, the days count from when you turn this on, or from when
-  the run was moved to the project. So you have time to undo a mistake.
+  the run, or its analysis, was moved to the project. So you have time to undo a mistake.
 - Runs in no project are never cleaned up by themselves.

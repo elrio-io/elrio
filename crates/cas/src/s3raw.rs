@@ -299,7 +299,8 @@ impl S3Raw {
     }
 
     /// Copies `src` to `dst` on the server side, whatever its size, and
-    /// returns the new object's CRC64NVME.
+    /// returns the new object's CRC64NVME. The copy has no tags: a multipart
+    /// one never gets its source's.
     pub(crate) async fn copy(&self, src: &str, dst: &str, size: u64) -> Result<Option<String>> {
         let source = format!("{}/{}", self.bucket, encode(src));
         if size <= self.limits.single {
@@ -311,6 +312,9 @@ impl S3Raw {
                     "",
                     &[
                         ("x-amz-copy-source", source),
+                        // No tags, or the copy of a file that an interrupted
+                        // cleanup has tagged would have its tag.
+                        ("x-amz-tagging-directive", "REPLACE".into()),
                         (ALGORITHM.0, ALGORITHM.1.into()),
                     ],
                     Vec::new(),
@@ -497,7 +501,11 @@ mod tests {
             }
             buf.drain(..end + length);
             let line = head.lines().next().unwrap_or_default().to_owned();
-            seen.lock().unwrap().push(line.clone());
+            let no_tags = head
+                .to_lowercase()
+                .contains("x-amz-tagging-directive: replace");
+            let note = if no_tags { " without tags" } else { "" };
+            seen.lock().unwrap().push(format!("{line}{note}"));
             let part = line.contains("partNumber=");
             let fault = if part || line.contains("?tagging=") {
                 faults.lock().unwrap().next()
@@ -576,6 +584,21 @@ mod tests {
         assert_eq!(crc.as_deref(), Some("abc="));
         // Part 1 failed three ways, then succeeded; part 2 went first time.
         assert_eq!(parts(&seen), ["1", "1", "1", "1", "2"]);
+    }
+
+    /// S3 copies an object's tags with it, unless it is told not to. A file
+    /// that an interrupted cleanup tagged may still be reused by a run.
+    #[tokio::test]
+    async fn a_copy_does_not_get_the_tags_of_its_source() {
+        let (endpoint, seen) = fake_s3(vec![]).await;
+        let mut raw = raw(&endpoint);
+        raw.limits.single = 8;
+        raw.copy("src", "dst", 8).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.len() == 1 && seen[0].ends_with(" without tags"),
+            "{seen:?}"
+        );
     }
 
     /// What deleting a file asks of an S3 that answers tags with `faults`.

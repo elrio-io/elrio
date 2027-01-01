@@ -113,9 +113,24 @@ test("a_run_is_cleaned_up_from_its_page", async ({ page }) => {
   await expect(asks.locator('[data-cleans="repeat.out"]')).toContainText("1 file");
   await expect(asks.locator('[data-cleans="count.out"]')).toHaveCount(0);
   await expect(asks).toContainText("can't be got back");
+  await expect(asks).not.toContainText("folder");
   await page.getByRole("button", { name: "Keep them" }).click();
   await expect(asks).toHaveCount(0);
   await expect(page.locator('[data-field="run-cleanup"]')).toHaveCount(0);
+  // A folder goes with everything in it, so it says that first.
+  const preview = "**/api/v1/runs/*/clean-up";
+  await page.route(preview, async (route) => {
+    const response = await route.fetch();
+    const answer = (await response.json()) as { parts: { folder: boolean }[] };
+    for (const part of answer.parts) part.folder = true;
+    await route.fulfill({ response, json: answer });
+  });
+  await page.reload();
+  await chooseCleanUp();
+  await expect(asks.locator('[data-cleans="repeat.out"]')).toContainText("a whole folder");
+  await expect(asks).toContainText("with any file in it that no step read");
+  await page.unroute(preview);
+  await page.reload();
   await chooseCleanUp();
   await page.getByRole("button", { name: "Delete these files" }).click();
   await expect(page.locator('[data-field="run-cleanup"]')).toContainText("by someone in the web UI: 3 files deleted");

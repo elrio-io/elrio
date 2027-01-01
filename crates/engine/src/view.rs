@@ -1371,55 +1371,43 @@ struct Uses<'a> {
 }
 
 impl<'a> Uses<'a> {
-    /// Whether a step read a file that is no input of the run and no whole
-    /// output: it is in a folder.
-    fn unexplained(&self) -> bool {
-        self.readers.keys().any(|d| self.is_unexplained(d))
+    /// Whether a step read something that the run made, which may have been
+    /// in a folder.
+    fn any(&self) -> bool {
+        self.readers.keys().any(|d| !self.outside.contains(d))
     }
 
-    fn is_unexplained(&self, d: &Digest) -> bool {
-        !self.outside.contains(d) && self.others_made(d).is_empty()
-    }
-
-    /// The outputs with these bytes that a step other than their own read. A
-    /// step that gives back the file it read does not make its own result
-    /// one that a step reads.
-    fn others_made(&self, d: &Digest) -> Vec<Made<'a>> {
-        let (Some(readers), Some(makers)) = (self.readers.get(d), self.makers.get(d)) else {
-            return Vec::new();
-        };
-        makers
-            .iter()
-            .filter(|m| readers.iter().any(|r| *r != m.step))
-            .copied()
-            .collect()
-    }
-
-    /// Counts a folder as the maker of the unexplained files in it.
+    /// Counts a folder as a maker of every file in it that a step read, also
+    /// where a whole output has the same bytes: nothing says which was read.
     fn add_folders<'f>(&mut self, folders: impl Iterator<Item = (Made<'a>, &'f [TreeEntry])>) {
-        let mut found: BTreeMap<Digest, BTreeSet<Made<'a>>> = BTreeMap::new();
         for (made, files) in folders {
-            for f in files {
-                if self.readers.contains_key(&f.digest) && self.is_unexplained(&f.digest) {
-                    found.entry(f.digest).or_default().insert(made);
-                }
+            for f in files
+                .iter()
+                .filter(|f| self.readers.contains_key(&f.digest))
+            {
+                self.makers.entry(f.digest).or_default().insert(made);
             }
-        }
-        for (digest, makers) in found {
-            self.makers.entry(digest).or_default().extend(makers);
         }
     }
 
     fn read(&self) -> BTreeSet<Made<'a>> {
         let mut read = BTreeSet::new();
-        let mut doubtful = Vec::new();
-        for digest in self.readers.keys() {
-            let could_be = self.others_made(digest);
-            let kinds: BTreeSet<_> = could_be.iter().map(|m| (m.group, m.output)).collect();
-            if kinds.len() == 1 && !self.outside.contains(digest) {
-                read.extend(could_be);
-            } else {
-                doubtful.extend(could_be);
+        let mut doubtful = BTreeSet::new();
+        for (digest, readers) in &self.readers {
+            let Some(makers) = self.makers.get(digest) else {
+                continue;
+            };
+            for reader in readers {
+                // Not what the reader made itself: a step that gives back the
+                // file it read does not make its own result one that a step
+                // reads.
+                let could_be = || makers.iter().filter(|m| m.step != *reader).copied();
+                let kinds: BTreeSet<_> = could_be().map(|m| (m.group, m.output)).collect();
+                if kinds.len() == 1 && !self.outside.contains(digest) {
+                    read.extend(could_be());
+                } else {
+                    doubtful.extend(could_be());
+                }
             }
         }
         // The same output of another sample settles it.
@@ -1491,10 +1479,11 @@ pub async fn load_outputs(
         }
     }
     // A step may read one file of a folder, which only the folder's listing
-    // tells. Each comes from S3, so they are read only when a step read a
-    // file that nothing else explains, and once the run has succeeded, when
-    // its page lists its end results.
-    if view.state == RunState::Succeeded && uses.unexplained() {
+    // tells. Each comes from S3, so they are read only once the run has
+    // succeeded, when its page lists its end results. A whole output with the
+    // same bytes as the file that was read is no reason to skip them: it may
+    // be an end result, and a cleanup would delete it.
+    if view.state == RunState::Succeeded && uses.any() {
         let ids: Vec<(usize, Digest)> = folders.iter().map(|(d, _)| *d).enumerate().collect();
         let listed: Vec<(usize, Vec<TreeEntry>)> = futures::stream::iter(ids)
             .map(async |(i, folder)| {
@@ -1816,21 +1805,36 @@ mod tests {
         assert_eq!(u.read(), BTreeSet::from([one, two]));
     }
 
-    #[test]
-    fn folders_are_listed_only_for_a_file_that_nothing_else_explains() {
-        let folder = made("split", "parts");
-        let mut u = uses(&[(folder, "tree")], &[("join", "tree")]);
-        assert!(!u.unexplained());
-        u.readers.insert(d("part 1"), BTreeSet::from(["count"]));
-        assert!(u.unexplained());
-        let part = TreeEntry {
-            name: "part1".into(),
+    fn entry(file: &str) -> TreeEntry {
+        TreeEntry {
+            name: "file".into(),
             kind: OutputKind::File,
             executable: false,
-            digest: d("part 1"),
+            digest: d(file),
             size: 1,
-        };
-        u.add_folders([(folder, std::slice::from_ref(&part))].into_iter());
+        }
+    }
+
+    #[test]
+    fn a_file_read_out_of_a_folder_makes_the_folder_one_that_a_step_reads() {
+        let folder = made("split", "parts");
+        let mut u = uses(&[(folder, "tree")], &[("count", "part 1")]);
+        assert!(u.any());
+        assert!(u.read().is_empty());
+        u.add_folders([(folder, &[entry("part 1")][..])].into_iter());
         assert_eq!(u.read(), BTreeSet::from([folder]));
+    }
+
+    #[test]
+    fn a_step_that_passes_on_what_it_read_leaves_no_doubt_about_it() {
+        // `collect` puts a copy of the counts in its folder, and `report`
+        // reads the counts too. `collect` can only have read the output.
+        let (counts, folder) = (made("count", "counts"), made("collect", "all"));
+        let mut u = uses(
+            &[(counts, "7"), (folder, "tree")],
+            &[("collect", "7"), ("report", "7")],
+        );
+        u.add_folders([(folder, &[entry("7")][..])].into_iter());
+        assert_eq!(u.read(), BTreeSet::from([counts]));
     }
 }

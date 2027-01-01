@@ -1701,12 +1701,17 @@ async fn clean_up(cli: &Cli, engine: &Engine, run: &str, yes: bool) -> Result<Ex
             });
             let parts = p.parts.iter().map(|part| {
                 let what = format!("{}.{}", part.step, part.output);
-                (what, files_words(part.files, part.bytes))
+                let files = files_words(part.files, part.bytes);
+                let whole = if part.folder { ", a whole folder" } else { "" };
+                (what, format!("{files}{whole}"))
             });
             let lines: Vec<(String, String)> = parts.chain(inputs).collect();
             let width = lines.iter().map(|(what, _)| what.len()).max().unwrap_or(0);
             for (what, files) in &lines {
                 outln!("  {what:<width$}  {files}")?;
+            }
+            if p.parts.iter().any(|part| part.folder) {
+                outln!("{}", engine::cleanup::WHOLE_FOLDERS)?;
             }
             if p.frees_bytes < p.bytes {
                 outln!(

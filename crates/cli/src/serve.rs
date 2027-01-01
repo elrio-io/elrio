@@ -4417,7 +4417,7 @@ async fn clean_up_run(
         let about = format!("clean up {name}");
         if core_types::permissions::decide(&actions) == Decision::Ask {
             let summary = format!(
-                "{} asks to clean up {name}{}. That deletes {} that its steps made for each other ({}). Its results, history and logs stay. Clean it up?",
+                "{} asks to clean up {name}{}. That deletes {} that its steps made for each other ({}).{} Its results, history and logs stay. Clean it up?",
                 who(&by),
                 what_it_runs(&app, id).await?,
                 if p.files == 1 {
@@ -4426,6 +4426,11 @@ async fn clean_up_run(
                     format!("{} files", p.files)
                 },
                 engine::images::human_bytes(p.bytes),
+                if p.parts.iter().any(|part| part.folder) {
+                    format!(" {}", engine::cleanup::WHOLE_FOLDERS)
+                } else {
+                    String::new()
+                },
             );
             let pending = Pending::CleanUp { run: id };
             let said = summary.clone();

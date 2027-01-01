@@ -18,6 +18,9 @@ use crate::view::{MANIFESTS_AT_ONCE, RunState, RunView, files_in, load_outputs, 
 
 type Result<T, E = EngineError> = std::result::Result<T, E>;
 
+/// What someone should know before folders are deleted.
+pub const WHOLE_FOLDERS: &str = "A folder goes as a whole, with any file in it that no step read. To keep one, its pipeline marks it as a result.";
+
 /// Who or what cleans a run up.
 #[derive(Debug, Clone)]
 pub enum Cleaner {
@@ -37,6 +40,9 @@ pub struct CleanupPart {
     pub output: String,
     pub files: u64,
     pub bytes: u64,
+    /// Whether it is a folder. It goes as a whole, with any file in it that
+    /// no step read.
+    pub folder: bool,
 }
 
 /// What a cleanup of a run would delete.
@@ -227,7 +233,7 @@ impl Engine {
         let given = sizes(given).await?;
 
         let mut outputs: BTreeMap<StepId, BTreeSet<Name>> = BTreeMap::new();
-        let mut parts: BTreeMap<(&str, &str), (u64, u64)> = BTreeMap::new();
+        let mut parts: BTreeMap<(&str, &str), (u64, u64, bool)> = BTreeMap::new();
         let mut counted = BTreeSet::new();
         for ((s, o, keep), files) in all.iter().zip(&files) {
             if *keep || !files.iter().any(|d| made.contains_key(d)) {
@@ -237,6 +243,7 @@ impl Engine {
                 outputs.entry(step).or_default().insert(output);
             }
             let part = parts.entry((&s.group, &o.name)).or_default();
+            part.2 |= o.kind == OutputKind::Dir;
             for d in files.iter().filter(|d| counted.insert(**d)) {
                 if let Some((size, _)) = made.get(d) {
                     part.0 += 1;
@@ -246,11 +253,12 @@ impl Engine {
         }
         let mut parts: Vec<CleanupPart> = parts
             .into_iter()
-            .map(|((step, output), (files, bytes))| CleanupPart {
+            .map(|((step, output), (files, bytes, folder))| CleanupPart {
                 step: step.to_owned(),
                 output: output.to_owned(),
                 files,
                 bytes,
+                folder,
             })
             .collect();
         parts.sort_by_key(|p| std::cmp::Reverse(p.bytes));

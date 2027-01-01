@@ -113,6 +113,28 @@ fn a_cleanup_says_what_it_deletes_and_waits_for_a_yes() {
 }
 
 #[test]
+fn a_cleanup_says_that_a_folder_goes_as_a_whole() {
+    let sb = Sandbox::new();
+    let file = sb.dir.path().join("spec.json");
+    let mut spec: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let repeat = &mut spec["steps"]["repeat"];
+    repeat["command"] = serde_json::json!({
+        "script": "mkdir {outputs.out}; cat {inputs.src} {inputs.src} > {outputs.out}/words.txt; echo {params.times} > {outputs.out}/log.txt"
+    });
+    repeat["outputs"]["out"] = serde_json::json!({ "path": "repeated", "kind": "dir" });
+    spec["steps"]["transform"]["inputs"]["src"] =
+        serde_json::json!({ "from": "steps.repeat.outputs.out/words.txt" });
+    std::fs::write(&file, spec.to_string()).unwrap();
+    sb.ok(&["run", "spec.json"]);
+    let said = text(&sb.elrio(&["runs", "clean-up", "toy-draft-1"]).stdout);
+    assert!(said.contains(", a whole folder\n"), "{said}");
+    assert!(
+        said.contains("with any file in it that no step read"),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_cleaned_up_run_keeps_its_results_and_says_why_the_rest_is_gone() {
     keeps_its_results(&Sandbox::new());
 }

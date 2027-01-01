@@ -188,6 +188,31 @@ impl Env {
             .unwrap();
         key
     }
+
+    async fn clean_up_after_30_days(&self, key: &ProjectKey) {
+        let projects = self.engine.log().projects();
+        let set = projects.set_cleanup(key, Some(30), Actor::Operator);
+        assert!(set.await.unwrap());
+    }
+
+    /// Makes everything that has happened so many days older.
+    fn days_go_by(&self, days: i64) {
+        for table in [
+            "elrio_events",
+            "elrio_project_events",
+            "elrio_analysis_events",
+        ] {
+            testkit::sql(
+                &self.db,
+                &format!(
+                    "ALTER TABLE {table} DISABLE TRIGGER USER;
+                     UPDATE {table} SET ts_ms = ts_ms - {};
+                     ALTER TABLE {table} ENABLE TRIGGER USER",
+                    days * DAY
+                ),
+            );
+        }
+    }
 }
 
 fn now() -> i64 {
@@ -297,6 +322,8 @@ async fn a_result_with_the_same_bytes_as_an_intermediate_file_stays() {
         json!({ "copy": { "path": "copy.bam" } }),
     );
     let run = env.run(&s).await;
+    // The alignments are no result themselves: only `copy` keeps them.
+    assert!(!env.output(run, "align").await.result);
     env.engine.clean_up(run, me()).await.unwrap();
     let copy = env.output(run, "copy").await;
     assert!(!copy.deleted);
@@ -487,23 +514,138 @@ async fn a_projects_runs_are_cleaned_up_once_their_days_are_over() {
 }
 
 #[tokio::test]
-async fn the_days_count_from_the_setting_and_from_the_filing_too() {
+async fn the_days_count_from_the_setting_too() {
     let env = Env::new().await;
     let run = env.run(&marked()).await;
     let key = env.project(run).await;
-    let projects = env.engine.log().projects();
-    projects
-        .set_cleanup(&key, Some(1), Actor::Operator)
-        .await
-        .unwrap();
-    // The run succeeded long enough ago, by this clock, but the setting is
-    // new: nothing goes at once.
+    env.days_go_by(40);
+    env.clean_up_after_30_days(&key).await;
+    env.engine.clean_up_due(now() + 1000).await.unwrap();
+    assert_eq!(env.texts(run).len(), 5);
+    env.days_go_by(31);
     env.engine.clean_up_due(now()).await.unwrap();
+    assert_eq!(env.texts(run).len(), 2);
+}
+
+#[tokio::test]
+async fn the_days_count_from_when_a_run_was_moved_to_the_project() {
+    let env = Env::new().await;
+    let run = env.run(&marked()).await;
+    let projects = env.engine.log().projects();
+    let key = projects.create("Atlas", None, None).await.unwrap();
+    env.clean_up_after_30_days(&key).await;
+    env.days_go_by(40);
+    let here = Filing::Project(Some(key));
+    env.engine.log().file_run(run, here, None).await.unwrap();
+    env.engine.clean_up_due(now() + 1000).await.unwrap();
     assert_eq!(env.texts(run).len(), 5);
-    projects
-        .set_cleanup(&key, None, Actor::Operator)
+    env.days_go_by(31);
+    env.engine.clean_up_due(now()).await.unwrap();
+    assert_eq!(env.texts(run).len(), 2);
+}
+
+#[tokio::test]
+async fn the_days_count_from_when_a_runs_analysis_was_moved_to_the_project() {
+    let env = Env::new().await;
+    let run = env.run(&marked()).await;
+    let log = env.engine.log();
+    let analysis = log.analyses().create("Old", None, None).await.unwrap();
+    let here = Filing::Analysis(Some(analysis));
+    log.file_run(run, here, None).await.unwrap();
+    let key = log.projects().create("Atlas", None, None).await.unwrap();
+    env.clean_up_after_30_days(&key).await;
+    env.days_go_by(40);
+    log.analyses()
+        .file(analysis, Some(&key), None)
         .await
         .unwrap();
-    env.engine.clean_up_due(now() + 9 * DAY).await.unwrap();
+    env.engine.clean_up_due(now() + 1000).await.unwrap();
     assert_eq!(env.texts(run).len(), 5);
+    env.days_go_by(31);
+    env.engine.clean_up_due(now()).await.unwrap();
+    assert_eq!(env.texts(run).len(), 2);
+}
+
+/// `index` makes a folder with a list of reads, an empty list of warnings and
+/// a summary, which nothing reads. `check` makes its own empty list of
+/// warnings, an end result.
+fn with_a_folder(reads_the_list: bool) -> Value {
+    let reads = json!({ "reads": { "from": "inputs.reads", "stage_as": "reads.txt" } });
+    let mut of_index = json!({
+        "warnings": { "from": "steps.index.outputs.dir/warnings.txt", "stage_as": "w.txt" }
+    });
+    if reads_the_list {
+        of_index["list"] =
+            json!({ "from": "steps.index.outputs.dir/list.txt", "stage_as": "list.txt" });
+    }
+    json!({
+        "scheme": 1,
+        "pipeline": "toy",
+        "inputs": { "reads": { "path": "reads.txt" } },
+        "steps": {
+            "index": sh(
+                "mkdir -p {outputs.dir}; cat {inputs.reads} {inputs.reads} > {outputs.dir}/list.txt; : > {outputs.dir}/warnings.txt; echo summary > {outputs.dir}/summary.txt",
+                reads.clone(),
+                json!({ "dir": { "path": "index", "kind": "dir" } }),
+            ),
+            "count": sh(
+                "wc -c < {inputs.warnings} | tr -d ' ' > {outputs.counts}",
+                of_index,
+                json!({ "counts": { "path": "counts.txt" } }),
+            ),
+            "check": sh(
+                ": > {outputs.warnings}",
+                reads,
+                json!({ "warnings": { "path": "warnings.txt" } }),
+            ),
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_result_with_the_same_bytes_as_a_file_read_out_of_a_folder_stays() {
+    let env = Env::new().await;
+    for reads_the_list in [true, false] {
+        let run = env.run(&with_a_folder(reads_the_list)).await;
+        // With nothing else to go by, the folder counts as a result as well.
+        let folder = env.output(run, "index").await;
+        assert_eq!(folder.result, !reads_the_list);
+        env.engine.clean_up(run, me()).await.unwrap();
+        let warnings = env.output(run, "check").await;
+        assert!(warnings.result && !warnings.deleted);
+        assert!(env.file(run, &warnings.digest).exists());
+    }
+}
+
+#[tokio::test]
+async fn a_preview_says_that_a_folder_goes_with_the_files_no_step_read() {
+    let env = Env::new().await;
+    let run = env.run(&with_a_folder(true)).await;
+    let preview = env.engine.cleanup_preview(run).await.unwrap();
+    let parts: Vec<_> = preview
+        .parts
+        .iter()
+        .map(|p| (p.step.as_str(), p.files, p.folder))
+        .collect();
+    assert_eq!(parts, [("index", 2, true)]);
+    env.engine.clean_up(run, me()).await.unwrap();
+    assert_eq!(env.texts(run), ["", "0\n"]);
+}
+
+#[tokio::test]
+async fn a_copy_of_an_input_stays_when_it_is_the_only_one() {
+    let env = Env::new().await;
+    let run = env.run(&spec()).await;
+    let reads = env.view(run).await.sources[0].digest.unwrap();
+    let imported = cas::LocalStore::open(env.dir.path().join("store"))
+        .unwrap()
+        .with_scope(cas::Scope::Imports)
+        .blob_path(&reads);
+    std::fs::remove_file(imported).unwrap();
+    assert_eq!(
+        env.engine.cleanup_preview(run).await.unwrap().input_files,
+        0
+    );
+    env.engine.clean_up(run, me()).await.unwrap();
+    assert_eq!(env.texts(run), ["10\n", "xACGT\n"]);
 }

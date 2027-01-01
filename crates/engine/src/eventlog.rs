@@ -868,8 +868,8 @@ impl EventLog {
     }
 
     /// The runs now in `project` that succeeded before `before_ms`, and were
-    /// not put there since, whose pipeline marks its results, and that were
-    /// not cleaned up yet.
+    /// not put there since, by themselves or with their analysis, whose
+    /// pipeline marks its results, and that were not cleaned up yet.
     pub(crate) async fn due_for_cleanup(
         &self,
         project: &ProjectKey,
@@ -884,6 +884,9 @@ impl EventLog {
                AND NOT EXISTS (SELECT 1 FROM elrio_events e WHERE e.run_id = p.run_id
                                AND (e.kind = 'run_cleanup_started'
                                     OR e.kind = 'run_filed' AND e.ts_ms > $2))
+               AND NOT EXISTS (SELECT 1 FROM elrio_analysis_events a WHERE a.ts_ms > $2
+                               AND a.payload->>'type' = 'filed'
+                               AND (a.payload->>'number')::bigint = p.analysis)
              ORDER BY p.run_id",
             &[&project.as_str(), &before_ms],
         )

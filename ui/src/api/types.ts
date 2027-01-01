@@ -1369,6 +1369,11 @@ export interface CleanupPreview {
 export interface CleanupPart {
   bytes: number;
   files: number;
+  /**
+   * Whether it is a folder. It goes as a whole, with any file in it that
+   * no step read.
+   */
+  folder: boolean;
   output: string;
   step: string;
 }

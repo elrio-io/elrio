@@ -2624,8 +2624,13 @@ each other. Nothing else deletes from the store, apart from caches.
   of task identity and of the plan's hash, like a description. Manifests and
   folder listings (trees) stay too, so that `provenance`, `compare` and the
   run's page still name every file.
+  The history has only the fingerprints of what a step read, so where a file in
+  a folder and a whole output have the same bytes, both count as not read unless
+  something else settles it (`view::Uses`).
 - **What goes.** Every other output's files, those inside folders included,
-  unless a file that stays has the same bytes. Also the run's copies of its
+  unless a file that stays has the same bytes. A folder goes as a whole, also
+  files in it that no step read, and the preview says so
+  (`CleanupPart.folder`). Also the run's copies of its
   inputs, each only while `imports/` has its own. Only the run's own area is
   touched: another run that reused a file has its own copy or link (§16.5).
 - **Which runs.** Only one that succeeded, because another may still be resumed.
@@ -2642,15 +2647,18 @@ each other. Nothing else deletes from the store, apart from caches.
 - **By itself.** `ProjectEvent::CleanupSet { key, after_days, by }` sets it for
   a project (`manage-accounts`). `elrio serve --allow-launch` looks when it
   starts and every hour (`CLEAN_UP_EVERY`) for runs that succeeded that many
-  days ago, were filed in the project that many days ago, and whose project has
+  days ago, were filed in the project that many days ago, by themselves or with
+  their analysis, and whose project has
   had the setting for that long. It leaves accepted runs alone, and runs whose
   pipeline marks no result.
 - **On S3** each object is tagged `elrio=cleaned-up` and then deleted. In a
   versioned bucket the tag stays on the old version, and a lifecycle rule ends
   those after 7 days (§14.7). That a real bucket's rule matches the tag of a
   noncurrent version has not been checked; if it didn't, they would end after
-  90 days like the rest. A file that can't be tagged, as in a store that speaks
-S3 without having tags, is deleted all the same. A bucket without versioning frees the space at once.
+  90 days like the rest. A run's copy of a file gets no tags, so a cleanup that
+  was interrupted can't pass its tag on. A file that can't be tagged, as in a store that speaks
+  S3 without having tags, is deleted all the same. A bucket without versioning
+  frees the space at once.
 - **Through the server** the request is answered once `RunCleanupStarted` is
   recorded, because thousands of deletions outlast a browser's patience.
   `RunView.cleanup.done` says when the last file is gone. A deleted file answers
