@@ -1810,9 +1810,12 @@ AWS command line's login (`~/.aws`, single sign-on included) if its files are
 there, then the machine's role. A login is asked for again 5 minutes before it
 ends. A source's region is the bucket's own: an unsigned HEAD of the bucket,
 which S3 answers with `x-amz-bucket-region` even when it refuses, remembered
-for the process. If S3 doesn't answer, or says that it is busy, elrio asks up
-to 4 times in about 4 seconds, and again at the next file. `AWS_REGION` is only
-for the store, and for a source when S3 says no region. What S3 refuses is `CasError::{NotAllowed, NoLogin,
+for the process. The S3 of elrio's own region (`AWS_REGION`) is asked first and
+`s3.amazonaws.com` second, because a private network may reach only the first.
+If neither answers, or both say that they are busy, elrio asks up to 4 times,
+with about 4 seconds of pauses, and then looks in its own region. Once a file
+there can be read, that is the bucket's region; until then the next file asks again.
+Otherwise `AWS_REGION` is only for the store, and for a source when S3 says no region. What S3 refuses is `CasError::{NotAllowed, NoLogin,
 BadLogin}`, each of which says who can fix it.
 
 **Is ETag + size sufficient?** It is sufficient for change detection and for

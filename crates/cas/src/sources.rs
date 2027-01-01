@@ -188,19 +188,21 @@ impl S3Sources {
         Ok(clients()?.entry(bucket.to_owned()).or_insert(store).clone())
     }
 
-    async fn locate(&self, url: &str) -> Result<(Arc<dyn ObjectStore>, ObjPath)> {
+    async fn locate(&self, url: &str) -> Result<(Arc<dyn ObjectStore>, ObjPath, String)> {
         self.open_to_caller(url)?;
         let (bucket, key) = parse_s3_url(url)
             .ok_or_else(|| CasError::Config(format!("not an s3://bucket/key URL: {url}")))?;
-        Ok((self.client(bucket).await?, ObjPath::from(key)))
+        let store = self.client(bucket).await?;
+        Ok((store, ObjPath::from(key), bucket.to_owned()))
     }
 
     pub async fn head_async(&self, url: &str) -> Result<RemoteObject> {
-        let (store, key) = self.locate(url).await?;
+        let (store, key, bucket) = self.locate(url).await?;
         let meta = store
             .head(&key)
             .await
             .map_err(|e| refused("head", url, &e))?;
+        crate::login::it_answered(&bucket);
         let etag = meta.e_tag.ok_or_else(|| CasError::Remote {
             op: "head",
             key: url.to_owned(),
@@ -231,6 +233,7 @@ impl S3Sources {
             .list_with_delimiter((!prefix.is_empty()).then(|| ObjPath::from(prefix)).as_ref())
             .await
             .map_err(|e| refused("list", url, &e))?;
+        crate::login::it_answered(bucket);
         let base = format!("s3://{bucket}/");
         // What is closed is left out as if it were not there.
         let shown = |p: &ObjPath| self.open_to_caller(&format!("{base}{p}")).is_ok();
@@ -265,13 +268,14 @@ impl S3Sources {
 
     /// Reads the object whole, refusing one larger than `max` bytes.
     pub async fn get_async(&self, url: &str, max: u64) -> Result<Vec<u8>> {
-        let (store, key) = self.locate(url).await?;
+        let (store, key, bucket) = self.locate(url).await?;
         let remote = |message: String| CasError::Remote {
             op: "get",
             key: url.to_owned(),
             message,
         };
         let got = store.get(&key).await.map_err(|e| refused("get", url, &e))?;
+        crate::login::it_answered(&bucket);
         if got.meta.size > max {
             return Err(remote(format!(
                 "{} bytes is more than the limit of {max} bytes",
@@ -292,7 +296,7 @@ impl S3Sources {
         version: Option<&str>,
         dest: &Path,
     ) -> Result<(Digest, u64)> {
-        let (store, key) = self.locate(url).await?;
+        let (store, key, bucket) = self.locate(url).await?;
         let opts = GetOptions {
             if_match: Some(etag.to_owned()),
             version: version.map(str::to_owned),
@@ -311,6 +315,7 @@ impl S3Sources {
                 e => cause_of(&e),
             })
         })?;
+        crate::login::it_answered(&bucket);
         let local = |op: &str, e: std::io::Error| {
             failed(SourceFailure::Local {
                 message: format!("{op} {}: {}", dest.display(), crate::chain(&e)),

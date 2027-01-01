@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
@@ -88,8 +88,43 @@ impl CredentialProvider for CommandLineLogin {
     }
 }
 
-/// The regions S3 named, by bucket. A bucket never moves.
-static REGIONS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+/// The regions of buckets, as S3 named them or as they turned out. `None`
+/// while S3 has not answered. A bucket never moves.
+static REGIONS: Mutex<BTreeMap<String, Option<String>>> = Mutex::new(BTreeMap::new());
+
+fn known() -> MutexGuard<'static, BTreeMap<String, Option<String>>> {
+    REGIONS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn variable(names: &[&str]) -> Option<String> {
+    let given = |v: &&str| std::env::var(v).ok().filter(|v| !v.is_empty());
+    names.iter().find_map(given)
+}
+
+fn own_region() -> Option<String> {
+    variable(&["AWS_REGION", "AWS_DEFAULT_REGION"])
+}
+
+/// A file of `bucket` was read. If S3 never said where the bucket is, it is
+/// where elrio looked, in its own region, and need not be asked about again.
+pub(crate) fn it_answered(bucket: &str) {
+    if let Some(unsaid @ None) = known().get_mut(bucket) {
+        // What `object_store` uses without the variable.
+        *unsaid = Some(own_region().unwrap_or_else(|| "us-east-1".into()));
+    }
+}
+
+/// Where to ask about a bucket. First elrio's own region, which names the
+/// others' buckets too, because a private network may reach no other S3.
+fn hosts(endpoint: Option<String>, region: Option<String>) -> Vec<String> {
+    if let Some(endpoint) = endpoint {
+        return vec![endpoint.trim_end_matches('/').to_owned()];
+    }
+    let own = region.map(|r| format!("https://s3.{r}.amazonaws.com"));
+    own.into_iter()
+        .chain(["https://s3.amazonaws.com".into()])
+        .collect()
+}
 
 /// How long to wait before asking again where a bucket is.
 const AGAIN_AFTER: [Duration; 3] = [
@@ -111,29 +146,40 @@ pub(crate) enum Region {
 /// The region `bucket` is in, asked of S3, which says so to anyone, even
 /// when it refuses them the bucket.
 pub(crate) async fn region_of(bucket: &str, options: &ClientOptions) -> Region {
+    let endpoint = variable(&["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL", "AWS_ENDPOINT"]);
+    region_from(&hosts(endpoint, own_region()), bucket, options).await
+}
+
+async fn region_from(hosts: &[String], bucket: &str, options: &ClientOptions) -> Region {
     let mut waits = AGAIN_AFTER.into_iter();
     loop {
-        match ask_region(bucket, options).await {
-            Region::NoAnswer => match waits.next() {
-                Some(wait) => tokio::time::sleep(wait).await,
-                None => return Region::NoAnswer,
-            },
-            said => return said,
+        if let Some(Some(region)) = known().get(bucket) {
+            return Region::Is(region.clone());
         }
+        let mut said = Region::NoAnswer;
+        for host in hosts {
+            match ask_region(host, bucket, options).await {
+                Region::Is(region) => {
+                    known().insert(bucket.to_owned(), Some(region.clone()));
+                    return Region::Is(region);
+                }
+                Region::NotSaid => said = Region::NotSaid,
+                Region::NoAnswer => {}
+            }
+        }
+        if said == Region::NotSaid {
+            return said;
+        }
+        let Some(wait) = waits.next() else {
+            known().entry(bucket.to_owned()).or_insert(None);
+            return said;
+        };
+        tokio::time::sleep(wait).await;
     }
 }
 
-async fn ask_region(bucket: &str, options: &ClientOptions) -> Region {
-    let known = || REGIONS.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(region) = known().get(bucket) {
-        return Region::Is(region.clone());
-    }
-    let endpoint = ["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL", "AWS_ENDPOINT"]
-        .into_iter()
-        .find_map(|v| std::env::var(v).ok().filter(|v| !v.is_empty()))
-        .unwrap_or_else(|| "https://s3.amazonaws.com".into());
-    let request = http::Request::head(format!("{}/{bucket}", endpoint.trim_end_matches('/')))
-        .body(Vec::new().into());
+async fn ask_region(host: &str, bucket: &str, options: &ClientOptions) -> Region {
+    let request = http::Request::head(format!("{host}/{bucket}")).body(Vec::new().into());
     let (Ok(request), Ok(client)) = (request, ReqwestConnector::default().connect(options)) else {
         return Region::NotSaid;
     };
@@ -143,11 +189,48 @@ async fn ask_region(bucket: &str, options: &ClientOptions) -> Region {
     };
     let named = answer.headers().get(REGION_HEADER);
     if let Some(region) = named.and_then(|r| r.to_str().ok()) {
-        known().insert(bucket.to_owned(), region.to_owned());
         return Region::Is(region.to_owned());
     }
     match answer.status() {
         s if s.is_server_error() || s == http::StatusCode::TOO_MANY_REQUESTS => Region::NoAnswer,
         _ => Region::NotSaid,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use testkit::s3_stand_in::{Bucket, S3StandIn};
+
+    #[test]
+    fn elrios_own_region_is_asked_first_where_a_bucket_is() {
+        let all = "https://s3.amazonaws.com";
+        let own = "https://s3.eu-west-1.amazonaws.com";
+        assert_eq!(hosts(None, Some("eu-west-1".into())), [own, all]);
+        assert_eq!(hosts(None, None), [all]);
+        let stand_in = Some("http://localhost:4566/".into());
+        assert_eq!(hosts(stand_in, Some("x".into())), ["http://localhost:4566"]);
+    }
+
+    /// Nothing listens at the other address, as on a private network.
+    #[tokio::test]
+    async fn one_s3_that_answers_is_enough_to_find_a_bucket() {
+        let bucket = Bucket {
+            region: "eu-west-1",
+            key: "ELRIO",
+            files: [].into(),
+        };
+        let s3 = S3StandIn::start([("hosts-1", bucket.clone()), ("hosts-2", bucket)].into());
+        let (here, gone) = (s3.address.clone(), "http://127.0.0.1:9".to_owned());
+        let options = crate::s3::client_options().with_allow_http(true);
+        let begun = std::time::Instant::now();
+        for (bucket, hosts) in [
+            ("hosts-1", [here.clone(), gone.clone()]),
+            ("hosts-2", [gone, here]),
+        ] {
+            let found = region_from(&hosts, bucket, &options).await;
+            assert_eq!(found, Region::Is("eu-west-1".into()), "{hosts:?}");
+        }
+        assert!(begun.elapsed() < Duration::from_secs(2), "it waited");
     }
 }
