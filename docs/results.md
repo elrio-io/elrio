@@ -52,6 +52,8 @@ one that you find is never half full. If the computer loses power, a folder with
 `unfinished` in its name can stay behind. Delete it.
 
 - To choose the folder, name it: `elrio export RNASEQ-14 ~/batch-3`. It must not exist yet.
+- If the run is on your team's server, [sign in to it
+  first](run-from-terminal.md#look-at-runs-on-a-shared-server).
 - To save the files between steps too, such as trimmed reads, add `--all`.
 
 A run that failed or was stopped has no complete results, so elrio doesn't save them as a

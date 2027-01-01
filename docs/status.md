@@ -16,6 +16,7 @@ page says what works, what we have only tried in tests, and what is missing.
 | Agents, through Claude Code, Claude Desktop or any other MCP client | Works |
 | Projects, analyses and sign-off | Works |
 | Sign-in through a company's account, and three roles | Works |
+| Look at a shared server's runs, logs and files from your own terminal, with only a login | Works |
 | Files in S3 | Works |
 | Install, upgrade and take down on AWS | Upgrades are used on our own install. Setting up from nothing with `elrio cloud up`, and `elrio cloud down`, have only been tested without AWS |
 | Get deleted files back on AWS, for 90 days | Built, and tried on an imitation of S3. Not tried on AWS yet, nor is the database's protection against being deleted |
@@ -48,11 +49,13 @@ merged, with real containers, a real Postgres and an imitation of S3.
 - AWS is the only cloud, and S3 the only remote storage. Other clouds are
   [planned](https://github.com/elrio-io/elrio/issues/71).
 - There is no ready-made program for ARM Linux.
-- In the browser, results are downloaded one file at a time. `elrio export` saves them all as
-  [a folder](results.md#save-all-the-results-as-a-folder), on a computer that can reach the
-  database and the stored files. It can't ask a shared server for them yet.
+- In the browser, results are downloaded one file at a time. From a terminal, you can save them
+  all as [a folder](results.md#save-all-the-results-as-a-folder).
 - Old runs are never deleted, so storage keeps growing.
 - `elrio compare` says that two files differ, and not by how much.
+- From a terminal you can look at a shared server, and add a pipeline version after a
+  click in the browser. Anything else that changes something there is done in the browser
+  or through an agent.
 - You can't yet change what a role or an agent is allowed to do.
 - The database's tables and the file formats may still change. An upgrade carries your
   data over.

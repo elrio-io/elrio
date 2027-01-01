@@ -16,7 +16,7 @@ use core_types::ids::BuildId;
 use core_types::reuse::Actor;
 use core_types::{Digest, Name, StepId};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::eventlog::EventLogError;
 use core_types::event::FailureReason;
@@ -37,7 +37,7 @@ pub struct Wanted {
 }
 
 /// Where a build stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BuildState {
     /// Asked for, not yet started.
@@ -50,7 +50,7 @@ pub enum BuildState {
 }
 
 /// One build, folded from its history.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BuildView {
     pub build: BuildId,
     pub state: BuildState,
@@ -87,7 +87,7 @@ pub struct BuildView {
 
 /// One build with its log: the whole log once it ended, or what it has
 /// written so far while it runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BuildDetail {
     pub build: BuildView,
     pub log: String,

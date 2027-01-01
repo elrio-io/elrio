@@ -398,7 +398,8 @@ pub async fn login(address: &str, agent: Option<&str>, browser: bool) -> Result<
             engine::accounts::day(made.key.expires_ms),
         );
         eprintln!(
-            "Commands with --api {address} now read as you. What they change waits for your click in the browser."
+            "Commands with --api {address} now look at it as you, and so do all that look after: export {}={address}",
+            crate::through::ADDRESS
         );
         return Ok(ExitCode::SUCCESS);
     }

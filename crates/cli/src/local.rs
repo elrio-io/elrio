@@ -236,6 +236,7 @@ fn start(cli: &Cli) -> Result<tokio::process::Child> {
     // The database's address is not an argument: it can hold a password, and
     // anyone on the machine can list what each process was started with.
     c.env("ELRIO_DB", &cli.db)
+        .env_remove(crate::through::ADDRESS)
         .args(["--queue-name", &cli.queue_name])
         .args(["--runtime", &cli.runtime])
         .arg("--store")

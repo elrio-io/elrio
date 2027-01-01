@@ -30,7 +30,7 @@ async fn a_download_that_breaks_off_is_asked_for_again() {
 
     // Once for the question whether it is there, which has no body to break.
     s3.fail_next(Fault::BreakAfter(40_000), 2);
-    let files = save(store.clone(), &results, &dest, &copied).await.unwrap();
+    let files = save(&store, &results, &dest, &copied).await.unwrap();
     assert_eq!(files, 1);
     assert_eq!(std::fs::read(dest.join("count/counts.txt")).unwrap(), bytes);
     // What arrived twice counts once.
@@ -39,7 +39,7 @@ async fn a_download_that_breaks_off_is_asked_for_again() {
     // A file that isn't there is not waited for, and nothing is left.
     s3.fail_next(Fault::NotFound, 1);
     let started = std::time::Instant::now();
-    let e = save(store, &results, &dir.path().join("none"), &copied)
+    let e = save(&store, &results, &dir.path().join("none"), &copied)
         .await
         .unwrap_err();
     assert!(matches!(e, ExportError::Result { .. }), "{e}");
@@ -50,4 +50,31 @@ async fn a_download_that_breaks_off_is_asked_for_again() {
         .filter(|n| n != "download")
         .collect();
     assert_eq!(left, ["out"]);
+}
+
+/// What a result is called can come from a server.
+#[tokio::test]
+async fn a_result_is_never_placed_outside_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn BlobStore> = Arc::new(
+        cas::RemoteStore::new(Flaky::new(), "store", dir.path().join("download")).unwrap(),
+    );
+    let put = store.put_bytes(b"mine".to_vec()).await.unwrap();
+    for path in [
+        "../out.txt",
+        "count/../../out.txt",
+        "/tmp/out.txt",
+        "count//x",
+    ] {
+        let results = [Placed {
+            path: path.into(),
+            digest: put.digest,
+            size: put.size,
+            kind: OutputKind::File,
+        }];
+        let dest = dir.path().join("results");
+        let e = save(&store, &results, &dest, &AtomicU64::new(0)).await;
+        assert!(matches!(e, Err(ExportError::Place(_))), "{path}");
+        assert!(!dest.exists());
+    }
 }

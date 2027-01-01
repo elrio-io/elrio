@@ -9,19 +9,44 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use core_types::event::Verdict;
 use engine::images::human_bytes;
-use engine::view::RunState;
+use engine::results::Files;
+use engine::view::{RunState, RunView};
 
 use crate::Cli;
-use crate::commands::{open_engine, print_json, resolve_run, run_name};
+use crate::commands::{open_engine, print_json, resolve_run};
+use crate::through::Server;
 
-pub async fn export(cli: &Cli, run: &str, folder: Option<&Path>, all: bool) -> Result<ExitCode> {
-    let engine = open_engine(cli, 1).await?;
-    let id = resolve_run(engine.log(), run).await?;
-    let name = run_name(engine.log(), id).await?;
-    let mut view = engine::view::load_run(&engine, id)
-        .await?
-        .with_context(|| format!("run {run} not found"))?;
-    engine::view::load_outputs(&engine, &mut view).await?;
+pub async fn export(
+    cli: &Cli,
+    server: Option<&Server>,
+    run: &str,
+    folder: Option<&Path>,
+    all: bool,
+) -> Result<ExitCode> {
+    let (view, files): (RunView, &dyn Files);
+    let store;
+    match server {
+        Some(s) => {
+            view = s.run(&s.run_named(Some(run)).await?).await?;
+            files = s;
+        }
+        None => {
+            let engine = open_engine(cli, 1).await?;
+            let id = resolve_run(engine.log(), run).await?;
+            let mut v = engine::view::load_run(&engine, id)
+                .await?
+                .with_context(|| format!("run {run} not found"))?;
+            engine::view::load_outputs(&engine, &mut v).await?;
+            view = v;
+            store = engine.run_blobs(id);
+            files = &store;
+        }
+    }
+    let id = view.run_id;
+    let name = view
+        .number
+        .as_ref()
+        .map_or_else(|| id.to_string(), ToString::to_string);
     let Some(results) = engine::results::placed(&view, all) else {
         bail!(
             "{name} {}, and only a run that succeeded has all its results. Its page has the files of the steps that finished",
@@ -46,17 +71,19 @@ pub async fn export(cli: &Cli, run: &str, folder: Option<&Path>, all: bool) -> R
     let dest = folder.unwrap_or(Path::new(&name));
     let total: u64 = results.iter().map(|r| r.size).sum();
     let copied = AtomicU64::new(0);
+    // Listens before anything is written, or Ctrl-C would leave it behind.
+    let mut ctrl_c = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let saved = tokio::select! {
-        r = engine::results::save(engine.run_blobs(id), &results, dest, &copied) => r,
+        r = engine::results::save(files, &results, dest, &copied) => r,
         // Dropping the copy removes what it has written.
-        _ = tokio::signal::ctrl_c() => {
+        _ = ctrl_c.recv() => {
             eprintln!("Stopped. Nothing was saved.");
             return Ok(ExitCode::from(130));
         }
         () = progress(&copied, total) => return Ok(ExitCode::FAILURE),
     };
     clear_line();
-    let files = saved?;
+    let count = saved?;
     let dest = std::path::absolute(dest)?;
     if cli.json {
         let results: Vec<_> = results
@@ -73,14 +100,14 @@ pub async fn export(cli: &Cli, run: &str, folder: Option<&Path>, all: bool) -> R
         print_json(&serde_json::json!({
             "run_id": id,
             "folder": dest,
-            "files": files,
+            "files": count,
             "size": total,
             "results": results,
         }))?;
     } else {
         outln!(
-            "Saved {files} {} ({}) of {name} in {}",
-            if files == 1 { "file" } else { "files" },
+            "Saved {count} {} ({}) of {name} in {}",
+            if count == 1 { "file" } else { "files" },
             human_bytes(total),
             dest.display()
         )?;

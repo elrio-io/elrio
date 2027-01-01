@@ -87,6 +87,37 @@ A step is kept only if its input files, settings and software are the same as be
 may change its memory or CPUs. Put `elrio plan` in place of `elrio run` to see what would
 be kept.
 
+## Look at runs on a shared server
+
+If your team shares an elrio, your terminal can show what is on it. Sign in once, then name
+the server:
+
+```sh
+elrio login https://elrio.example.com
+export ELRIO_API=https://elrio.example.com
+elrio runs                                    # the runs that you may see there
+elrio watch RNASEQ-14
+elrio logs star[ctrl_1] --run RNASEQ-14 -f
+elrio cat <fingerprint> > counts.tsv          # a file, by its fingerprint
+elrio export RNASEQ-14                        # its results, as a folder on your computer
+```
+
+You see the same runs as on the web pages, and you need no database password and no AWS
+access. `elrio status`, `compare`, `provenance`, `pipelines`, `builds`, `projects`,
+`analyses` and `accounts` go to the server too. To send only one command there, leave out the
+`export` and add `--api https://elrio.example.com` to it.
+
+**From a terminal you can only look.** To start a run, sign one off or change anything else on
+the server, use the browser. An AI agent on your computer could use your login too, and the
+history would then say that you did it. While `ELRIO_API` is set, a command that changes
+something, such as `elrio run`, stops and says so. Only `elrio pipelines add` works, and it
+waits until you approve it in the browser.
+
+To work on your own computer again, run `unset ELRIO_API`.
+
+`elrio pipelines history` can't read a server's history yet. The pipeline's page has its
+versions.
+
 ## Where your files are kept
 
 elrio copies the inputs and keeps every result in `.elrio`, in your home folder. To use

@@ -12,21 +12,21 @@ use core_types::ids::RunId;
 use core_types::spec::{CommandTemplate, ParamValue};
 use core_types::{Digest, Name, RelPath, StepId};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::run::{Engine, Result};
 
 /// Maximum depth followed by `--recursive`.
 const MAX_DEPTH: usize = 64;
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Provenance {
     pub blob: Digest,
     /// Usually one. Several if identical bytes were produced by different tasks.
     pub producers: Vec<Producer>,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Producer {
     pub step: StepId,
     pub run_id: RunId,
@@ -60,18 +60,18 @@ pub struct Producer {
     pub reused_by: Vec<RunId>,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProvenanceInput {
     pub list: bool,
     pub items: Vec<ProvenanceItem>,
 }
 
-#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProvenanceItem {
     pub digest: Digest,
     pub stage_as: RelPath,
     /// Present with `recursive`. Empty producers means a source input.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<Box<Provenance>>,
     /// With `recursive`: this file's history is given earlier in the same
     /// answer, so it is not repeated here and `provenance` is absent.

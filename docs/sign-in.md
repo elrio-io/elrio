@@ -48,6 +48,10 @@ The browser opens and asks them to allow it. The key goes into the Keychain on a
 Linux it goes into a file that only that person can read. It stops working after 30 days,
 and they then sign in again. They can cancel a key at any time on the **Agents** page.
 
+They can then [look at the server's runs](run-from-terminal.md#look-at-runs-on-a-shared-server)
+from that terminal. Nobody needs the password to the database for it. Don't share that
+password, because whoever has it can read every project.
+
 [An AI agent](ai-agent.md#connect-it) gets a key of its own in the same way.
 
 ## Set up sign-in on a server of your own

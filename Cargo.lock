@@ -987,6 +987,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
+ "async-trait",
  "aws-config",
  "aws-sdk-cloudformation",
  "aws-sdk-route53",
@@ -994,6 +995,7 @@ dependencies = [
  "aws-sdk-ssm",
  "aws-sdk-sts",
  "axum",
+ "blake3",
  "cas",
  "clap",
  "core-types",

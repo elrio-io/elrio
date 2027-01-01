@@ -8,11 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use cas::{BlobStore, CasError};
-use core_types::Digest;
 use core_types::spec::OutputKind;
+use core_types::{Digest, RelPath};
 use futures::{StreamExt, TryStreamExt};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 
 use crate::view::{OutputView, RunState, RunView};
 
@@ -37,8 +38,10 @@ pub enum ExportError {
     Result {
         result: String,
         #[source]
-        source: CasError,
+        source: Unread,
     },
+    #[error("{0:?} can't be the place of a result in a folder")]
+    Place(String),
     #[error("{result}: it broke off on its way from the store: {source}")]
     BrokeOff {
         result: String,
@@ -64,6 +67,42 @@ pub enum ExportError {
 }
 
 type Result<T, E = ExportError> = std::result::Result<T, E>;
+
+/// A file as it arrives.
+pub type Reader = Box<dyn AsyncRead + Send + Unpin>;
+
+/// Why a file can't be read.
+#[derive(Debug, thiserror::Error)]
+#[error("{source}")]
+pub struct Unread {
+    /// Whether asking again a little later may work.
+    pub may_pass: bool,
+    pub source: Box<dyn std::error::Error + Send + Sync>,
+}
+
+impl From<CasError> for Unread {
+    fn from(e: CasError) -> Self {
+        Self {
+            may_pass: e.may_pass(),
+            source: e.into(),
+        }
+    }
+}
+
+/// Where the files are read from: the store, or a server that has it. What
+/// is read need not be checked, because [`save`] checks it.
+#[async_trait]
+pub trait Files: Send + Sync {
+    async fn open(&self, digest: &Digest) -> std::result::Result<Reader, Unread>;
+}
+
+/// A store, which then keeps no copies on this machine.
+#[async_trait]
+impl Files for Arc<dyn BlobStore> {
+    async fn open(&self, digest: &Digest) -> std::result::Result<Reader, Unread> {
+        Ok(self.stream(digest).await?)
+    }
+}
 
 /// A result of a run and its place in the folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,7 +170,7 @@ struct File {
 }
 
 /// Every folder, each after the one it is in, and every file of `results`.
-async fn listed(store: &dyn BlobStore, results: &[Placed]) -> Result<(Vec<String>, Vec<File>)> {
+async fn listed(store: &dyn Files, results: &[Placed]) -> Result<(Vec<String>, Vec<File>)> {
     let mut files = Vec::new();
     let mut folders = Vec::new();
     for r in results {
@@ -150,11 +189,16 @@ async fn listed(store: &dyn BlobStore, results: &[Placed]) -> Result<(Vec<String
         dirs.extend(folders.iter().map(|(path, _)| path.clone()));
         let trees: Vec<_> = futures::stream::iter(std::mem::take(&mut folders))
             .map(async |(path, digest)| {
-                let tree = cas::tree::read_tree(store, &digest)
-                    .await
-                    .map_err(|source| ExportError::Result {
+                let mut bytes = Vec::new();
+                again(async || {
+                    bytes.clear();
+                    fetch(store, &path, &digest, &mut bytes, &AtomicU64::new(0)).await
+                })
+                .await?;
+                let tree =
+                    cas::tree::parse_tree(&digest, &bytes).map_err(|e| ExportError::Result {
                         result: path.clone(),
-                        source,
+                        source: e.into(),
                     })?;
                 Ok::<_, ExportError>((path, tree))
             })
@@ -216,7 +260,7 @@ fn check_free(dest: &Path) -> Result<()> {
 /// `dest` has all of them or does not exist. They are copies: changing one
 /// leaves the store as it was. `copied` counts the bytes as they arrive.
 pub async fn save(
-    store: Arc<dyn BlobStore>,
+    store: &dyn Files,
     results: &[Placed],
     dest: &Path,
     copied: &AtomicU64,
@@ -227,7 +271,14 @@ pub async fn save(
     };
     let dest = &std::path::absolute(dest).map_err(at(dest))?;
     check_free(dest)?;
-    let (folders, files) = listed(store.as_ref(), results).await?;
+    // A server says what they are called, and must not choose a place
+    // outside the folder.
+    for r in results {
+        if r.path.parse::<RelPath>().is_err() {
+            return Err(ExportError::Place(r.path.clone()));
+        }
+    }
+    let (folders, files) = listed(store, results).await?;
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
     let parent = dest.parent().unwrap_or(dest);
     let tmp = Unfinished(parent.join(format!("{name}.unfinished-{}", ulid::Ulid::generate())));
@@ -262,7 +313,7 @@ pub async fn save(
         made.insert(dir);
     }
     futures::stream::iter(&files)
-        .map(async |f| copy(store.as_ref(), f, &tmp.0.join(&f.path), copied).await)
+        .map(async |f| copy(store, f, &tmp.0.join(&f.path), copied).await)
         .buffer_unordered(AT_ONCE)
         .try_collect::<Vec<()>>()
         .await?;
@@ -285,17 +336,15 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::File::open(dir)?.sync_all()
 }
 
-/// Copies one file, and asks for it again when it breaks off on its way.
-async fn copy(store: &dyn BlobStore, f: &File, dest: &Path, copied: &AtomicU64) -> Result<()> {
+/// Does `what` again, after each of [`PAUSES`], while what stops it may pass.
+async fn again(mut what: impl AsyncFnMut() -> Result<()>) -> Result<()> {
     let mut pauses = PAUSES.iter();
     loop {
-        let so_far = AtomicU64::new(0);
-        let e = match copy_once(store, f, dest, copied, &so_far).await {
-            Ok(()) => return Ok(()),
-            Err(e) => e,
+        let Err(e) = what().await else {
+            return Ok(());
         };
         let may_pass = match &e {
-            ExportError::Result { source, .. } => source.may_pass(),
+            ExportError::Result { source, .. } => source.may_pass,
             // A store that checks what it reads says this of wrong bytes.
             ExportError::BrokeOff { source, .. } => {
                 source.kind() != std::io::ErrorKind::InvalidData
@@ -305,28 +354,13 @@ async fn copy(store: &dyn BlobStore, f: &File, dest: &Path, copied: &AtomicU64) 
         let Some(pause) = pauses.next().filter(|_| may_pass) else {
             return Err(e);
         };
-        copied.fetch_sub(so_far.into_inner(), Ordering::Relaxed);
-        match std::fs::remove_file(dest) {
-            Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
-                return Err(ExportError::Write {
-                    path: dest.to_owned(),
-                    source,
-                });
-            }
-            _ => {}
-        }
         tracing::warn!("{e}; trying again");
         tokio::time::sleep(*pause).await;
     }
 }
 
-async fn copy_once(
-    store: &dyn BlobStore,
-    f: &File,
-    dest: &Path,
-    copied: &AtomicU64,
-    so_far: &AtomicU64,
-) -> Result<()> {
+/// Copies one file to `dest`, where nothing is.
+async fn copy(store: &dyn Files, f: &File, dest: &Path, copied: &AtomicU64) -> Result<()> {
     let wrong = |source: std::io::Error| match source.kind() {
         std::io::ErrorKind::AlreadyExists => ExportError::SameName(f.path.clone()),
         _ => ExportError::Write {
@@ -334,13 +368,6 @@ async fn copy_once(
             source,
         },
     };
-    let mut from = store
-        .stream(&f.digest)
-        .await
-        .map_err(|source| ExportError::Result {
-            result: f.path.clone(),
-            source,
-        })?;
     let mut to = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -348,6 +375,58 @@ async fn copy_once(
         .open(dest)
         .await
         .map_err(wrong)?;
+    again(async || {
+        to.set_len(0).await.map_err(wrong)?;
+        to.rewind().await.map_err(wrong)?;
+        fetch(store, &f.path, &f.digest, &mut to, copied)
+            .await
+            .map_err(|e| match e {
+                // It knows the file only by its name in the folder.
+                ExportError::Write { source, .. } => wrong(source),
+                other => other,
+            })
+    })
+    .await?;
+    to.sync_all().await.map_err(wrong)
+}
+
+/// Writes the file `digest` to `to`, and checks it. `copied` counts its
+/// bytes as they arrive, and not at all if this fails.
+async fn fetch(
+    store: &dyn Files,
+    path: &str,
+    digest: &Digest,
+    to: &mut (impl AsyncWrite + Unpin),
+    copied: &AtomicU64,
+) -> Result<()> {
+    let mut so_far = 0;
+    let done = fetch_counted(store, path, digest, to, copied, &mut so_far).await;
+    if done.is_err() {
+        copied.fetch_sub(so_far, Ordering::Relaxed);
+    }
+    done
+}
+
+async fn fetch_counted(
+    store: &dyn Files,
+    path: &str,
+    digest: &Digest,
+    to: &mut (impl AsyncWrite + Unpin),
+    copied: &AtomicU64,
+    so_far: &mut u64,
+) -> Result<()> {
+    let result = || path.to_owned();
+    let wrong = |source| ExportError::Write {
+        path: path.into(),
+        source,
+    };
+    let mut from = store
+        .open(digest)
+        .await
+        .map_err(|source| ExportError::Result {
+            result: result(),
+            source,
+        })?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; CHUNK];
     loop {
@@ -355,7 +434,7 @@ async fn copy_once(
             .read(&mut buf)
             .await
             .map_err(|source| ExportError::BrokeOff {
-                result: f.path.clone(),
+                result: result(),
                 source,
             })?;
         if n == 0 {
@@ -364,16 +443,15 @@ async fn copy_once(
         let piece = buf.get(..n).unwrap_or_default();
         hasher.update(piece);
         to.write_all(piece).await.map_err(wrong)?;
-        so_far.fetch_add(n as u64, Ordering::Relaxed);
+        *so_far += n as u64;
         copied.fetch_add(n as u64, Ordering::Relaxed);
     }
     to.flush().await.map_err(wrong)?;
-    to.sync_all().await.map_err(wrong)?;
     let actual = Digest::from(hasher.finalize());
-    if actual != f.digest {
+    if actual != *digest {
         return Err(ExportError::Changed {
-            result: f.path.clone(),
-            digest: f.digest,
+            result: result(),
+            digest: *digest,
             actual,
         });
     }
