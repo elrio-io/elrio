@@ -220,6 +220,8 @@ pipeline still works when the website is down.
 
 - [Run a step for each sample, lane or pair](repeat-a-step.md), for tumor and normal
   pairs, or work split by chromosome
+- [Let people choose settings](settings.md), such as a number or a step to skip, when they
+  start a run
 - [Choose the software for a step](software.md), when no ready-made container fits
 - [Share a pipeline with your team](share-a-pipeline.md)
 - [Every field in pipeline.json](pipeline-json.md), to look things up

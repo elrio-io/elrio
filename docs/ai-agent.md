@@ -36,6 +36,8 @@ It then acts for you: it sees what you see, and can't do more than you can.
 
 > Run RNA-seq on the files in s3://lab-data/batch-3.
 
+> Run it again with min_length 30.
+
 > Compare RNASEQ-14 with RNASEQ-16, and tell me why the counts differ.
 
 It answers with links to the pages in elrio, so you can check what it says.
@@ -58,8 +60,8 @@ You can't [change these rules](https://github.com/elrio-io/elrio/issues/100) yet
 
 ## How it asks you
 
-The question appears in the agent's own app. It shows the pipeline, the samples and what
-would be reused. If the app can't show questions, the request waits for up to 7 days, and
+The question appears in the agent's own app. It shows the pipeline, the samples, the
+settings that aren't the defaults, and what would be reused. If the app can't show questions, the request waits for up to 7 days, and
 you answer in a terminal:
 
 ```sh

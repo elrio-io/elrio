@@ -191,7 +191,7 @@ fn a_run_from_a_terminal_checks_its_inputs_first_and_lists_every_problem() {
         assert_eq!(out.status.code(), Some(2), "{command}: {}", stdout(&out));
         let err = stderr(&out);
         for want in [
-            "3 problems with the inputs",
+            "3 problems, so nothing was run",
             "first has no text file on line 3 of the samplesheet, but it has one on line 2",
             "empty.txt is empty",
             "gone.txt cannot be found",

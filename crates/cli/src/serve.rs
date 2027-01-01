@@ -2415,10 +2415,10 @@ async fn launch_args(
     };
     for (key, location) in &req.options {
         let key = key.trim_start_matches('-');
-        let Some(o) = options.iter().find(|o| o.long() == key) else {
+        let Some(o) = options.files.iter().find(|o| o.long() == key) else {
             return Err(Fail::Bad(format!(
                 "{name} has no option --{key}. It takes:\n{}",
-                crate::launch::describe(&options)
+                crate::launch::describe(&options.files, &options.settings)
             )));
         };
         if launch.s3_only && !location.starts_with("s3://") {
@@ -2436,13 +2436,14 @@ async fn launch_args(
     for (key, text) in &req.tables {
         let key = key.trim_start_matches('-');
         let Some(table) = options
+            .files
             .iter()
             .find(|o| o.long() == key)
             .and_then(|o| o.samplesheet.clone())
         else {
             return Err(Fail::Bad(format!(
                 "{name} has no samplesheet option --{key}. It takes:\n{}",
-                crate::launch::describe(&options)
+                crate::launch::describe(&options.files, &options.settings)
             )));
         };
         if req.options.keys().any(|k| k.trim_start_matches('-') == key) {
@@ -2457,6 +2458,27 @@ async fn launch_args(
         }
         let path = keep_samplesheet(app, text).await?;
         launch.tables.insert(table, path.display().to_string());
+    }
+    for (key, value) in &req.settings {
+        // As the pipeline names it, or as typed in a terminal.
+        let option = key.trim_start_matches('-').replace('_', "-");
+        let known = options
+            .settings
+            .iter()
+            .find(|s| s.name.as_str() == key || s.option.trim_start_matches('-') == option);
+        let Some(s) = known else {
+            return Err(Fail::Bad(format!(
+                "{name} has no setting {key}. It takes:\n{}",
+                crate::launch::describe(&options.files, &options.settings)
+            )));
+        };
+        if launch
+            .settings
+            .insert(s.name.clone(), value.clone())
+            .is_some()
+        {
+            return Err(Fail::Bad(format!("the setting {} is given twice", s.name)));
+        }
     }
     Ok((target, launch))
 }
@@ -2500,7 +2522,11 @@ async fn table_from_folder(
     let target = catalogue_target(&app, &q.pipeline).await?;
     let options = crate::launch::options_for(&target.spec)
         .map_err(|e| Fail::Bad(format!("{}: {e}", q.pipeline)))?;
-    let sheets: Vec<_> = options.iter().filter(|o| o.samplesheet.is_some()).collect();
+    let sheets: Vec<_> = options
+        .files
+        .iter()
+        .filter(|o| o.samplesheet.is_some())
+        .collect();
     let option = match &q.option {
         Some(k) => sheets
             .iter()
@@ -2753,9 +2779,9 @@ async fn wait_then_start(app: &Shared, w: &engine::waiting::Waiting) {
     // Nobody waits for an answer here, so it outlasts a database that is away.
     let engine = app.engine.patient(CancellationToken::new());
     let started = async {
-        let (target, _) = launch_args(app, &w.request, &by).await?;
+        let (target, launch) = launch_args(app, &w.request, &by).await?;
         let progress = |line: &str| tracing::info!(target: "elrio::build", "{line}");
-        crate::commands::build_images(&app.cli, &target, &engine, &by, &progress)
+        crate::commands::build_images(&app.cli, &target, &launch, &engine, &by, &progress)
             .await
             .map_err(|e| Fail::Bad(format!("{e:#}")))?;
         engine.log().install_id().await?;
@@ -2911,8 +2937,18 @@ async fn launch_preview(
             .into_response());
     }
     let (lock, reuse, waiting_for) = prepare(&app, &req, &by).await?;
+    // Workers have their own machines; only a run here is checked.
+    let mut warnings = match app.launching {
+        Some(Launching { workers: true, .. }) => Vec::new(),
+        _ => app.engine.memory_warnings(&lock),
+    };
     let reuse = match reuse {
-        Some(plan) => Some(app.engine.preview(&lock, plan).await?),
+        Some(plan) => {
+            let other = crate::commands::other_settings(&app.engine, plan.from_run, &lock);
+            let other = other.await.map_err(|e| Fail::Internal(format!("{e:#}")))?;
+            warnings.extend(other);
+            Some(app.engine.preview(&lock, plan).await?)
+        }
         None => None,
     };
     let keys = lock
@@ -2948,17 +2984,15 @@ async fn launch_preview(
         keys,
         files,
         steps,
+        settings: lock.settings_used(),
+        left_out: lock.left_out.clone(),
         reuse,
         expires_ms: engine::live::now_ms() + PREVIEW_LIFE.as_millis() as i64,
         can_start: app.launching.is_some(),
         project: filed_in,
         analysis: req.analysis,
         title: req.title.clone(),
-        // Workers have their own machines; only a run here is checked.
-        warnings: match app.launching {
-            Some(Launching { workers: true, .. }) => Vec::new(),
-            _ => app.engine.memory_warnings(&lock),
-        },
+        warnings,
         waiting_for,
     };
     let mut kept = app
@@ -3122,6 +3156,7 @@ fn same_files(before: &Lockfile, now: &Lockfile) -> Result<(), Fail> {
         changed_sources(before, now).is_empty()
             && before.plan.steps.keys().eq(now.plan.steps.keys())
             && before.plan.later == now.plan.later
+            && before.plan.settings == now.plan.settings
     } else {
         now.plan_hash == before.plan_hash
     };
@@ -3182,6 +3217,14 @@ async fn summary(
         if lock.bindings.len() == 1 { "" } else { "s" },
         human_bytes(bytes),
     );
+    let chosen = lock.settings_used();
+    let chosen = chosen.iter().filter(|(_, s)| s.changed());
+    let chosen: Vec<String> = chosen
+        .map(|(n, s)| format!("{n} {}", engine::settings::words(&s.value)))
+        .collect();
+    if !chosen.is_empty() {
+        text.push_str(&format!(", with {}", chosen.join(", ")));
+    }
     for w in engine::made::waiting_steps(&lock.plan) {
         if !matches!(w.tasks, HowMany::Exactly(_)) {
             text.push_str(&format!(", {} running {w}", w.name));

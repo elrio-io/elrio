@@ -109,7 +109,12 @@ pub fn columns(spec: &Spec, table: &Name) -> Vec<SheetColumn> {
             reads(step, col);
         }
         for input in inputs_of(step) {
-            let InputRef::StepOutput { step: from, .. } = &input.from else {
+            let both = [Some(&input.from), input.otherwise.as_ref()];
+            let from = both.into_iter().flatten().find_map(|f| match f {
+                InputRef::StepOutput { step, .. } => Some(step),
+                _ => None,
+            });
+            let Some(from) = from else {
                 continue;
             };
             // Both tasks must have a column that they are matched by. An
@@ -185,8 +190,10 @@ fn row_columns(step: &SpecStep) -> Vec<Name> {
         }
     }
     for input in inputs_of(step) {
-        if let InputRef::Row(col) = &input.from {
-            out.push(col.clone());
+        for from in std::iter::once(&input.from).chain(&input.otherwise) {
+            if let InputRef::Row(col) = from {
+                out.push(col.clone());
+            }
         }
         if let Some(s) = &input.stage_as {
             out.extend(placeholders(s, false));

@@ -20,6 +20,7 @@
 
 - [Turn your scripts into a pipeline](write-a-pipeline.md)
 - [Run a step for each sample, lane or pair](repeat-a-step.md)
+- [Let people choose settings](settings.md)
 - [Choose the software for a step](software.md)
 - [Share a pipeline with your team](share-a-pipeline.md)
 - [Work with an AI agent](ai-agent.md)

@@ -39,22 +39,23 @@ import { Split } from "../components/ui/Split";
 import { Tabs } from "../components/ui/Tabs";
 import { BUILD_STATE, buildRunning, buildTook } from "../lib/builds";
 import { day, who } from "../lib/format";
-import { holds, pipelineAddress, Source, steps } from "../lib/pipeline";
+import { holds, pipelineAddress, settingWords, Source, steps, takes } from "../lib/pipeline";
 
 const TABS = { overview: "Overview", runs: "Runs", versions: "Versions", images: "Images" };
 type TabName = keyof typeof TABS;
 
 const total = (versions: RunVersion[]) => versions.reduce((n, v) => n + v.runs, 0);
 
-/** Its samplesheets with their columns, then its other inputs. */
+/** Its samplesheets with their columns, its other inputs, then its settings. */
 function NeedsCard({ view, local }: { view: PipelineVersionView; /** Whether a run may read files of the server's own disk. */ local: boolean }) {
   const sheets = view.options.filter((o) => o.samplesheet != null);
   const inputs = view.options.filter((o) => o.samplesheet == null);
+  const settings = view.settings ?? [];
   const own = <span className="text-muted">The pipeline has its own, which you can replace.</span>;
   return (
     <Card title="What a run needs">
       <div data-field="needs" className="grid gap-4">
-        {view.options.length === 0 && <p>Nothing from you.</p>}
+        {view.options.length === 0 && settings.length === 0 && <p>Nothing from you.</p>}
         {sheets.map((o) => (
           <div key={o.option} data-need={o.option.replace(/^--/, "")} className="grid gap-2">
             <div>
@@ -73,7 +74,26 @@ function NeedsCard({ view, local }: { view: PipelineVersionView; /** Whether a r
                 label: <span className="font-mono text-ink">{o.option.replace(/^--/, "")}</span>,
                 value: (
                   <span data-need={o.option.replace(/^--/, "")}>
-                    {o.description ?? (o.must_be_given && <span className="text-muted">No description</span>)} {!o.must_be_given && own}
+                    {o.description ?? (o.must_be_given && <span className="text-muted">No description</span>)}{" "}
+                    {o.optional ? <span className="text-muted">A run may go without it.</span> : !o.must_be_given && own}
+                  </span>
+                ),
+              }))}
+            />
+          </div>
+        )}
+        {settings.length > 0 && (
+          <div className="grid gap-2">
+            <h3 className="font-semibold">Settings</h3>
+            <Facts
+              facts={settings.map((s) => ({
+                label: <span className="font-mono text-ink">{s.name}</span>,
+                value: (
+                  <span data-setting={s.name}>
+                    {s.description}{" "}
+                    <span className="text-muted">
+                      {takes(s)}. {s.default != null ? `It is ${settingWords(s.default)} unless you change it.` : "You choose it for each run."}
+                    </span>
                   </span>
                 ),
               }))}

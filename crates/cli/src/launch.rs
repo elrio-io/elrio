@@ -18,9 +18,9 @@ use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, CommandFactory, FromArgMatches, Parser};
 use core_types::Name;
 use core_types::catalogue::{PipelineRef, PipelineSource};
-use core_types::spec::Spec;
+use core_types::spec::{ParamValue, SettingType, Spec};
 use engine::catalogue::{self, CatalogueEntry, GitAddress};
-use engine::pipelines::{self, LaunchOption, PIPELINE_FILE};
+use engine::pipelines::{self, LaunchOption, LaunchSetting, PIPELINE_FILE};
 
 use crate::Cli;
 
@@ -30,6 +30,8 @@ use crate::Cli;
 pub struct LaunchArgs {
     pub inputs: BTreeMap<Name, String>,
     pub tables: BTreeMap<Name, String>,
+    /// The settings that were chosen (ARCHITECTURE.md §4.6).
+    pub settings: engine::settings::Values,
     pub target: Option<Target>,
     /// As in [`engine::resolve::Launch`].
     pub s3_only: bool,
@@ -227,17 +229,60 @@ pub fn listing(
     pipelines::listing(pipelines, entries, &own)
 }
 
+/// What a launch of a pipeline takes.
+#[derive(Debug, Default)]
+pub struct Options {
+    /// A location for each samplesheet and input.
+    pub files: Vec<LaunchOption>,
+    pub settings: Vec<LaunchSetting>,
+}
+
 /// The options for `spec`, checked against `run`'s and `plan`'s own.
-pub fn options_for(spec: &Spec) -> Result<Vec<LaunchOption>, pipelines::PipelineError> {
+pub fn options_for(spec: &Spec) -> Result<Options, pipelines::PipelineError> {
     let own = own_options();
     let own: Vec<&str> = own.iter().map(String::as_str).collect();
-    pipelines::launch_options(spec, &own)
+    let files = pipelines::launch_options(spec, &own)?;
+    let settings = pipelines::launch_settings(spec, &files, &own)?;
+    Ok(Options { files, settings })
+}
+
+/// What stands for a setting's value in the help, such as `<narrow|broad>`.
+fn placeholder(s: &LaunchSetting) -> String {
+    match s.setting.kind {
+        SettingType::Choice => s.setting.choices.join("|"),
+        SettingType::Number => "NUMBER".to_owned(),
+        SettingType::Text => "TEXT".to_owned(),
+        SettingType::YesNo => "yes|no".to_owned(),
+    }
+}
+
+/// What happens to a setting that is not given.
+fn unless_chosen(s: &LaunchSetting) -> String {
+    match &s.setting.default {
+        None => "must be chosen".to_owned(),
+        Some(d) => match engine::settings::words(d) {
+            d if d.is_empty() => "empty by default".to_owned(),
+            d => format!("default {d}"),
+        },
+    }
 }
 
 /// One line per option, for errors and `elrio pipelines`.
-pub fn describe(options: &[LaunchOption]) -> String {
+pub fn describe(options: &[LaunchOption], settings: &[LaunchSetting]) -> String {
     let usage = |o: &LaunchOption| format!("{} <LOCATION>", o.option);
-    let width = options.iter().map(|o| usage(o).len()).max().unwrap_or(0);
+    let choose = |s: &LaunchSetting| format!("{} <{}>", s.option, placeholder(s));
+    let widths = options.iter().map(|o| usage(o).len());
+    let width = widths
+        .chain(settings.iter().map(|s| choose(s).len()))
+        .max()
+        .unwrap_or(0);
+    let settings = settings.iter().map(|s| {
+        let line = format!("  {:<width$}  setting, {}", choose(s), unless_chosen(s));
+        match &s.setting.description {
+            Some(d) => format!("{line}\n  {:<width$}  {d}", ""),
+            None => line,
+        }
+    });
     options
         .iter()
         .map(|o| {
@@ -247,6 +292,7 @@ pub fn describe(options: &[LaunchOption]) -> String {
                 (None, None) => String::new(),
             };
             let need = match &o.default {
+                None if o.optional => "may be left out".to_owned(),
                 None => "must be given".to_owned(),
                 Some(d) => format!("default {d}"),
             };
@@ -256,6 +302,7 @@ pub fn describe(options: &[LaunchOption]) -> String {
                 None => line,
             }
         })
+        .chain(settings)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -263,6 +310,10 @@ pub fn describe(options: &[LaunchOption]) -> String {
 /// The id clap stores an option's value under.
 fn id(o: &LaunchOption) -> String {
     format!("launch:{}", o.long())
+}
+
+fn setting_id(s: &LaunchSetting) -> String {
+    format!("launch:{}", s.option)
 }
 
 /// What the first scan found after `run` or `plan`.
@@ -389,7 +440,7 @@ pub fn parse(
         ExitCode::from(2)
     };
     let mut cmd = Cli::command();
-    let mut options = Vec::new();
+    let mut options = Options::default();
     let mut target_name = String::new();
     let mut found = None;
     let scanned = scan(&args);
@@ -441,8 +492,22 @@ pub fn parse(
         }
         target_name = target;
     }
-    if !options.is_empty() {
+    if !options.files.is_empty() || !options.settings.is_empty() {
+        let heading = format!("Options for {target_name}");
+        let settings = options.settings.iter().map(|s| {
+            let what = s.setting.description.as_deref();
+            let what = what.map_or(String::new(), |d| format!("{d} "));
+            Arg::new(setting_id(s))
+                .long(s.option.trim_start_matches('-').to_owned())
+                .value_name(placeholder(s))
+                .action(ArgAction::Set)
+                // Such as `--shift -4`.
+                .allow_hyphen_values(true)
+                .help(format!("{what}({})", unless_chosen(s)))
+                .help_heading(heading.clone())
+        });
         let args: Vec<Arg> = options
+            .files
             .iter()
             .map(|o| {
                 let what = match (&o.samplesheet, &o.input) {
@@ -451,6 +516,7 @@ pub fn parse(
                     (None, None) => String::new(),
                 };
                 let need = match &o.default {
+                    None if o.optional => "may be left out".to_owned(),
                     None => "must be given".to_owned(),
                     Some(d) => format!("default {d}, in the pipeline's folder"),
                 };
@@ -464,16 +530,19 @@ pub fn parse(
                             .as_ref()
                             .map_or(String::new(), |d| format!(". {d}"))
                     ))
-                    .help_heading(format!("Options for {target_name}"))
+                    .help_heading(heading.clone())
             })
+            .chain(settings)
             .collect();
         cmd = cmd.mut_subcommand(command, |sub| sub.args(args));
     }
+    let takes = || describe(&options.files, &options.settings);
+    let has_options = !takes().is_empty();
     let matches = match cmd.try_get_matches_from(args) {
         Ok(m) => m,
-        Err(e) if e.kind() == ErrorKind::UnknownArgument && !options.is_empty() => {
+        Err(e) if e.kind() == ErrorKind::UnknownArgument && has_options => {
             let _ = e.print();
-            eprintln!("\n{target_name} takes:\n{}", describe(&options));
+            eprintln!("\n{target_name} takes:\n{}", takes());
             return Err(ExitCode::from(2));
         }
         Err(e) => e.exit(),
@@ -485,7 +554,17 @@ pub fn parse(
     };
     if let Some(run) = matches.subcommand_matches(command) {
         let mut missing = Vec::new();
-        for o in &options {
+        for s in &options.settings {
+            match run.get_one::<String>(&setting_id(s)) {
+                Some(v) => {
+                    let v = ParamValue::Str(v.clone());
+                    launch.settings.insert(s.name.clone(), v);
+                }
+                None if s.setting.default.is_none() => missing.push(s.option.clone()),
+                None => {}
+            }
+        }
+        for o in &options.files {
             let value = run.get_one::<String>(&id(o)).cloned();
             match (value, &o.samplesheet, &o.input) {
                 (Some(v), Some(t), _) => {
@@ -502,7 +581,7 @@ pub fn parse(
             return Err(fail(format!(
                 "{} must be given. {target_name} takes:\n{}",
                 missing.join(", "),
-                describe(&options)
+                takes()
             )));
         }
     }
@@ -514,6 +593,7 @@ pub fn launch_for(launch: &LaunchArgs) -> Result<engine::resolve::Launch> {
     Ok(engine::resolve::Launch {
         inputs: launch.inputs.clone(),
         tables: launch.tables.clone(),
+        settings: launch.settings.clone(),
         base: std::env::current_dir().context("find the current folder")?,
         s3_only: launch.s3_only,
         closed: launch.closed.clone(),

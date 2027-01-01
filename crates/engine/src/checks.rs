@@ -21,6 +21,8 @@ pub struct LaunchProblem {
     pub input: Option<Name>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub samplesheet: Option<Name>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setting: Option<Name>,
     /// The key of the row a samplesheet problem is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
@@ -81,6 +83,27 @@ pub fn check_launch(
     launch: &Launch,
 ) -> Vec<LaunchProblem> {
     let mut problems = Vec::new();
+    let has = |n: &Name| launch.inputs.contains_key(n);
+    let applied = crate::settings::apply(spec, &launch.settings, has).or_else(|wrong| {
+        // The rest is checked with the settings that are right.
+        let mut right = launch.settings.clone();
+        right.retain(|n, _| {
+            spec.settings.contains_key(n) && !wrong.iter().any(|w| w.setting.as_ref() == Some(n))
+        });
+        problems.extend(wrong.into_iter().map(|w| LaunchProblem {
+            input: None,
+            samplesheet: None,
+            setting: w.setting,
+            key: None,
+            message: w.message,
+        }));
+        crate::settings::apply(spec, &right, has)
+    });
+    // Without them, which files are needed is not known.
+    let Ok(applied) = applied else {
+        return problems;
+    };
+    let spec = &applied.spec;
     // Where a launch location or the spec's own points, by name.
     let place = |given: Option<&String>, own: &Option<String>| match (given, own) {
         (Some(l), _) => Some((l.clone(), launch.base.clone())),
@@ -91,6 +114,7 @@ pub fn check_launch(
         let problem = |message: String| LaunchProblem {
             input: Some(name.clone()),
             samplesheet: None,
+            setting: None,
             key: None,
             message,
         };
@@ -115,6 +139,7 @@ pub fn check_launch(
             problems.push(LaunchProblem {
                 input: None,
                 samplesheet: Some(name.clone()),
+                setting: None,
                 key,
                 message,
             })

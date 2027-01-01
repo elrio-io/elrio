@@ -384,6 +384,8 @@ fn started(plan: &str) -> core_types::event::Event {
         approved_by: None,
         pipeline_version: None,
         results: Default::default(),
+        settings: Default::default(),
+        left_out: Default::default(),
     }
 }
 
@@ -568,6 +570,8 @@ fn reclaimed_run(db: &str) -> String {
                 approved_by: None,
                 pipeline_version: None,
                 results: Default::default(),
+                settings: Default::default(),
+                left_out: Default::default(),
             },
             Event::TaskReady {
                 step: step.clone(),
@@ -644,6 +648,8 @@ fn old_runs(db: &str) -> String {
                     approved_by: None,
                     pipeline_version: None,
                     results: Default::default(),
+                    settings: Default::default(),
+                    left_out: Default::default(),
                 },
                 Event::RunFinished {
                     status: if run == oldest {
@@ -943,6 +949,49 @@ fn serve_the_ui_fixture() {
         .unwrap(),
     )
     .unwrap();
+    // shout 1.0: settings of each type, and an optional input (§4.6).
+    std::fs::create_dir_all(catalogue.join("shout")).unwrap();
+    std::fs::write(
+        catalogue.join("shout/pipeline.json"),
+        serde_json::to_vec_pretty(&json!({
+            "scheme": 1,
+            "description": "Repeats a text, in capitals if you like.",
+            "inputs": {
+                "words": { "path": "words.txt" },
+                "note": { "optional": true, "description": "What to add at the end." }
+            },
+            "settings": {
+                "loud": { "type": "yes_no", "default": true, "description": "Use capitals." },
+                "times": { "type": "number", "default": 1, "min": 1, "max": 9 },
+                "style": { "type": "choice", "choices": ["plain", "fancy"], "default": "plain" },
+                "group": { "type": "text", "description": "Who it is for." }
+            },
+            "steps": {
+                "upper": {
+                    "env": { "process": {} },
+                    "when": { "setting": "loud", "equals": true },
+                    "command": { "argv": ["toytool", "case", "upper", "{inputs.w}", "{outputs.out}"] },
+                    "inputs": { "w": { "from": "inputs.words" } },
+                    "outputs": { "out": { "path": "out.txt" } }
+                },
+                "repeat": {
+                    "env": { "process": {} },
+                    "command": { "script": "toytool repeat {inputs.w} {settings.times} {outputs.out}; echo {settings.style} {settings.group} >> {outputs.out}" },
+                    "inputs": { "w": { "from": "steps.upper.outputs.out", "otherwise": "inputs.words" } },
+                    "outputs": { "out": { "path": "out.txt" } }
+                },
+                "signed": {
+                    "env": { "process": {} },
+                    "command": { "argv": ["toytool", "concat", "{outputs.out}", "{inputs.r}", "{inputs.note}"] },
+                    "inputs": { "r": { "from": "steps.repeat.outputs.out" }, "note": { "from": "inputs.note" } },
+                    "outputs": { "out": { "path": "out.txt" } }
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(catalogue.join("shout/words.txt"), "hello\n").unwrap();
     // fanout 2.0: the same pipeline, without the folder helper, and with a
     // report that takes the whole samplesheet.
     copy_dir(
@@ -974,6 +1023,7 @@ fn serve_the_ui_fixture() {
         ("fanout", "fanout", "1.0", None),
         ("fanout", "fanout-csv", "2.0", None),
         ("gated", "gated", "1.0", None),
+        ("shout", "shout", "1.0", None),
         ("count", "count", "1.0", Some("--no-build")),
     ] {
         let out = Command::new(&elrio)

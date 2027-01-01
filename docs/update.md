@@ -22,6 +22,9 @@ run](free-space.md), or adds a pipeline that marks an output with `"result": tru
 elrio can't show a run that was cleaned up, or a list with it in, and it can't list or start any
 pipeline once one of them has such a mark.
 
+The same goes for a pipeline that has [settings](settings.md), an optional input or an
+`otherwise`. Once one is added, an older elrio can't list or start any pipeline.
+
 **On AWS, run `elrio cloud upgrade` before you clean up runs.** It sets how long AWS keeps the
 files that a cleanup deletes: 7 days, and 90 for all others.
 

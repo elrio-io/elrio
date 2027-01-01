@@ -3751,3 +3751,103 @@ fn elrio_serve_finishes_an_interrupted_cleanup() {
     let server = sb.serve(&["--allow-launch"]);
     wait_for_cleanup(&server, "COUNT-1");
 }
+
+/// Two steps, the first of which `loud` leaves out.
+fn loud_pipeline(sb: &Sandbox) {
+    let step = |argv: Value, input: Value| {
+        json!({
+            "env": { "process": {} },
+            "command": { "argv": argv },
+            "inputs": { "w": input },
+            "outputs": { "out": { "path": "out.txt" } }
+        })
+    };
+    let mut upper = step(
+        json!(["toytool", "case", "upper", "{inputs.w}", "{outputs.out}"]),
+        json!({ "from": "inputs.words" }),
+    );
+    upper["when"] = json!({ "setting": "loud", "equals": true });
+    let mut spec = json!({
+        "scheme": 1,
+        "inputs": { "words": {} },
+        "settings": {
+            "loud": { "type": "yes_no", "default": true, "description": "Use capitals." },
+            "group": { "type": "text" }
+        },
+        "steps": {
+            "upper": upper,
+            "repeat": step(
+                json!([]),
+                json!({ "from": "steps.upper.outputs.out", "otherwise": "inputs.words" }),
+            )
+        }
+    });
+    spec["steps"]["repeat"]["command"] = json!({ "script": "echo {settings.group} > {outputs.out}; cat {inputs.w} >> {outputs.out}" });
+    sb.write_pipeline("loud", &spec);
+    sb.add("loud");
+}
+
+#[test]
+fn an_agent_chooses_settings_and_the_person_sees_them_before_saying_yes() {
+    let sb = Sandbox::new();
+    loud_pipeline(&sb);
+    let server = sb.serve(&["--allow-launch"]);
+    let mut mcp = Mcp::connect_answering(&server.url(), "claude-code", Some("accept"));
+    let listed = mcp.call("list_pipelines", json!({}));
+    assert!(listed.to_string().contains("Use capitals."), "{listed:#}");
+    let launch = |settings: Value| json!({ "pipeline": "loud", "options": { "words": sb.abs("data/words.txt") }, "settings": settings });
+    // What is wrong is an answer for the person, and nothing starts.
+    let wrong = mcp.call("preview_launch", launch(json!({ "loud": "loudly" })));
+    let problems = wrong["problems"].as_array().unwrap();
+    let said: Vec<(&str, &str)> = problems
+        .iter()
+        .map(|p| {
+            (
+                p["setting"].as_str().unwrap(),
+                p["message"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("group", "group must be chosen"),
+            ("loud", "loud must be yes or no, not \"loudly\"")
+        ]
+    );
+    let p = mcp.call(
+        "preview_launch",
+        launch(json!({ "loud": false, "group": "ctrl" })),
+    );
+    assert_eq!(p["left_out"], json!({ "upper": "loud is no" }));
+    assert_eq!(
+        p["settings"]["loud"],
+        json!({ "value": false, "default": true })
+    );
+    assert_eq!(p["steps"], json!([{ "step": "repeat", "count": 1 }]));
+    let started = mcp.call("start_launch", json!({ "preview": p["preview"] }));
+    let message = mcp.prompts[0]["message"].as_str().unwrap();
+    assert!(message.contains(", with group ctrl, loud no"), "{message}");
+    let run = started["run_id"].as_str().unwrap();
+    let chosen = server.get(&format!("/api/v1/runs/{run}")).json();
+    assert_eq!(chosen["chosen"]["group"], json!({ "value": "ctrl" }));
+    assert_eq!(chosen["left_out"], json!({ "upper": "loud is no" }));
+}
+
+#[test]
+fn a_setting_that_the_pipeline_does_not_have_is_refused_by_the_api() {
+    let sb = Sandbox::new();
+    loud_pipeline(&sb);
+    let server = sb.serve(&["--allow-launch"]);
+    let words = sb.abs("data/words.txt");
+    let a = server.post(
+        "/api/v1/launches/preview",
+        &json!({ "pipeline": "loud", "options": { "words": words }, "settings": { "lowd": true } }),
+    );
+    assert_eq!(a.status, 400);
+    assert!(
+        a.error().contains("loud has no setting lowd"),
+        "{}",
+        a.error()
+    );
+}

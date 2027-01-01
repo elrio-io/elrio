@@ -225,6 +225,16 @@
             "executor": {
               "type": "string"
             },
+            "left_out": {
+              "description": "The steps that were left out before the run started, each with\nwhy, such as \"trim is no\".",
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                  "type": "string"
+                }
+              }
+            },
             "pipeline": {
               "description": "The supported pipeline the run was launched as, if any\n(ARCHITECTURE.md §17). Absent in older histories.",
               "anyOf": [
@@ -282,6 +292,16 @@
               "patternProperties": {
                 "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
                   "type": "string"
+                }
+              }
+            },
+            "settings": {
+              "description": "Every setting, the defaults included (ARCHITECTURE.md §4.6).\nAbsent for a pipeline without any, and in older histories.",
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                  "$ref": "#/$defs/SettingUsed"
                 }
               }
             },
@@ -1698,6 +1718,21 @@
       "type": "string",
       "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"
     },
+    "ParamValue": {
+      "description": "A param value. Floats are deliberately unsupported (ARCHITECTURE.md §3.2):\npass decimals as strings.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer",
+          "format": "int64"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "PipelineCode": {
       "description": "A pipeline's code, such as RNASEQ.",
       "type": "string",
@@ -2103,6 +2138,29 @@
             "steps"
           ]
         }
+      ]
+    },
+    "SettingUsed": {
+      "description": "A setting that a run had, and the pipeline's own value for it.",
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "Absent when the pipeline has none, so that a person had to choose.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParamValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "$ref": "#/$defs/ParamValue"
+        }
+      },
+      "required": [
+        "value"
       ]
     },
     "SkipReason": {

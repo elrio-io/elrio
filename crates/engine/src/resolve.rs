@@ -106,6 +106,8 @@ pub struct Launch {
     pub inputs: BTreeMap<Name, String>,
     /// Samplesheet locations, by table name.
     pub tables: BTreeMap<Name, String>,
+    /// The settings that someone chose; the others have their defaults.
+    pub settings: BTreeMap<Name, ParamValue>,
     /// The folder relative launch locations are resolved against: where the
     /// launch was made, not the spec's folder.
     pub base: PathBuf,
@@ -419,6 +421,18 @@ pub fn resolve_launch(
     if spec.scheme != SPEC_SCHEME {
         return Err(ResolveError::UnsupportedScheme(spec.scheme));
     }
+    let crate::settings::Applied {
+        spec,
+        settings,
+        defaults,
+        left_out,
+    } = crate::settings::apply(spec, &launch.settings, |n| launch.inputs.contains_key(n)).map_err(
+        |problems| ResolveError::Launch {
+            problems: problems.into_iter().map(|p| p.message).collect(),
+            has: format!("settings: {}", crate::settings::names(spec)),
+        },
+    )?;
+    let spec = &spec;
     check_launch(spec, launch)?;
     if launch.s3_only
         && let Some((name, l)) = launch.inputs.iter().find(|(_, l)| !l.starts_with("s3://"))
@@ -594,6 +608,7 @@ pub fn resolve_launch(
         sources,
         tables,
         steps,
+        settings,
         later: crate::made::makes_tables(spec).then(|| {
             Box::new(Later {
                 spec: crate::made::unlocated(spec),
@@ -612,6 +627,8 @@ pub fn resolve_launch(
         pipeline: spec.pipeline.clone(),
         samplesheets,
         pipeline_version: None,
+        defaults,
+        left_out,
         results: marked_results(spec),
     })
 }
@@ -1151,6 +1168,7 @@ pub(crate) fn expand(
     };
     let mut out = step.clone();
     if let Some(variants) = &step.variants {
+        // One that goes by a setting was chosen before (`crate::settings`).
         let col = variants.by.strip_prefix("row.").ok_or_else(|| {
             invalid(format!(
                 "variants.by must be `row.<column>`, got {:?}",
@@ -1223,6 +1241,25 @@ fn substitute(
     row: Option<&TaskRow>,
     escape: bool,
 ) -> Result<String, String> {
+    fill(s, escape, |inner| {
+        Ok(if inner == "key" {
+            Some(key.ok_or("uses {key} but has no for_each")?.to_string())
+        } else if let Some(col) = inner.strip_prefix("row.") {
+            Some(row_value(row, col)?)
+        } else {
+            None
+        })
+    })
+}
+
+/// Replaces each `{name}` in `s` that `value` has a value for, and keeps the
+/// others. In a command (`escape`), `{{` is a brace, and braces in a value
+/// are written that way.
+pub(crate) fn fill(
+    s: &str,
+    escape: bool,
+    mut value: impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = s;
     while let Some(start) = rest.find('{') {
@@ -1237,15 +1274,7 @@ fn substitute(
             out.push_str(after);
             return Ok(out);
         };
-        let inner = &after[1..end];
-        let value = if inner == "key" {
-            Some(key.ok_or("uses {key} but has no for_each")?.to_string())
-        } else if let Some(col) = inner.strip_prefix("row.") {
-            Some(row_value(row, col)?)
-        } else {
-            None
-        };
-        match value {
+        match value(&after[1..end])? {
             Some(v) if escape => out.push_str(&v.replace('{', "{{").replace('}', "}}")),
             Some(v) => out.push_str(&v),
             None => out.push_str(&after[..=end]),
@@ -1299,10 +1328,10 @@ fn resolve_instance(
             .flat_map(|i| i.items.iter().map(|it| &it.stage_as)),
     )?;
 
-    let when = match &step.when {
+    let when = match step.gate() {
         None => None,
         Some(gate) => Some(ResolvedGate {
-            decision: deciding_task(spec, inst, instances, gate)?,
+            decision: deciding_task(spec, inst, instances, &gate)?,
             equals: gate.equals.clone(),
         }),
     };
@@ -1535,6 +1564,7 @@ pub(crate) fn deciding_task(
         },
         stage_as: None,
         optional: false,
+        otherwise: None,
         matching: Vec::new(),
         only: BTreeMap::new(),
     };

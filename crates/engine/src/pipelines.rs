@@ -27,6 +27,8 @@ pub enum PipelineError {
         with: String,
         what: &'static str,
     },
+    #[error("{0}")]
+    Settings(String),
 }
 
 /// A target that is a pipeline's name rather than a file: no `/`, `\` or `.`.
@@ -58,8 +60,12 @@ pub struct LaunchOption {
     pub samplesheet: Option<Name>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Name>,
-    /// True when the spec gives no location of its own.
+    /// True when the spec gives no location of its own, and no run starts
+    /// without one.
     pub must_be_given: bool,
+    /// A run may go without it (ARCHITECTURE.md §4.6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
     /// What it is, if the pipeline says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -73,6 +79,17 @@ pub struct LaunchOption {
     /// For a samplesheet: its columns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub columns: Vec<crate::sheets::SheetColumn>,
+}
+
+/// A setting that a launch may choose (ARCHITECTURE.md §4.6).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LaunchSetting {
+    /// Its name, as the pipeline and the API have it.
+    pub name: Name,
+    /// As typed, such as `--min-length`.
+    pub option: String,
+    #[serde(flatten)]
+    pub setting: core_types::spec::SpecSetting,
 }
 
 /// A pipeline in the catalogue, as `elrio pipelines` lists it.
@@ -100,6 +117,9 @@ pub struct VersionListing {
     pub added_ms: i64,
     pub added_by: core_types::reuse::Actor,
     pub options: Vec<LaunchOption>,
+    /// The settings that a launch may choose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<LaunchSetting>,
     pub error: Option<String>,
 }
 
@@ -122,9 +142,13 @@ pub fn listing(
     };
     let mut out: Vec<PipelineListing> = Vec::new();
     for e in entries {
-        let (options, error) = match launch_options(&e.spec, reserved) {
-            Ok(o) => (o, None),
-            Err(err) => (Vec::new(), Some(err.to_string())),
+        let read = launch_options(&e.spec, reserved).and_then(|options| {
+            let settings = launch_settings(&e.spec, &options, reserved)?;
+            Ok((options, settings))
+        });
+        let (options, settings, error) = match read {
+            Ok((options, settings)) => (options, settings, None),
+            Err(err) => (Vec::new(), Vec::new(), Some(err.to_string())),
         };
         let v = VersionListing {
             version: e.version.clone(),
@@ -136,6 +160,7 @@ pub fn listing(
             added_ms: e.added_ms,
             added_by: e.added_by.clone(),
             options,
+            settings,
             error,
         };
         match out.iter_mut().find(|p| p.name == e.name.as_str()) {
@@ -186,6 +211,7 @@ pub fn launch_options(spec: &Spec, reserved: &[&str]) -> Result<Vec<LaunchOption
             samplesheet: Some(name.clone()),
             input: None,
             must_be_given: table.path.is_none(),
+            optional: false,
             description: shown(table.description.as_deref()),
             default: table.path.clone(),
             from_folder: table.from_folder,
@@ -197,7 +223,8 @@ pub fn launch_options(spec: &Spec, reserved: &[&str]) -> Result<Vec<LaunchOption
             option: flag(name),
             samplesheet: None,
             input: Some(name.clone()),
-            must_be_given: input.path.is_none(),
+            must_be_given: input.path.is_none() && !input.optional,
+            optional: input.optional,
             description: shown(input.description.as_deref()),
             default: input.path.clone(),
             from_folder: None,
@@ -231,6 +258,49 @@ pub fn launch_options(spec: &Spec, reserved: &[&str]) -> Result<Vec<LaunchOption
         }
     }
     Ok(options)
+}
+
+/// The settings a launch of `spec` may choose. Fails if the pipeline's are
+/// wrong, or one would share its option with `options` or `reserved`.
+pub fn launch_settings(
+    spec: &Spec,
+    options: &[LaunchOption],
+    reserved: &[&str],
+) -> Result<Vec<LaunchSetting>, PipelineError> {
+    if let Some(wrong) = crate::settings::wrong_settings(spec) {
+        return Err(PipelineError::Settings(wrong));
+    }
+    let mut out: Vec<LaunchSetting> = Vec::new();
+    for (name, setting) in &spec.settings {
+        let option = format!("--{}", name.as_str().replace('_', "-"));
+        let with = if reserved.contains(&option.trim_start_matches('-')) {
+            Some(format!("elrio's own option {option}"))
+        } else if let Some(o) = options.iter().find(|o| o.option == option) {
+            let of = o.input.as_ref().or(o.samplesheet.as_ref());
+            Some(format!(
+                "the option for {}",
+                of.map_or_else(String::new, ToString::to_string)
+            ))
+        } else {
+            let same = out.iter().find(|s| s.option == option);
+            same.map(|s| format!("the option for setting {}", s.name))
+        };
+        if let Some(with) = with {
+            return Err(PipelineError::OptionClash {
+                option,
+                with,
+                what: "setting",
+            });
+        }
+        let mut setting = setting.clone();
+        setting.description = shown(setting.description.as_deref());
+        out.push(LaunchSetting {
+            name: name.clone(),
+            option,
+            setting,
+        });
+    }
+    Ok(out)
 }
 
 /// A catalogue version with its graph of steps
@@ -275,6 +345,13 @@ pub struct GraphNode {
     /// What picks between a step's variants, such as `row.mode`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variants_by: Option<String>,
+    /// The settings that a step needs to run at all, such as "trim is yes"
+    /// (ARCHITECTURE.md §4.6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only_if: Vec<String>,
+    /// A run may go without this input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
     /// A step's container image, as the spec names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
@@ -364,6 +441,14 @@ fn commands(step: &core_types::spec::SpecStep) -> Vec<StepCommand> {
     shared.chain(own).collect()
 }
 
+/// What an input takes: its `from`, and what it takes otherwise.
+fn sources_of<'a>(
+    (name, input): (&'a Name, &'a core_types::spec::StepInput),
+) -> impl Iterator<Item = (&'a Name, &'a core_types::spec::InputRef)> {
+    let all = std::iter::once(&input.from).chain(&input.otherwise);
+    all.map(move |from| (name, from))
+}
+
 /// The graph of a pipeline's steps, from its spec alone: no samplesheet is
 /// read, so a step run once per sample is one node.
 pub fn graph(spec: &Spec) -> PipelineGraph {
@@ -380,13 +465,18 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
         kind,
         for_each: None,
         variants_by: None,
+        only_if: Vec::new(),
+        optional: false,
         image: None,
         resources: None,
         outputs: Vec::new(),
         commands: Vec::new(),
     };
-    for name in spec.inputs.keys() {
-        nodes.push(plain(format!("inputs.{name}"), name, NodeKind::Input));
+    for (name, input) in &spec.inputs {
+        nodes.push(GraphNode {
+            optional: input.optional,
+            ..plain(format!("inputs.{name}"), name, NodeKind::Input)
+        });
     }
     for name in spec.tables.keys() {
         nodes.push(plain(format!("tables.{name}"), name, NodeKind::Table));
@@ -395,10 +485,9 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
     for (name, step) in &spec.steps {
         let to = format!("steps.{name}");
         let mut outputs: Vec<Name> = step.outputs.keys().cloned().collect();
-        let mut inputs: Vec<(&Name, &InputRef)> =
-            step.inputs.iter().map(|(n, i)| (n, &i.from)).collect();
+        let mut inputs: Vec<(&Name, &InputRef)> = step.inputs.iter().flat_map(sources_of).collect();
         for case in step.variants.iter().flat_map(|v| v.cases.values()) {
-            inputs.extend(case.inputs.iter().map(|(n, i)| (n, &i.from)));
+            inputs.extend(case.inputs.iter().flat_map(sources_of));
             outputs.extend(case.outputs.keys().cloned());
         }
         outputs.sort();
@@ -469,7 +558,7 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
             }
         }
         mine.sort_by(|a, b| a.from.cmp(&b.from));
-        if let Some(gate) = &step.when {
+        if let Some(gate) = step.gate() {
             mine.push(GraphEdge {
                 from: format!("steps.{}", gate.decision),
                 to: to.clone(),
@@ -491,6 +580,16 @@ pub fn graph(spec: &Spec) -> PipelineGraph {
                 TableRef::Sheet(name) | TableRef::Made { output: name, .. } => name.clone(),
             }),
             variants_by: step.variants.as_ref().map(|v| v.by.clone()),
+            only_if: step
+                .when
+                .iter()
+                .flat_map(|w| w.all())
+                .filter_map(|c| {
+                    let value = crate::settings::words(&c.equals);
+                    Some(format!("{} is {value}", c.setting.as_ref()?))
+                })
+                .collect(),
+            optional: false,
             image: match &step.env {
                 SpecEnv::Container { image } => Some(image.clone()),
                 SpecEnv::Pixi(folder) => Some(format!("built from {folder}/pixi.lock")),

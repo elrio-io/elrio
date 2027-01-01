@@ -74,6 +74,7 @@ function Details({ graph, step }: { graph: Graph; step: GraphNode }) {
             Runs only if {graph.nodes.find((n) => n.id === gate.from)?.name} decided {gate.equals}.
           </p>
         )}
+        {!!step.only_if?.length && <p data-field="only-if">Runs only if {step.only_if.join(" and ")}.</p>}
         {step.variants_by && (
           <p>
             Variants chosen by <Mono>{step.variants_by}</Mono>.
@@ -153,6 +154,7 @@ export function StepsBox({
       <>
         {looks?.[name] && <span className={TONE_TEXT[looks[name].tone]}> · {looks[name].words}</span>}
         {s?.for_each && <span> · once per row of {s.for_each}</span>}
+        {!!s?.only_if?.length && <span> · only if {s.only_if.join(" and ")}</span>}
         {runsAfter && <span className="text-muted"> · after {runsAfter}</span>}
       </>
     );

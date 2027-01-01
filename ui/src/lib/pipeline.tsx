@@ -1,6 +1,6 @@
 // Plain words for a pipeline's graph of steps.
 import type { GraphEdge, GraphNode, PipelineGraph } from "../api/client";
-import type { PipelineSource, SheetColumn } from "../api/types";
+import type { LaunchSetting, ParamValue, PipelineSource, SheetColumn } from "../api/types";
 import { megabytes } from "./format";
 
 /** A version's page. */
@@ -27,6 +27,23 @@ export function holds(c: SheetColumn, local: boolean): string {
   return choices.length === 1 ? choices[0]! : `${choices.slice(0, -1).join(", ")} or ${choices[choices.length - 1]}`;
 }
 
+/** A setting's value, such as `yes`, `3` or `broad`. */
+export const settingWords = (v: ParamValue): string => (v === true ? "yes" : v === false ? "no" : v === "" ? "nothing" : String(v));
+
+/** What a setting can be, such as "A whole number from 1 to 9". */
+export function takes(s: LaunchSetting): string {
+  if (s.type === "yes_no") return "Yes or no";
+  if (s.type === "text") return "Text";
+  if (s.type === "choice") {
+    const all = s.choices ?? [];
+    return all.length > 1 ? `${all.slice(0, -1).join(", ")} or ${all[all.length - 1]}` : all.join("");
+  }
+  const [min, max] = [s.min ?? undefined, s.max ?? undefined];
+  if (min !== undefined && max !== undefined) return `A whole number from ${min} to ${max}`;
+  if (min !== undefined) return `A whole number, ${min} or more`;
+  return max !== undefined ? `A whole number, ${max} or less` : "A whole number";
+}
+
 /** What an arrow's label says; nothing for a plain one. */
 export function linkWords(e: GraphEdge): string {
   switch (e.kind) {
@@ -47,11 +64,12 @@ export function linkWords(e: GraphEdge): string {
 
 /** The second line of a node's box. */
 export function nodeNote(n: GraphNode): string {
-  if (n.kind === "input") return "input";
+  if (n.kind === "input") return n.optional ? "optional input" : "input";
   if (n.kind === "table") return "table";
   const parts: string[] = [];
   if (n.kind === "decision") parts.push("decision");
   if (n.for_each) parts.push("per row");
+  if (n.only_if?.length) parts.push(`if ${n.only_if.join(" and ")}`);
   return parts.join(", ");
 }
 

@@ -1385,6 +1385,16 @@
               "executor": {
                 "type": "string"
               },
+              "left_out": {
+                "additionalProperties": false,
+                "description": "The steps that were left out before the run started, each with\nwhy, such as \"trim is no\".",
+                "patternProperties": {
+                  "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
               "pipeline": {
                 "anyOf": [
                   {
@@ -1441,6 +1451,16 @@
                 "patternProperties": {
                   "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
                     "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "settings": {
+                "additionalProperties": false,
+                "description": "Every setting, the defaults included (ARCHITECTURE.md §4.6).\nAbsent for a pipeline without any, and in older histories.",
+                "patternProperties": {
+                  "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                    "$ref": "#/components/schemas/SettingUsed"
                   }
                 },
                 "type": "object"
@@ -3095,6 +3115,17 @@
           "name": {
             "$ref": "#/components/schemas/Name"
           },
+          "only_if": {
+            "description": "The settings that a step needs to run at all, such as \"trim is yes\"\n(ARCHITECTURE.md §4.6).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "optional": {
+            "description": "A run may go without this input.",
+            "type": "boolean"
+          },
           "outputs": {
             "description": "A step's outputs, by name.",
             "items": {
@@ -3434,12 +3465,16 @@
             ]
           },
           "must_be_given": {
-            "description": "True when the spec gives no location of its own.",
+            "description": "True when the spec gives no location of its own, and no run starts\nwithout one.",
             "type": "boolean"
           },
           "option": {
             "description": "As typed, such as `--genome`.",
             "type": "string"
+          },
+          "optional": {
+            "description": "A run may go without it (ARCHITECTURE.md §4.6).",
+            "type": "boolean"
           },
           "samplesheet": {
             "anyOf": [
@@ -3498,6 +3533,16 @@
             "description": "Each table's keys, one per task of a step that runs per row.",
             "type": "object"
           },
+          "left_out": {
+            "additionalProperties": false,
+            "description": "The steps that would not run, each with why, such as \"trim is no\".",
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "pipeline": {
             "type": "string"
           },
@@ -3540,6 +3585,16 @@
               }
             ],
             "description": "What would be reused, when reuse options were given."
+          },
+          "settings": {
+            "additionalProperties": false,
+            "description": "Every setting, with the defaults.",
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                "$ref": "#/components/schemas/SettingUsed"
+              }
+            },
+            "type": "object"
           },
           "steps": {
             "description": "Each step, with how many times it would run (once per sample for a\nstep that runs per sample).",
@@ -3607,6 +3662,16 @@
             "type": "string"
           },
           "samplesheet": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Name"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "setting": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/Name"
@@ -3689,6 +3754,13 @@
               }
             ]
           },
+          "settings": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ParamValue"
+            },
+            "description": "The settings to choose, by name, such as `peaks` (ARCHITECTURE.md\n§4.6). The others have their defaults.",
+            "type": "object"
+          },
           "tables": {
             "additionalProperties": {
               "type": "string"
@@ -3706,6 +3778,69 @@
         },
         "required": [
           "pipeline"
+        ],
+        "type": "object"
+      },
+      "LaunchSetting": {
+        "description": "A setting that a launch may choose (ARCHITECTURE.md §4.6).",
+        "properties": {
+          "choices": {
+            "description": "The values of a `choice`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParamValue"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its value when nobody chooses one. Without it, the person must."
+          },
+          "description": {
+            "description": "What it does, for the people who choose it. Not part of the plan.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max": {
+            "description": "The largest value of a `number`.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min": {
+            "description": "The smallest value of a `number`.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name",
+            "description": "Its name, as the pipeline and the API have it."
+          },
+          "option": {
+            "description": "As typed, such as `--min-length`.",
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SettingType"
+          }
+        },
+        "required": [
+          "name",
+          "option",
+          "type"
         ],
         "type": "object"
       },
@@ -4767,6 +4902,13 @@
           },
           "retired": {
             "type": "boolean"
+          },
+          "settings": {
+            "description": "The settings that a launch may choose.",
+            "items": {
+              "$ref": "#/components/schemas/LaunchSetting"
+            },
+            "type": "array"
           },
           "source": {
             "$ref": "#/components/schemas/PipelineSource"
@@ -5944,6 +6086,16 @@
             },
             "type": "object"
           },
+          "settings": {
+            "additionalProperties": false,
+            "description": "The pipeline's settings that are not the same in both (ARCHITECTURE.md\n§4.6).",
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                "$ref": "#/components/schemas/SettingComparison"
+              }
+            },
+            "type": "object"
+          },
           "steps": {
             "additionalProperties": false,
             "patternProperties": {
@@ -6603,6 +6755,16 @@
             ],
             "description": "Who agreed to it, when an agent asked (ARCHITECTURE.md §15.1)."
           },
+          "chosen": {
+            "additionalProperties": false,
+            "description": "The pipeline's settings, as chosen when the run started, with the\ndefaults (ARCHITECTURE.md §4.6). Empty for a pipeline without any.",
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                "$ref": "#/components/schemas/SettingUsed"
+              }
+            },
+            "type": "object"
+          },
           "cleanup": {
             "anyOf": [
               {
@@ -6648,6 +6810,16 @@
               "number",
               "null"
             ]
+          },
+          "left_out": {
+            "additionalProperties": false,
+            "description": "The steps that were left out before it started, each with why, such\nas \"trim is no\".",
+            "patternProperties": {
+              "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                "type": "string"
+              }
+            },
+            "type": "object"
           },
           "lost": {
             "anyOf": [
@@ -6979,6 +7151,79 @@
             "type": "object"
           }
         ]
+      },
+      "SettingComparison": {
+        "description": "A setting as each run had it; absent in one whose pipeline lacks it.",
+        "properties": {
+          "a": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParamValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "b": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParamValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "SettingType": {
+        "oneOf": [
+          {
+            "const": "choice",
+            "description": "One of `choices`.",
+            "type": "string"
+          },
+          {
+            "const": "number",
+            "description": "A whole number. Write a decimal as text.",
+            "type": "string"
+          },
+          {
+            "const": "text",
+            "description": "Letters, digits, spaces and a few marks that no shell acts on.",
+            "type": "string"
+          },
+          {
+            "const": "yes_no",
+            "description": "`true` or `false`.",
+            "type": "string"
+          }
+        ]
+      },
+      "SettingUsed": {
+        "description": "A setting that a run had, and the pipeline's own value for it.",
+        "properties": {
+          "default": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ParamValue"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent when the pipeline has none, so that a person had to choose."
+          },
+          "value": {
+            "$ref": "#/components/schemas/ParamValue"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "type": "object"
       },
       "SheetColumn": {
         "description": "One column of a samplesheet.",
@@ -8212,6 +8457,13 @@
           },
           "retired": {
             "type": "boolean"
+          },
+          "settings": {
+            "description": "The settings that a launch may choose.",
+            "items": {
+              "$ref": "#/components/schemas/LaunchSetting"
+            },
+            "type": "array"
           },
           "source": {
             "$ref": "#/components/schemas/PipelineSource"

@@ -47,14 +47,19 @@ A sample that was sequenced over several lanes gets several rows with the same n
 ## 3. Give it the other files
 
 The next step asks for anything else the pipeline reads, such as a reference genome. If a
-file says "Leave empty to use the pipeline's own", you can skip it.
+file says "Leave empty to use the pipeline's own", or that it is optional, you can skip it.
+
+Some pipelines also have **Settings**, such as the shortest read to keep. They are filled in
+with the pipeline's own values, so change only what you need. One that says "Required" has
+no value until you choose it.
 
 ## 4. Check it
 
 elrio now looks at every file. If one is missing, empty or listed twice, it tells you
 which, and nothing starts until you fix it.
 
-Then it shows your samples and how many times each step will run. **Read the list of
+Then it shows your samples, how many times each step will run, and the steps that your
+settings leave out. **Read the list of
 samples.** elrio can't tell if two samples have swapped names, or if a sample is in the
 wrong group.
 
@@ -76,6 +81,6 @@ out why](failed-runs.md).
 
 ## Run it again
 
-**Run again**, on the page of a finished run, opens the form with the same files filled
-in. It is the quickest way to correct one mistake in a samplesheet. The new run repeats
+**Run again**, on the page of a finished run, opens the form with the same files and
+settings filled in. It is the quickest way to correct one mistake in a samplesheet. The new run repeats
 every step.

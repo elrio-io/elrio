@@ -30,6 +30,10 @@ pub struct Plan {
     /// Parsed tables (samplesheets), so the plan hash covers every value.
     pub tables: BTreeMap<Name, ResolvedTable>,
     pub steps: BTreeMap<StepId, ResolvedStep>,
+    /// The value of every setting, the defaults included (ARCHITECTURE.md
+    /// §4.6). Absent, and absent from the hash, for a pipeline without any.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<Name, ParamValue>,
     /// What is planned while the run goes on, from tables that its steps
     /// make (ARCHITECTURE.md §4.5). Absent, and absent from the hash, when
     /// no step makes one.
@@ -41,7 +45,7 @@ pub struct Plan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Later {
-    /// The whole spec, without what never enters a plan: paths,
+    /// The spec for the chosen settings, without what never enters a plan: paths,
     /// descriptions, `accepts`, resources and image names.
     pub spec: Spec,
     /// The steps planned later, each with its pinned environment.
@@ -242,6 +246,13 @@ pub struct Lockfile {
     /// `s3://` URL. Not hashed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub samplesheets: BTreeMap<Name, String>,
+    /// The defaults of the plan's settings that have one. Not hashed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub defaults: BTreeMap<Name, ParamValue>,
+    /// The steps that the settings, or an optional file that nobody gave,
+    /// leave out, each with why, such as "trim is no". Not hashed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left_out: BTreeMap<Name, String>,
     /// Exactly which pipeline this plan came from: its catalogue version or
     /// snapshot, and where that was taken from. Not hashed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -262,6 +273,19 @@ impl Lockfile {
             .iter()
             .map(|(id, s)| (id.clone(), &s.env))
             .chain(later.map(|(name, env)| (StepId::from(name.clone()), env)))
+    }
+
+    /// Every setting of the plan, with the pipeline's own value for it.
+    pub fn settings_used(&self) -> BTreeMap<Name, crate::event::SettingUsed> {
+        let all = self.plan.settings.iter();
+        all.map(|(name, value)| {
+            let used = crate::event::SettingUsed {
+                value: value.clone(),
+                default: self.defaults.get(name).cloned(),
+            };
+            (name.clone(), used)
+        })
+        .collect()
     }
 
     /// What `of` holds for a task: its own entry, or the one of its step,

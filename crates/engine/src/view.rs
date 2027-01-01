@@ -664,6 +664,14 @@ pub struct RunView {
     /// every task of the step is null.
     #[serde(default)]
     pub settings: BTreeMap<String, BTreeMap<String, Option<ParamValue>>>,
+    /// The pipeline's settings, as chosen when the run started, with the
+    /// defaults (ARCHITECTURE.md §4.6). Empty for a pipeline without any.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub chosen: BTreeMap<core_types::Name, core_types::event::SettingUsed>,
+    /// The steps that were left out before it started, each with why, such
+    /// as "trim is no".
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left_out: BTreeMap<core_types::Name, String>,
 }
 
 impl RunView {
@@ -938,6 +946,8 @@ impl RunFold {
                 samplesheets: BTreeMap::new(),
                 sources: Vec::new(),
                 settings: BTreeMap::new(),
+                chosen: BTreeMap::new(),
+                left_out: BTreeMap::new(),
             },
             states: BTreeMap::new(),
             step_of: BTreeMap::new(),
@@ -979,9 +989,13 @@ impl RunFold {
                 pipeline_version,
                 samplesheets,
                 results,
+                settings,
+                left_out,
                 ..
             } => {
                 v.marked = names(results);
+                v.chosen = settings.clone();
+                v.left_out = left_out.clone();
                 v.samplesheets = samplesheets
                     .iter()
                     .map(|(k, l)| (k.to_string(), l.clone()))
