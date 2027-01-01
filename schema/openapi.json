@@ -6523,6 +6523,13 @@
           },
           "name": {
             "$ref": "#/components/schemas/Name"
+          },
+          "prefill": {
+            "description": "What a form fills in for every row, for the person to check.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

@@ -228,6 +228,40 @@ async fn a_misspelt_status_is_refused_where_the_pipeline_says_what_it_accepts() 
 }
 
 #[tokio::test]
+async fn a_form_may_start_a_column_with_a_value_the_pipeline_accepts() {
+    let env = Env::new().await;
+    let plain = env.lock(&env.spec()).unwrap();
+    let mut spec = env.spec();
+    spec["tables"]["samples"]["accepts"] = json!({ "status": ["0", "1"] });
+    spec["tables"]["samples"]["prefill"] = json!({ "status": "1" });
+    // Only the form uses it: earlier runs can still be reused.
+    assert_eq!(env.lock(&spec).unwrap().plan_hash, plain.plan_hash);
+
+    // A samplesheet's own empty cell is still refused.
+    let csv = std::fs::read_to_string(env.path("samples.csv")).unwrap();
+    env.write("samples.csv", &csv.replace("P2,1,T2", "P2,,T2"));
+    let err = env.refused(&spec);
+    assert!(err.contains("T2 has no status on line 6"), "{err}");
+
+    // A misspelled column or value would leave the form without its start.
+    env.write("samples.csv", &csv);
+    for (prefill, why) in [
+        (
+            json!({ "status": "2" }),
+            "prefill: status starts with \"2\", which accepts doesn't list",
+        ),
+        (
+            json!({ "stauts": "1" }),
+            "prefill: accepts doesn't list stauts",
+        ),
+    ] {
+        spec["tables"]["samples"]["prefill"] = prefill;
+        let err = env.refused(&spec);
+        assert!(err.contains(why), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn a_column_that_differs_between_a_samples_lanes_cannot_be_read_once_per_sample() {
     let env = Env::new().await;
     let mut spec = env.spec();

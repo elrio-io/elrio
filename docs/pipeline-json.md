@@ -54,6 +54,7 @@ can't start with a digit.
 | `description` | | What the table lists, for the people who fill it in |
 | `files` | | The columns that name files. A path starts from the table's own folder |
 | `accepts` | | The only values a column may have |
+| `prefill` | | The value that the web form fills in for a column in every row, when it builds the table from a folder. It must be one that `accepts` lists, such as `"prefill": { "strandedness": "auto" }` |
 | `from_folder` | | `"fastq"` lets the web form fill in the table from a folder of FASTQ files |
 | `columns` | | Extra columns that elrio works out. See below |
 

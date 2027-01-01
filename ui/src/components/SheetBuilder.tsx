@@ -136,7 +136,9 @@ export function SheetBuilder({
     try {
       const built = await tableFromFolder(pipeline, option, location);
       if (gone.current) return;
-      onChange({ built, rows: built.rows.map((r) => ({ id: r.files.join("|"), key: r.key, files: r.files, values: {} })) });
+      // What the pipeline says a column starts with; any other starts empty.
+      const values = Object.fromEntries(built.columns.flatMap((c) => (c.prefill ? [[c.name, c.prefill]] : [])));
+      onChange({ built, rows: built.rows.map((r) => ({ id: r.files.join("|"), key: r.key, files: r.files, values })) });
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)));
     } finally {

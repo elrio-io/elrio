@@ -85,7 +85,9 @@ An input without a `path`, like this one, has to be given for every run. That is
 a genome or an annotation, where a default could be the wrong one.
 
 If the samplesheet lists FASTQ files, add `"from_folder": "fastq"` to the table. The form
-then offers to fill it in from a folder.
+then offers to fill it in from a folder. [`prefill`](pipeline-json.md#tables) gives the other
+columns a value to start with. Use it only where the value is safe for every sample, such
+as `auto`, because people may not change it.
 
 ## Give the server a key to a private repository
 

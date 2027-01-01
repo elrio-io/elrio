@@ -2087,7 +2087,12 @@ samplesheet's columns: its key, its file columns, then every other column
 the spec reads (an input `from` or variant `by` `row.<name>`, `{row.<name>}`
 where it is filled in, `per`, `where` and `match`, and the columns derived
 columns read) or lists in `accepts`, with `choices` from `accepts`, or else
-when a one-column `lookup` limits it to its map's keys. `pair(files, file_columns)` turns an S3 folder's FASTQ files
+when a one-column `lookup` limits it to its map's keys. `TableSpec.prefill`
+(`{column: value}`, optional) gives the value that the form starts each built
+row with, as the column's `prefill`. It must be one of the column's `accepts`,
+so that a misspelling is refused, and like `accepts` it is not part of the
+plan. Without it nothing is filled in, because a wrong guess can give wrong
+results without an error. A samplesheet's own empty cell is never filled in. `pair(files, file_columns)` turns an S3 folder's FASTQ files
 (`.fastq`, `.fq`, either gzipped) into rows. A name ends, before its
 extension, in an optional `_001`, then `_R1`/`_R2` or `_1`/`_2`; what is
 left, without a trailing lane (`_L` and three digits) and sample number

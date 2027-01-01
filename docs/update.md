@@ -25,8 +25,8 @@ someone starts meanwhile begin when it is done.
 **Update every computer and server that shares a database** before anyone does one of these,
 because 0.3.0 and older can't read the result:
 
-- Adds a pipeline that has a `description` or uses `"from": "tables.…"`. The older elrio
-  can't list or start any pipeline.
+- Adds a pipeline that has a `description` or a `prefill`, or uses `"from": "tables.…"`. The
+  older elrio can't list or start any pipeline.
 - Adds or runs a pipeline that has a step that makes a [table for later
   steps](repeat-a-step.md#for-each-thing-that-an-earlier-step-finds). The older elrio can't
   list or start any pipeline, or show that run.

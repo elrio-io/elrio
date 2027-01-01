@@ -328,6 +328,32 @@ test("one_control_sets_a_column_for_every_sample", async ({ page }) => {
   await expect(rows.nth(4).getByLabel("strandedness", { exact: true })).toHaveValue("reverse");
 });
 
+test("a_column_starts_with_the_value_its_pipeline_gives", async ({ page }) => {
+  // As a pipeline whose table has "prefill": { "mode": "lower" } answers.
+  await page.route("**/api/v1/tables/from-folder?*", async (route) => {
+    const response = await route.fetch();
+    const built = (await response.json()) as { columns: { name: string }[] };
+    const columns = built.columns.map((c) => (c.name === "mode" ? { ...c, prefill: "lower" } : c));
+    await route.fulfill({ response, json: { ...built, columns } });
+  });
+  await page.goto("/pipelines/fanout/1.0/start");
+  await build(page, `${fixture().s3}fastq/`);
+  const sheet = field(page, "samplesheet");
+  const rows = sheet.locator("[data-row]");
+  await expect(rows).toHaveCount(2);
+  for (const i of [0, 1]) await expect(rows.nth(i).getByLabel("mode", { exact: true })).toHaveValue("lower");
+  await expect(sheet.locator('[data-field="missing"]')).toHaveText("Every row has a mode");
+  // The person can still choose another.
+  await rows.nth(0).getByLabel("mode", { exact: true }).selectOption("upper");
+  await next(page).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Inputs");
+  const asked = page.waitForRequest("**/api/v1/launches/preview");
+  await next(page).click();
+  const sent = (await asked).postDataJSON() as { tables: Record<string, string> };
+  const lines = sent.tables.samplesheet!.trim().split("\n").slice(1);
+  expect(lines.map((l) => l.split(",").pop())).toEqual(["upper", "lower"]);
+});
+
 test("next_waits_until_nothing_is_missing", async ({ page }) => {
   await page.goto("/pipelines/fanout/1.0/start");
   await build(page, `${fixture().s3}fastq/`);
