@@ -183,13 +183,13 @@ impl engine::results::Files for Server {
             Ok(Err(why)) => {
                 return Err(Unread {
                     may_pass: true,
-                    source: self.away(&why).into(),
+                    why: self.away(&why).into(),
                 });
             }
             Err(e) => {
                 return Err(Unread {
                     may_pass: false,
-                    source: e.into(),
+                    why: e.into(),
                 });
             }
         };
@@ -630,5 +630,33 @@ mod tests {
             url.as_str(),
             "https://elrio.example.com/api/v1/runs/R-1/steps/count/a%2Fb%3Fc/log"
         );
+    }
+
+    /// A server that gives each of `answers` once, and then is gone.
+    fn answering(answers: &'static [&'static str]) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for status in answers {
+                let (mut c, _) = listener.accept().unwrap();
+                let _ = c.read(&mut [0; 4096]);
+                let head = "connection: close\r\ncontent-length: 2";
+                write!(c, "HTTP/1.1 {status}\r\n{head}\r\n\r\n{{}}").unwrap();
+            }
+        });
+        at
+    }
+
+    #[tokio::test]
+    async fn a_file_is_asked_for_again_when_the_server_is_away_and_not_when_it_says_no() {
+        use engine::results::Files;
+        let digest = core_types::Digest::of_blob(b"x");
+        let at = answering(&["502 Bad Gateway", "404 Not Found"]);
+        let server = Server::new(&at).unwrap();
+        assert!(Files::open(&server, &digest).await.err().unwrap().may_pass);
+        assert!(!Files::open(&server, &digest).await.err().unwrap().may_pass);
+        let gone = Server::new("http://127.0.0.1:1").unwrap();
+        assert!(Files::open(&gone, &digest).await.err().unwrap().may_pass);
     }
 }

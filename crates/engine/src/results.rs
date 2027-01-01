@@ -34,7 +34,7 @@ const PAUSES: [Duration; 3] = [
 pub enum ExportError {
     #[error("{} is already there, and elrio doesn't write over anything: name a new folder", .0.display())]
     Taken(PathBuf),
-    #[error("{result}: {source}")]
+    #[error("{result}")]
     Result {
         result: String,
         #[source]
@@ -42,7 +42,7 @@ pub enum ExportError {
     },
     #[error("{0:?} can't be the place of a result in a folder")]
     Place(String),
-    #[error("{result}: it broke off on its way from the store: {source}")]
+    #[error("{result}: it broke off on its way from the store")]
     BrokeOff {
         result: String,
         #[source]
@@ -58,7 +58,7 @@ pub enum ExportError {
         "two results would both be {0}: this disk doesn't tell capital and small letters apart, so save them on one that does"
     )]
     SameName(String),
-    #[error("cannot write {}: {source}", path.display())]
+    #[error("cannot write {}", path.display())]
     Write {
         path: PathBuf,
         #[source]
@@ -72,19 +72,31 @@ type Result<T, E = ExportError> = std::result::Result<T, E>;
 pub type Reader = Box<dyn AsyncRead + Send + Unpin>;
 
 /// Why a file can't be read.
-#[derive(Debug, thiserror::Error)]
-#[error("{source}")]
+#[derive(Debug)]
 pub struct Unread {
     /// Whether asking again a little later may work.
     pub may_pass: bool,
-    pub source: Box<dyn std::error::Error + Send + Sync>,
+    pub why: Box<dyn std::error::Error + Send + Sync>,
+}
+
+/// It says what `why` says, so a chain of causes has that once.
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.why.fmt(f)
+    }
+}
+
+impl std::error::Error for Unread {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.why.source()
+    }
 }
 
 impl From<CasError> for Unread {
     fn from(e: CasError) -> Self {
         Self {
             may_pass: e.may_pass(),
-            source: e.into(),
+            why: e.into(),
         }
     }
 }
@@ -224,18 +236,49 @@ async fn listed(store: &dyn Files, results: &[Placed]) -> Result<(Vec<String>, V
 
 /// The folder while it is being written, beside its place. Gone when
 /// dropped, unless it was moved there.
-struct Unfinished(PathBuf);
+struct Unfinished {
+    dir: PathBuf,
+    /// The folders on the way that were not there before, innermost first.
+    way: Vec<PathBuf>,
+}
+
+impl Unfinished {
+    fn new(dir: PathBuf) -> std::io::Result<Self> {
+        let way = dir.ancestors().skip(1);
+        let way = way.take_while(|d| !d.exists()).map(Path::to_owned);
+        // Made before the folders, so that it tidies up if they fail halfway.
+        let new = Self {
+            way: way.collect(),
+            dir,
+        };
+        std::fs::create_dir_all(&new.dir)?;
+        Ok(new)
+    }
+
+    /// Moves it to its place.
+    fn finish(mut self, dest: &Path) -> std::io::Result<()> {
+        std::fs::rename(&self.dir, dest)?;
+        self.way.clear();
+        Ok(())
+    }
+}
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
         // A write that was under way when the copy was given up can still
         // put a file in it.
         for _ in 0..10 {
-            match std::fs::remove_dir_all(&self.0) {
+            match std::fs::remove_dir_all(&self.dir) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                _ => return,
+                _ => break,
+            }
+        }
+        // One that somebody has put something in by now stays.
+        for dir in &self.way {
+            if std::fs::remove_dir(dir).is_err() {
+                return;
             }
         }
     }
@@ -281,14 +324,14 @@ pub async fn save(
     let (folders, files) = listed(store, results).await?;
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
     let parent = dest.parent().unwrap_or(dest);
-    let tmp = Unfinished(parent.join(format!("{name}.unfinished-{}", ulid::Ulid::generate())));
-    std::fs::create_dir_all(&tmp.0).map_err(at(&tmp.0))?;
+    let tmp = parent.join(format!("{name}.unfinished-{}", ulid::Ulid::generate()));
+    let tmp = Unfinished::new(tmp.clone()).map_err(at(&tmp))?;
     // Each folder is made once. One that is there already has the name of
     // another, on a disk where `A` and `a` are the same.
-    let mut made = BTreeSet::from([tmp.0.clone()]);
+    let mut made = BTreeSet::from([tmp.dir.clone()]);
     for path in results.iter().map(|r| &r.path) {
         if let Some((holder, _)) = path.rsplit_once('/') {
-            let mut dir = tmp.0.clone();
+            let mut dir = tmp.dir.clone();
             for part in holder.split('/') {
                 dir.push(part);
                 if made.insert(dir.clone()) {
@@ -303,7 +346,7 @@ pub async fn save(
         }
     }
     for path in &folders {
-        let dir = tmp.0.join(path);
+        let dir = tmp.dir.join(path);
         match std::fs::create_dir(&dir) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 return Err(ExportError::SameName(path.clone()));
@@ -313,7 +356,7 @@ pub async fn save(
         made.insert(dir);
     }
     futures::stream::iter(&files)
-        .map(async |f| copy(store, f, &tmp.0.join(&f.path), copied).await)
+        .map(async |f| copy(store, f, &tmp.dir.join(&f.path), copied).await)
         .buffer_unordered(AT_ONCE)
         .try_collect::<Vec<()>>()
         .await?;
@@ -321,19 +364,53 @@ pub async fn save(
     for dir in &made {
         sync_dir(dir).map_err(at(dir))?;
     }
-    std::fs::rename(&tmp.0, dest).map_err(|source| {
+    tmp.finish(dest).map_err(|source| {
         // Somebody filled the place in the meantime.
         match check_free(dest) {
             Err(taken @ ExportError::Taken(_)) => taken,
             _ => at(dest)(source),
         }
     })?;
-    sync_dir(parent).map_err(at(parent))?;
+    // The folder is there and complete, so this can't fail the export.
+    if let Err(e) = sync_dir(parent) {
+        tracing::warn!("{} may be gone after a power cut: {e}", dest.display());
+    }
     Ok(files.len())
 }
 
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
-    std::fs::File::open(dir)?.sync_all()
+    reach_disk(&std::fs::File::open(dir)?)
+}
+
+/// Waits until what was written to `f` is on its disk. On a Mac `sync_all`
+/// asks for `F_FULLFSYNC`, which network drives refuse, so a plain `fsync` is
+/// asked for next. A drive that has neither says nothing about when a file is
+/// safe, and that alone is no reason to refuse to save there.
+fn reach_disk(f: &std::fs::File) -> std::io::Result<()> {
+    first_that_works(&[&|| f.sync_all(), &|| Ok(nix::unistd::fsync(f)?)])
+}
+
+/// The first answer that is not "not supported", or else that it's fine.
+fn first_that_works(ways: &[&dyn Fn() -> std::io::Result<()>]) -> std::io::Result<()> {
+    use nix::errno::Errno;
+    for way in ways {
+        match way() {
+            Err(e)
+                if e.raw_os_error().map(Errno::from_raw).is_some_and(|e| {
+                    [
+                        Errno::ENOTSUP,
+                        Errno::EOPNOTSUPP,
+                        Errno::EINVAL,
+                        Errno::ENOTTY,
+                        Errno::ENOSYS,
+                    ]
+                    .contains(&e)
+                }) => {}
+            other => return other,
+        }
+    }
+    tracing::debug!("this drive can't say when a file is safely written");
+    Ok(())
 }
 
 /// Does `what` again, after each of [`PAUSES`], while what stops it may pass.
@@ -354,7 +431,7 @@ async fn again(mut what: impl AsyncFnMut() -> Result<()>) -> Result<()> {
         let Some(pause) = pauses.next().filter(|_| may_pass) else {
             return Err(e);
         };
-        tracing::warn!("{e}; trying again");
+        tracing::warn!("{}; trying again", cas::chain(&e));
         tokio::time::sleep(*pause).await;
     }
 }
@@ -387,7 +464,12 @@ async fn copy(store: &dyn Files, f: &File, dest: &Path, copied: &AtomicU64) -> R
             })
     })
     .await?;
-    to.sync_all().await.map_err(wrong)
+    let to = to.into_std().await;
+    tokio::task::spawn_blocking(move || reach_disk(&to))
+        .await
+        .map_err(std::io::Error::other)
+        .flatten()
+        .map_err(wrong)
 }
 
 /// Writes the file `digest` to `to`, and checks it. `copied` counts its
@@ -456,4 +538,24 @@ async fn fetch_counted(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error, Result};
+
+    use nix::errno::Errno;
+
+    use super::first_that_works;
+
+    #[test]
+    fn a_drive_that_cant_confirm_a_write_is_no_error_and_a_failed_write_is() {
+        let refused = || -> Result<()> { Err(Errno::ENOTSUP.into()) };
+        let failed = || -> Result<()> { Err(Error::from(Errno::EIO)) };
+        let fine = || -> Result<()> { Ok(()) };
+        assert!(first_that_works(&[&refused, &fine]).is_ok());
+        assert!(first_that_works(&[&refused, &refused]).is_ok());
+        assert!(first_that_works(&[&failed, &fine]).is_err());
+        assert!(first_that_works(&[&refused, &failed]).is_err());
+    }
 }

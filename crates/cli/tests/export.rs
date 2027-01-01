@@ -205,13 +205,21 @@ fn two_results_of_a_step_with_one_file_name_are_both_saved() {
             "env": { "process": {} },
             "command": { "script": "mkdir -p out/a out/b && echo 1 > {outputs.before} && echo 2 > {outputs.after}" },
             "outputs": { "before": { "path": "a/stats.txt" }, "after": { "path": "b/stats.txt" } }
+        },
+        // The same file on a Mac's usual disk.
+        "case": {
+            "env": { "process": {} },
+            "command": { "script": "mkdir -p out/a out/b && echo 3 > {outputs.before} && echo 4 > {outputs.after}" },
+            "outputs": { "before": { "path": "a/S.txt" }, "after": { "path": "b/s.txt" } }
         }
     }));
     assert!(sb.elrio(&["export", &run, "out"]).status.success());
     let got = files(&sb.path("out"));
     assert_eq!(got["two/before/stats.txt"], b"1\n");
     assert_eq!(got["two/after/stats.txt"], b"2\n");
-    assert_eq!(got.len(), 2);
+    assert_eq!(got["case/before/S.txt"], b"3\n");
+    assert_eq!(got["case/after/s.txt"], b"4\n");
+    assert_eq!(got.len(), 4);
 }
 
 #[test]
@@ -241,8 +249,9 @@ fn no_folder_appears_when_a_result_is_gone_or_damaged() {
     assert!(why.contains("count/case_1/counts.txt"), "{why}");
     assert_eq!(sb.beside(), Vec::<String>::new());
 
+    // Nor do the folders that were made on the way to it.
     std::fs::remove_file(&blob).unwrap();
-    let out = sb.elrio(&["export", &run, "results"]);
+    let out = sb.elrio(&["export", &run, "new/sub/results"]);
     assert!(!out.status.success());
     let why = text(&out.stderr);
     assert!(why.contains("count/case_1/counts.txt"), "{why}");
@@ -257,14 +266,15 @@ fn what_is_already_there_is_never_changed() {
     std::fs::write(sb.path("mine/notes.txt"), "mine").unwrap();
     std::fs::write(sb.path("file"), "mine").unwrap();
     std::os::unix::fs::symlink("nowhere", sb.path("link")).unwrap();
-    for taken in ["mine", "mine/", "file", "link", "."] {
+    std::fs::create_dir(sb.path("empty")).unwrap();
+    for taken in ["empty", "mine", "mine/", "file", "link", "."] {
         let out = sb.elrio(&["export", &run, taken]);
         assert!(!out.status.success(), "{taken}");
         let why = text(&out.stderr);
         assert!(why.contains("already there"), "{taken}: {why}");
     }
     assert_eq!(names(&sb.path("mine")), ["notes.txt"]);
-    assert_eq!(sb.beside(), ["file", "link", "mine"]);
+    assert_eq!(sb.beside(), ["empty", "file", "link", "mine"]);
     // Beside what is there is fine, and so are folders that aren't there yet.
     let out = sb.elrio(&["export", &run, "mine/new/results"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -298,7 +308,7 @@ fn a_run_that_failed_has_no_folder_of_results() {
 }
 
 #[test]
-fn ctrl_c_in_the_middle_leaves_nothing() {
+fn ctrl_c_or_kill_in_the_middle_leaves_nothing() {
     let sb = Sandbox::new();
     let run = sb.run_id(json!({
         "big": {
@@ -307,20 +317,25 @@ fn ctrl_c_in_the_middle_leaves_nothing() {
             "outputs": { "out": { "path": "big.txt" } }
         }
     }));
-    let mut child = sb
-        .command(&["export", &run, "results"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while sb.beside().is_empty() {
-        assert!(std::time::Instant::now() < until, "it never started");
-        std::thread::sleep(std::time::Duration::from_millis(2));
+    for (signal, code) in [
+        (nix::sys::signal::Signal::SIGINT, 130),
+        (nix::sys::signal::Signal::SIGTERM, 143),
+    ] {
+        let mut child = sb
+            .command(&["export", &run, "results"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while sb.beside().is_empty() {
+            assert!(std::time::Instant::now() < until, "it never started");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(sb.beside()[0].starts_with("results.unfinished-"));
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap());
+        nix::sys::signal::kill(pid, signal).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(code));
+        assert_eq!(sb.beside(), Vec::<String>::new());
     }
-    assert!(sb.beside()[0].starts_with("results.unfinished-"));
-    let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).unwrap());
-    nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGINT).unwrap();
-    assert_eq!(child.wait().unwrap().code(), Some(130));
-    assert_eq!(sb.beside(), Vec::<String>::new());
 }

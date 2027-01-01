@@ -78,3 +78,55 @@ async fn a_result_is_never_placed_outside_the_folder() {
         assert!(!dest.exists());
     }
 }
+
+/// Sends more than the file has and breaks off, and the file the next time.
+struct TooMuchFirst(std::sync::atomic::AtomicBool);
+
+#[async_trait::async_trait]
+impl engine::results::Files for TooMuchFirst {
+    async fn open(
+        &self,
+        _: &core_types::Digest,
+    ) -> Result<engine::results::Reader, engine::results::Unread> {
+        if self.0.swap(true, Ordering::Relaxed) {
+            return Ok(Box::new(&b"right"[..]));
+        }
+        Ok(Box::new(tokio::io::AsyncReadExt::chain(
+            &b"wrong and long"[..],
+            Broken,
+        )))
+    }
+}
+
+/// A connection that breaks at once.
+struct Broken;
+
+impl tokio::io::AsyncRead for Broken {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()))
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_is_asked_for_again_starts_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let results = [Placed {
+        path: "count/counts.txt".into(),
+        digest: core_types::Digest::of_blob(b"right"),
+        size: 5,
+        kind: OutputKind::File,
+    }];
+    let dest = dir.path().join("out");
+    let store = TooMuchFirst(false.into());
+    save(&store, &results, &dest, &AtomicU64::new(0))
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(dest.join("count/counts.txt")).unwrap(),
+        b"right"
+    );
+}

@@ -11,6 +11,7 @@ use core_types::event::Verdict;
 use engine::images::human_bytes;
 use engine::results::Files;
 use engine::view::{RunState, RunView};
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::Cli;
 use crate::commands::{open_engine, print_json, resolve_run};
@@ -71,8 +72,10 @@ pub async fn export(
     let dest = folder.unwrap_or(Path::new(&name));
     let total: u64 = results.iter().map(|r| r.size).sum();
     let copied = AtomicU64::new(0);
-    // Listens before anything is written, or Ctrl-C would leave it behind.
-    let mut ctrl_c = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    // Listens before anything is written, or Ctrl-C would leave it behind. Not
+    // for a closed terminal (SIGHUP): listening would undo `nohup`.
+    let mut ctrl_c = signal(SignalKind::interrupt())?;
+    let mut kill = signal(SignalKind::terminate())?;
     let saved = tokio::select! {
         r = engine::results::save(files, &results, dest, &copied) => r,
         // Dropping the copy removes what it has written.
@@ -80,6 +83,7 @@ pub async fn export(
             eprintln!("Stopped. Nothing was saved.");
             return Ok(ExitCode::from(130));
         }
+        _ = kill.recv() => return Ok(ExitCode::from(143)),
         () = progress(&copied, total) => return Ok(ExitCode::FAILURE),
     };
     clear_line();

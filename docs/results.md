@@ -48,8 +48,8 @@ ordinary copies, so you can change or delete them, and elrio still has its own.
 
 The folder appears once every file is in it and has been checked against its
 [fingerprint](#from-a-terminal). If something goes wrong on the way, there is no folder, so
-one that you find is never half full. If the computer loses power, a folder with
-`unfinished` in its name can stay behind. Delete it.
+one that you find is never half full. If the computer loses power or you close the terminal
+on the way, a folder with `unfinished` in its name can stay behind. Delete it.
 
 - To choose the folder, name it: `elrio export RNASEQ-14 ~/batch-3`. It must not exist yet.
 - If the run is on your team's server, [sign in to it

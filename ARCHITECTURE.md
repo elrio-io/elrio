@@ -2395,9 +2395,11 @@ seconds for a run of 40 folder results.
 
 - **Complete or absent.** Everything is written to `<folder>.unfinished-<ULID>`
   beside its place, hashed on the way and compared with its digest, synced, and
-  then renamed. On an error or Ctrl-C that folder is removed; after a kill or a
-  power cut it stays, under a name that says what it is. Only a run that
+  then renamed. On an error, Ctrl-C or SIGTERM that folder is removed, with any
+  folders made on the way to it; after SIGHUP, SIGKILL or a power cut it stays, under a name that says what it is. Only a run that
   succeeded can be exported.
+  A drive that refuses `F_FULLFSYNC`, as a Mac's network shares do, gets a plain
+  `fsync`, and one without that either is written to all the same.
 - **Never over anything.** Whatever is already at the place, even an empty
   folder or a link, is refused.
 - **Copies, never links.** `BlobStore::materialise` hard-links from a local
