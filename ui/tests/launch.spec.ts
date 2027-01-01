@@ -201,6 +201,17 @@ test("review_lists_each_problem_with_a_link_to_fix_it", async ({ page }) => {
   await expect(field(page, "prefix").getByRole("alert")).toHaveText(`${s3}bad/prefix.txt is empty`);
 });
 
+test("the_form_says_which_steps_wait_for_a_table_that_the_run_makes", async ({ page }) => {
+  await page.goto("/pipelines/parts/1.0/start");
+  await next(page).click();
+  const preview = page.locator('[data-field="preview"]');
+  await expect(preview.locator('[data-step="each"]')).toHaveText("each runs up to 50 times, after list makes its table");
+  await next(page).click();
+  await expect(page.locator('[data-field="start-line"]')).toContainText(
+    "repeat once, list once, each up to 50 times. How many times each runs depends on the table that list makes.",
+  );
+});
+
 test("the_form_shows_the_preview_and_starts_that_run", async ({ page }) => {
   test.setTimeout(120_000);
   const errors = noBrowserErrors(page);

@@ -21,6 +21,27 @@ test("steps_change_state_on_an_open_page", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("a_step_that_waits_for_a_table_says_up_to_how_many_tasks_it_may_have", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = noBrowserErrors(page);
+  const { run, done, release } = await startRun("parts", true);
+  await page.goto(`/runs/${run}`);
+  await expect(page.locator(row("each"))).toContainText("up to 50 tasks, once list has made its table");
+  release();
+  await done;
+  // The page follows the run: no reload.
+  await expect(page.locator(row("each"))).toContainText("2 of 2 done", { timeout: 5_000 });
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded");
+  // A result that took only a value from its row leads back to the table.
+  await page.goto(`/runs/${run}/steps/each/p2`);
+  await page.locator("a", { hasText: "out.txt" }).first().click();
+  const table = page.locator('[data-field="planned-from"]');
+  await expect(table).toHaveText("Runs over the table parts, which step list made.");
+  await table.getByRole("link").click();
+  await expect(page.locator('[data-field="producer-step"]')).toHaveText("list");
+  expect(errors).toEqual([]);
+});
+
 test("a_run_is_stopped_from_its_page", async ({ page }) => {
   test.setTimeout(90_000);
   const errors = noBrowserErrors(page);

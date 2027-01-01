@@ -3534,3 +3534,48 @@ fn an_agent_lists_an_s3_folder() {
     let v = mcp.call("list_folder", json!({ "location": folder }));
     assert_eq!(v["files"][0]["name"], "samplesheet.csv", "{v:#}");
 }
+
+#[test]
+fn an_agents_launch_says_which_steps_the_run_decides_how_often_to_run() {
+    let sb = Sandbox::new();
+    let spec = json!({
+        "scheme": 1,
+        "steps": {
+            "list": {
+                "env": { "process": {} },
+                "command": { "script": "printf 'part\\np1\\n' > {outputs.parts}" },
+                "outputs": { "parts": { "path": "parts.csv", "table": { "key": "part", "max_rows": 50 } } }
+            },
+            "part": {
+                "for_each": "steps.list.outputs.parts",
+                "env": { "process": {} },
+                "command": { "script": "echo done > {outputs.out}" },
+                "outputs": { "out": { "path": "out.txt" } }
+            }
+        }
+    });
+    let dir = sb.path("parts");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pipeline.json"), spec.to_string()).unwrap();
+    let out = sb.elrio(&["pipelines", "add", "parts", "./parts", "--version", "1.0"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let server = sb.serve(&["--allow-launch"]);
+    let mut mcp = Mcp::connect(&server.url(), "claude-code");
+    let p = mcp.call(
+        "preview_launch",
+        json!({ "pipeline": "parts", "options": {} }),
+    );
+    let steps = json!([
+        { "step": "list", "count": 1 },
+        { "step": "part", "up_to": 50, "made_by": "list" }
+    ]);
+    assert_eq!(p["steps"], steps, "{p:#}");
+    mcp.call("start_launch", json!({ "preview": p["preview"] }));
+    let summary = requests(&server)[0]["summary"].as_str().unwrap().to_owned();
+    let said = "part running up to 50 times, after list makes its table";
+    assert!(summary.contains(said), "{summary}");
+}

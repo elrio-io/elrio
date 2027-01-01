@@ -25,8 +25,22 @@ pub fn dependencies(step: &ResolvedStep) -> BTreeSet<StepId> {
 /// A deterministic topological order (Kahn's algorithm, ties broken by id),
 /// or the steps left on a cycle.
 pub fn topo_order(steps: &BTreeMap<StepId, ResolvedStep>) -> Result<Vec<StepId>, Vec<StepId>> {
-    let deps: BTreeMap<&StepId, BTreeSet<StepId>> =
-        steps.iter().map(|(n, s)| (n, dependencies(s))).collect();
+    order_after(steps, |_| false)
+}
+
+/// [`topo_order`] for steps added to a plan whose others are `planned`.
+pub fn order_after(
+    steps: &BTreeMap<StepId, ResolvedStep>,
+    planned: impl Fn(&StepId) -> bool,
+) -> Result<Vec<StepId>, Vec<StepId>> {
+    let deps: BTreeMap<&StepId, BTreeSet<StepId>> = steps
+        .iter()
+        .map(|(n, s)| {
+            let mut deps = dependencies(s);
+            deps.retain(|d| !planned(d));
+            (n, deps)
+        })
+        .collect();
     let mut done: BTreeSet<StepId> = BTreeSet::new();
     let mut order = Vec::with_capacity(steps.len());
     while order.len() < steps.len() {

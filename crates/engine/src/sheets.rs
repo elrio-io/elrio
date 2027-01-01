@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use core_types::Name;
 use core_types::spec::{
     CommandTemplate, ForEach, InputRef, OutputDecl, ParamValue, Spec, SpecStep, StepInput,
-    TableSpec,
+    TableRef, TableSpec,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -88,15 +88,16 @@ pub fn columns(spec: &Spec, table: &Name) -> Vec<SheetColumn> {
     // What a step that runs over this table reads, unless another table it
     // runs over has that column: `{row.<name>}`, and the columns it runs
     // once per, keeps rows by or matches another step's tasks by.
+    let this = TableRef::Sheet(table.clone());
     for step in spec.steps.values() {
         let levels = step.for_each.as_ref().map(ForEach::levels);
-        for level in levels.iter().flatten().filter(|l| l.table == *table) {
+        for level in levels.iter().flatten().filter(|l| l.table.is(table)) {
             for col in level.per.iter().chain(level.only.keys()) {
                 read.entry(col.clone()).or_default();
             }
         }
         let mut reads = |step: &SpecStep, col: Name| {
-            if reads_from(spec, step, table, &col) {
+            if reads_from(spec, step, &this, &col) {
                 read.entry(col).or_default();
             }
         };
@@ -260,19 +261,28 @@ pub(crate) fn not_accepted(
 /// Whether `row.<column>` in `step` reads `table`: the step runs over it,
 /// and it is the table its spec gives that column, or the first table the
 /// step runs over when none does.
-pub(crate) fn reads_from(spec: &Spec, step: &SpecStep, table: &Name, column: &Name) -> bool {
+pub(crate) fn reads_from(spec: &Spec, step: &SpecStep, table: &TableRef, column: &Name) -> bool {
     let Some(for_each) = &step.for_each else {
         return false;
     };
     let levels = for_each.levels();
-    let knows = |t: &Name| {
-        spec.tables.get(t).is_some_and(|t| {
+    let knows = |t: &TableRef| match t {
+        TableRef::Sheet(t) => spec.tables.get(t).is_some_and(|t| {
             t.key == *column || t.files.contains(column) || t.columns.contains_key(column)
-        })
+        }),
+        TableRef::Made { step, output } => {
+            crate::made::declared(spec, step, output).is_some_and(|t| {
+                t.key == *column || t.files.contains(column) || t.values.contains(column)
+            })
+        }
     };
     match levels.iter().find(|l| knows(&l.table)) {
         Some(owner) => owner.table == *table,
-        None => levels.first().is_some_and(|l| l.table == *table),
+        // A table that a step makes names all of its columns.
+        None => levels
+            .iter()
+            .find(|l| l.table.sheet().is_some())
+            .is_some_and(|l| l.table == *table),
     }
 }
 

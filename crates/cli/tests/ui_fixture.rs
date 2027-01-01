@@ -838,6 +838,35 @@ fn serve_the_ui_fixture() {
         spec["steps"]["repeat"]["resources"] = json!({ "cpus": 1, "memory_mb": 100 });
     });
 
+    // Held too. Then `list` makes a table of two parts, and `each` runs for
+    // each of them.
+    let parts = pipeline(&root, "parts", "toy", |spec| {
+        let gate = gates.join("gate");
+        spec["pipeline"] = json!("parts");
+        spec["steps"]["repeat"]["command"] = json!({ "script": format!(
+            "toytool use --memory-mb 1 --hold-until {} \"$TMPDIR/use.out\" && toytool repeat in/words.txt 2 {{outputs.out}}",
+            gate.display()
+        ) });
+        spec["steps"]["repeat"]["params"] = json!({});
+        spec["steps"] = json!({
+            "repeat": spec["steps"]["repeat"],
+            "list": {
+                "env": { "process": {} },
+                "command": { "script": "printf 'part\\np1\\np2\\n' > {outputs.parts}" },
+                "inputs": { "text": { "from": "steps.repeat.outputs.out" } },
+                "outputs": { "parts": { "path": "parts.csv", "table": { "key": "part", "max_rows": 50 } } }
+            },
+            "each": {
+                "for_each": "steps.list.outputs.parts",
+                "env": { "process": {} },
+                "command": { "script": "echo {params.part} > {outputs.out}" },
+                "params": { "part": "{row.part}" },
+                "outputs": { "out": { "path": "out.txt" } }
+            }
+        });
+    });
+    std::fs::copy(parts.join("spec.json"), parts.join("pipeline.json")).unwrap();
+
     // The catalogue: the fan-out pipeline, and one with a decision gate.
     let catalogue = root.join("catalogue");
     copy_dir(
@@ -906,6 +935,7 @@ fn serve_the_ui_fixture() {
     )
     .unwrap();
     for (name, folder, version, extra) in [
+        ("parts", "../parts", "1.0", None),
         ("fanout", "fanout", "1.0", None),
         ("fanout", "fanout-csv", "2.0", None),
         ("gated", "gated", "1.0", None),
@@ -997,7 +1027,7 @@ fn serve_the_ui_fixture() {
         "store": store,
         "elrio": elrio,
         "path": path,
-        "pipelines": { "big": big, "failed": failed, "fanout": fanout, "held": held, "ok": ok, "slow": slow },
+        "pipelines": { "big": big, "failed": failed, "fanout": fanout, "held": held, "ok": ok, "parts": parts, "slow": slow },
         "gates": gates,
         "runs": runs,
         "numbers": numbers,

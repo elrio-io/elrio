@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::canonical::{self, CanonicalError, HashKind};
 use crate::spec::{
-    CommandTemplate, OutputDecl, ParamValue, Resources, StepKind, parse_output_path,
+    CommandTemplate, OutputDecl, ParamValue, Resources, Spec, StepKind, parse_output_path,
 };
 use crate::{Digest, Key, Name, RelPath, SourceId, StepId};
 
@@ -30,6 +30,22 @@ pub struct Plan {
     /// Parsed tables (samplesheets), so the plan hash covers every value.
     pub tables: BTreeMap<Name, ResolvedTable>,
     pub steps: BTreeMap<StepId, ResolvedStep>,
+    /// What is planned while the run goes on, from tables that its steps
+    /// make (ARCHITECTURE.md §4.5). Absent, and absent from the hash, when
+    /// no step makes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<Box<Later>>,
+}
+
+/// The part of a pipeline whose tasks depend on tables made while running.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Later {
+    /// The whole spec, without what never enters a plan: paths,
+    /// descriptions, `accepts`, resources and image names.
+    pub spec: Spec,
+    /// The steps planned later, each with its pinned environment.
+    pub env: BTreeMap<Name, ResolvedEnv>,
 }
 
 impl Plan {
@@ -210,7 +226,8 @@ pub struct Lockfile {
     /// versioned. Not hashed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub versions: BTreeMap<SourceId, String>,
-    /// Scheduling resources per step. Not hashed.
+    /// Scheduling resources per step; for a step planned while running, by
+    /// its name without a key. Not hashed.
     pub resources: BTreeMap<StepId, Resources>,
     /// Where each container step's image can be pulled from: an immutable
     /// `repo@sha256:…` when the registry provides one, else the reference it
@@ -229,6 +246,25 @@ pub struct Lockfile {
     /// snapshot, and where that was taken from. Not hashed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline_version: Option<crate::catalogue::PipelineRef>,
+}
+
+impl Lockfile {
+    /// Every step's environment: the planned tasks', by their ids, and those
+    /// of the steps planned while running, by their names.
+    pub fn envs(&self) -> impl Iterator<Item = (StepId, &ResolvedEnv)> {
+        let later = self.plan.later.iter().flat_map(|l| &l.env);
+        self.plan
+            .steps
+            .iter()
+            .map(|(id, s)| (id.clone(), &s.env))
+            .chain(later.map(|(name, env)| (StepId::from(name.clone()), env)))
+    }
+
+    /// What `of` holds for a task: its own entry, or the one of its step,
+    /// for a task planned while running.
+    pub fn for_task<'a, T>(of: &'a BTreeMap<StepId, T>, task: &StepId) -> Option<&'a T> {
+        of.get(task).or_else(|| of.get(&task.base().parse().ok()?))
+    }
 }
 
 #[cfg(test)]

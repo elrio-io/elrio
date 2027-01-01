@@ -151,6 +151,17 @@ elrio fills in these names. For a real brace, write it twice: `{{` or `}}`.
 | `path` | The file's name. Required |
 | `kind` | `"file"`, unless you write `"dir"` for a folder |
 | `determinism` | How the file should be compared between runs. Leave it out |
+| `table` | Says that the file is a table that later steps run once per row of. See below |
+
+A `table` is a CSV file that the step writes, with these fields. [For each thing that an
+earlier step finds](repeat-a-step.md#for-each-thing-that-an-earlier-step-finds) has an example.
+
+| Field | What it is |
+|---|---|
+| `key` | The column that names each row. Required. A name that appears twice fails the step. Names can have letters, digits, `_`, `.` and `-` |
+| `files` | The columns that name files. The same step must make those files, and the table names them relative to its own folder |
+| `values` | The other columns that later steps read |
+| `max_rows` | The most rows it may have. With more, the step fails. Without it, there is no limit |
 
 ### for_each
 
@@ -160,6 +171,7 @@ elrio fills in these names. For a real brace, write it twice: `{{` or `}}`.
 | `{ "table": "samples", "per": ["sample", "lane"] }` | Each different pair of values in these columns |
 | `{ "table": "samples", "where": { "status": "1" } }` | Each sample with this value |
 | `["samples", "chromosomes"]` | Each pair of a sample and a chromosome |
+| `"steps.cluster.outputs.clusters"` | Each row of a [table](#outputs-of-a-step) that the step `cluster` makes during the run. It can stand wherever a table's name can |
 
 [Run a step for each sample, lane or pair](repeat-a-step.md) has examples.
 

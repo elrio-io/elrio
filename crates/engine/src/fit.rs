@@ -89,15 +89,14 @@ pub fn memory_warnings(
     lock: &Lockfile,
     limit: impl Fn(&ResolvedEnv) -> Option<u64>,
 ) -> Vec<String> {
-    let mut over: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
-    for (id, step) in &lock.plan.steps {
-        let asks = lock.resources.get(id).map_or(0, |r| r.memory_mb);
-        let Some(has) = limit(&step.env) else {
+    let mut over: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for (id, env) in lock.envs() {
+        let asks = lock.resources.get(&id).map_or(0, |r| r.memory_mb);
+        let Some(has) = limit(env) else {
             continue;
         };
         if asks > has {
-            let name = id.as_str().split('[').next().unwrap_or_default();
-            let e = over.entry(name).or_insert((asks, has));
+            let e = over.entry(id.base().to_owned()).or_insert((asks, has));
             e.0 = e.0.max(asks);
         }
     }

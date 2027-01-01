@@ -125,6 +125,18 @@ impl Task<Pending> {
         let e = Event::TaskSkipped {
             step: self.step.clone(),
             reason,
+            unplanned: false,
+        };
+        (self.to(Skipped), e)
+    }
+
+    /// Skips a step that waited for a table that will never be made, under
+    /// its name without a key (ARCHITECTURE.md §4.5).
+    pub fn skip_unplanned(self, reason: SkipReason) -> (Task<Skipped>, Event) {
+        let e = Event::TaskSkipped {
+            step: self.step.clone(),
+            reason,
+            unplanned: true,
         };
         (self.to(Skipped), e)
     }
@@ -368,6 +380,7 @@ pub fn event_step(event: &Event) -> Option<&StepId> {
         | Event::SourceFailed { .. }
         | Event::TaskVerified { .. }
         | Event::ReuseRefused { .. }
+        | Event::StepsPlanned { .. }
         | Event::AttemptMeasured { .. }
         | Event::AttemptLogged { .. }
         | Event::TaskHandedBack { .. } => None,

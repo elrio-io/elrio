@@ -125,11 +125,10 @@ impl Engine {
     /// so that machines without them load them from there. An image that
     /// is neither in the store nor on this machine, such as one in a
     /// lockfile planned elsewhere, is left to be pulled as before.
-    pub(crate) async fn keep_images(&self, plan: &core_types::plan::Plan) -> Result<()> {
-        let images: std::collections::BTreeSet<(&str, &str)> = plan
-            .steps
-            .values()
-            .filter_map(|s| match &s.env {
+    pub(crate) async fn keep_images(&self, lock: &core_types::plan::Lockfile) -> Result<()> {
+        let images: std::collections::BTreeSet<(&str, &str)> = lock
+            .envs()
+            .filter_map(|(_, env)| match env {
                 core_types::plan::ResolvedEnv::Container {
                     image_digest,
                     platform,

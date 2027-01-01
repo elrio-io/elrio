@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use core_types::Digest;
-use core_types::spec::Spec;
+use core_types::spec::{OverRows, Spec, TableRef};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::made::declared;
 use crate::pipelines::PIPELINE_FILE;
 use crate::view::RunView;
 
@@ -28,6 +29,22 @@ pub struct PlannedStep {
     /// changed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tasks: Option<usize>,
+    /// The most tasks it can have, while that is all that is known: it runs
+    /// once per row of a table that a step has yet to make.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_to: Option<usize>,
+    /// The step that makes that table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<String>,
+}
+
+impl PlannedStep {
+    /// Says how many tasks it turned out to have.
+    pub(crate) fn settle(&mut self, tasks: usize) {
+        self.tasks = Some(tasks);
+        self.up_to = None;
+        self.made_by = None;
+    }
 }
 
 /// The steps of `spec` in an order they can run in, over the tables whose
@@ -76,18 +93,32 @@ pub fn planned<'a>(spec: &Spec, sources: impl Iterator<Item = &'a str>) -> Vec<P
                 .find(|(n, _)| n.as_str() == name)
                 .and_then(|(_, s)| s.for_each.as_ref())
                 .map(|f| f.levels());
+            // A samplesheet's rows, where they are known.
+            let rows_of = |l: &OverRows| {
+                let table = l.table.sheet()?;
+                (l.per.is_empty() && l.only.is_empty())
+                    .then(|| Some(rows.get(table.as_str())?.len()))?
+            };
+            let most = |l: &OverRows| match &l.table {
+                TableRef::Sheet(_) => rows_of(l),
+                TableRef::Made { step, output } => {
+                    usize::try_from(declared(spec, step, output)?.max_rows?).ok()
+                }
+            };
+            let product = |n: &dyn Fn(&OverRows) -> Option<usize>| {
+                let mut levels = levels.iter().flatten();
+                levels.try_fold(1, |all: usize, l| all.checked_mul(n(l)?))
+            };
+            let made_by = levels.iter().flatten().find_map(|l| match &l.table {
+                TableRef::Made { step, .. } => Some(step.to_string()),
+                TableRef::Sheet(_) => None,
+            });
             out.push(PlannedStep {
                 name: name.to_owned(),
                 per_row: levels.is_some(),
-                tasks: levels
-                    .unwrap_or_default()
-                    .iter()
-                    .try_fold(1, |n: usize, l| {
-                        if !l.per.is_empty() || !l.only.is_empty() {
-                            return None;
-                        }
-                        n.checked_mul(rows.get(l.table.as_str())?.len())
-                    }),
+                tasks: product(&rows_of),
+                up_to: made_by.as_ref().and_then(|_| product(&most)),
+                made_by,
             });
         }
     }
@@ -105,11 +136,12 @@ fn every_row_has_a_file(spec: &Spec, table: &str) -> bool {
         let every_row = step.for_each.as_ref().is_some_and(|f| {
             f.levels()
                 .iter()
-                .any(|l| l.table == *table && l.per.is_empty() && l.only.is_empty())
+                .any(|l| l.table.is(table) && l.per.is_empty() && l.only.is_empty())
         });
+        let this = TableRef::Sheet(table.clone());
         every_row
             && step.inputs.values().any(|i| match &i.from {
-                InputRef::Row(c) => !i.optional && crate::sheets::reads_from(spec, step, table, c),
+                InputRef::Row(c) => !i.optional && crate::sheets::reads_from(spec, step, &this, c),
                 _ => false,
             })
     })
@@ -211,7 +243,15 @@ impl crate::run::Engine {
             return None;
         };
         let names = view.sources.iter().map(|s| s.name.as_str());
-        Some(spec.map_or_else(Vec::new, |spec| planned(&spec, names)))
+        let mut steps = spec.map_or_else(Vec::new, |spec| planned(&spec, names));
+        for step in &mut steps {
+            if let Some(tasks) = view.made.get(&step.name) {
+                step.settle(*tasks);
+            } else if view.unplanned.contains(&step.name) {
+                step.settle(1);
+            }
+        }
+        Some(steps)
     }
 }
 

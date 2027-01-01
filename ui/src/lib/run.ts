@@ -23,6 +23,9 @@ export interface RunShape {
   /** How many tasks each group has in all; nothing when that is not known
    * until they have started. */
   totals: Map<string, number | undefined>;
+  /** What each group that waits for a table waits for, such as "up to 50
+   * tasks, once cluster has made its table". */
+  waits: Map<string, string>;
   /** How many tasks have not started, of the groups where that is known. */
   toCome: number;
   /** Groups that run once per row of a table. */
@@ -60,6 +63,11 @@ export function shapeOf(v: RunView | undefined): RunShape {
       return [g, p.tasks == null ? undefined : Math.max(p.tasks, named)];
     }),
   );
+  const waits = new Map(
+    planned
+      .filter((p) => p.made_by != null)
+      .map((p) => [p.name, `${p.up_to == null ? "one task per row" : `up to ${p.up_to} ${p.up_to === 1 ? "task" : "tasks"}`}, once ${p.made_by} has made its table`]),
+  );
   const toCome = order.reduce((n, g) => n + Math.max(0, (totals.get(g) ?? 0) - (groups.get(g)?.length ?? 0)), 0);
   const fanned = order.filter((g) => planned.find((p) => p.name === g)?.per_row ?? (groups.get(g) ?? []).some((s) => s.key != null));
   const ordered = order.flatMap((g) => groups.get(g) ?? []);
@@ -68,7 +76,7 @@ export function shapeOf(v: RunView | undefined): RunShape {
     const list = groups.get(g) ?? [];
     return allSkipped(list) && !list.every((s) => missedInput(v, s));
   });
-  return { groups, order, totals, toCome, fanned, ordered, failed, skipped };
+  return { groups, order, totals, waits, toCome, fanned, ordered, failed, skipped };
 }
 
 /** The input that could not be copied and so kept `s` from running, whether
@@ -101,14 +109,16 @@ export function toneOfAll(steps: StepView[]): Tone {
 
 /** "93 done · 3 failed", "96 of 96 done", "not run: quant failed". `total` is
  * how many tasks the step has in all, when that is known, and more of them may
- * start while the run's `state` is running. */
-export function countWords(list: StepView[], total: number | undefined, state: RunView["state"], why?: string): string {
+ * start while the run's `state` is running. `waits` is what it waits for
+ * until that is known. */
+export function countWords(list: StepView[], total: number | undefined, state: RunView["state"], why?: string, waits?: string): string {
   const going = state === "running";
   const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
   const [ok, bad, run, cut] = [n("ok"), n("bad"), n("run"), n("warn")];
   const queued = list.filter((s) => s.state === "queued").length;
-  // In a run that succeeded, only a step whose `where` kept no row has no task.
-  if (list.length === 0) return going ? "not started yet" : state === "succeeded" ? "no rows to run for" : "did not start";
+  // In a run that succeeded, only a step whose table or `where` had no row
+  // for it has no task.
+  if (list.length === 0) return total === 0 ? "no rows to run for" : going ? (waits ?? "not started yet") : state === "succeeded" ? "no rows to run for" : "did not start";
   if (allSkipped(list)) return why ? `not run: ${why}` : "not run";
   if (total === 1) return stateWord(list[0]?.state ?? "pending");
   const toCome = (total ?? list.length) - list.length;

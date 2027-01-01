@@ -93,11 +93,11 @@ impl ImageResolver for Recorded<'_> {
 /// The images a plan pinned, by the names the pipeline gives them.
 fn images_in(spec: &Spec, lock: &Lockfile) -> BTreeMap<String, PinnedImage> {
     let mut out = BTreeMap::new();
-    for (id, step) in &lock.plan.steps {
+    for (id, env) in lock.envs() {
         let ResolvedEnv::Container {
             image_digest,
             platform,
-        } = &step.env
+        } = env
         else {
             continue;
         };
@@ -106,7 +106,7 @@ fn images_in(spec: &Spec, lock: &Lockfile) -> BTreeMap<String, PinnedImage> {
             && let SpecEnv::Container { image } = &declared.env
         {
             // Without a registry's fingerprint, a plan has the bare name.
-            let pull_ref = lock.image_refs.get(id).filter(|r| r.contains('@'));
+            let pull_ref = lock.image_refs.get(&id).filter(|r| r.contains('@'));
             out.insert(
                 image.clone(),
                 PinnedImage {

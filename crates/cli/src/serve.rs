@@ -35,10 +35,11 @@ use engine::checks::{LaunchProblem, LaunchProblems};
 use engine::launch::{
     AnalysisFiling, AnalysisName, AnalysisView, LaunchPreview, LaunchRequest, LaunchStart,
     LaunchStarted, LaunchState, LaunchWaiting, NewAnalysis, NewProject, Permissions, PreviewFile,
-    RequestAnswer, RequestAnswered, RunAnalysis, RunChanged, RunFiling, RunTitle, StepCount,
+    RequestAnswer, RequestAnswered, RunAnalysis, RunChanged, RunFiling, RunTitle,
 };
 use engine::live::{parse_readings, read_saved};
 use engine::logread::{LogEnd, LogRequest, read_log};
+use engine::made::HowMany;
 use engine::requests::{RequestState, RequestView};
 use engine::run::{Engine, EngineError};
 use engine::view::{
@@ -2884,17 +2885,7 @@ async fn launch_preview(
             },
         })
         .collect();
-    let mut steps: Vec<StepCount> = Vec::new();
-    for id in lock.plan.steps.keys() {
-        let name = id.as_str().split('[').next().unwrap_or_default();
-        match steps.iter_mut().find(|s| s.step == name) {
-            Some(s) => s.count += 1,
-            None => steps.push(StepCount {
-                step: name.to_owned(),
-                count: 1,
-            }),
-        }
-    }
+    let steps = engine::launch::step_counts(&lock.plan);
     let id = ulid::Ulid::generate().to_string();
     let preview = LaunchPreview {
         preview: id.clone(),
@@ -3077,6 +3068,7 @@ fn same_files(before: &Lockfile, now: &Lockfile) -> Result<(), Fail> {
     let same = if waited {
         changed_sources(before, now).is_empty()
             && before.plan.steps.keys().eq(now.plan.steps.keys())
+            && before.plan.later == now.plan.later
     } else {
         now.plan_hash == before.plan_hash
     };
@@ -3137,6 +3129,11 @@ async fn summary(
         if lock.bindings.len() == 1 { "" } else { "s" },
         human_bytes(bytes),
     );
+    for w in engine::made::waiting_steps(&lock.plan) {
+        if !matches!(w.tasks, HowMany::Exactly(_)) {
+            text.push_str(&format!(", {} running {w}", w.name));
+        }
+    }
     let (_, plan, _) = prepare(app, req, agent).await?;
     if let Some(plan) = plan {
         let reused = app.engine.preview(lock, plan.clone()).await?.reused;

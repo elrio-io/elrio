@@ -115,8 +115,76 @@ because an empty file name is usually a mistake.
 Add this to the table. Without it, a tumor marked `tumor` in place of `1` would match no
 step. The run would succeed, with no results for that sample.
 
+## For each thing that an earlier step finds
+
+Sometimes only the run itself can say how many times a step should run, such as once for
+each cell cluster that an earlier step finds. That step then writes a table, a CSV file
+with one row for each cluster:
+
+```
+cluster,cells,size
+c1,cells/c1.txt,2140
+c2,cells/c2.txt,310
+```
+
+Declare the table on the output, and name that output in the later step's `for_each`:
+
+```json
+"cluster": {
+  "command": { "script": "Rscript {inputs.script} {outputs.clusters} {outputs.cells}" },
+  …
+  "outputs": {
+    "clusters": {
+      "path": "clusters.csv",
+      "table": { "key": "cluster", "files": ["cells"], "values": ["size"], "max_rows": 50 }
+    },
+    "cells": { "path": "cells", "kind": "dir" }
+  }
+},
+"markers": {
+  "for_each": "steps.cluster.outputs.clusters",
+  "inputs": { "cells": { "from": "row.cells" } },
+  …
+}
+```
+
+`files` lists the columns that name files. The step that writes the table must also make
+those files, in one of its outputs, and the table names them relative to its own folder.
+`values` lists the other columns that later steps read, here as `{row.size}`.
+
+Before the run, elrio says "up to 50 times" for `markers`, because of `max_rows`. When
+`cluster` finishes, elrio checks its table, and then starts `markers` once for each row. If the
+table has more than 50 rows, lacks a column, has the same cluster twice or names a file that
+isn't there, `cluster` fails and the run says why. Without `max_rows` there is no limit, and
+the preview says "once per row".
+
+If you reuse `cluster` from an earlier run, its table is reused with it.
+
+## Only for the samples that pass a check
+
+A check that reads every sample's results can write a table of the samples that passed:
+
+```json
+"check": {
+  "inputs": { "logs": { "from": "steps.align[*].outputs.log", "stage_as": "logs/{key}.txt" } },
+  …
+  "outputs": { "passed": { "path": "passed.csv", "table": { "key": "sample" } } }
+},
+"count": {
+  "for_each": "steps.check.outputs.passed",
+  "inputs": { "aligned": { "from": "steps.align.outputs.aligned" } },
+  …
+}
+```
+
+The key is `sample`, as in the samplesheet, so `count` gets what `align` made for that same
+sample. The samples that aren't in the table have no `count`. If none passed, `count` doesn't
+run, and the run still succeeds. A later step that gathers every count would then have nothing
+to read, so in that case `check` fails and the run says so.
+
 ## What isn't possible yet
 
-elrio has to know how many times each step runs before the run starts. So a step can't run
-once for each cell cluster that an earlier step finds. That is
-[planned](https://github.com/elrio-io/elrio/issues/79).
+- A step that makes a table can't have a `for_each` itself. One step has to write the table
+  for the whole run.
+- A step can't run again and again until a check passes. That is [an idea for
+  later](https://github.com/elrio-io/elrio/issues/237).

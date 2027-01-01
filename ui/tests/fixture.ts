@@ -23,9 +23,10 @@ export interface Fixture {
   store: string;
   elrio: string;
   path: string;
-  /** `slow` runs for 20 s. `held` runs until its test opens the gate. */
-  pipelines: Record<"big" | "failed" | "fanout" | "held" | "ok" | "slow", string>;
-  /** Where the gates of `held` runs go. */
+  /** `slow` runs for 20 s. `held` runs until its test opens the gate, and so
+   * does `parts`, which then runs `each` for the table that `list` makes. */
+  pipelines: Record<"big" | "failed" | "fanout" | "held" | "ok" | "parts" | "slow", string>;
+  /** Where the gates of `held` and `parts` runs go. */
   gates: string;
   /** The runs that finished before the tests started. `reused` reused
    * every step of `ok` by naming it. `wide_ok` and `wide_failed` are real

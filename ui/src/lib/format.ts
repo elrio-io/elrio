@@ -210,6 +210,8 @@ export function failure(r: FailureReason): string {
         : `its machine failed ${r.times} times, the last while ${machineFault(r.fault)}`;
     case "wrong_output_kind":
       return `wrote the wrong kind of output for ${r.output}`;
+    case "bad_table":
+      return `made a table that can't be used, ${r.output}: ${r.message}`;
     case "engine":
       return `elrio failed: ${r.message}`;
   }

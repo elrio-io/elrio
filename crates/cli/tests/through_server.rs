@@ -254,6 +254,40 @@ fn every_command_that_looks_says_the_same_through_a_server_without_a_database() 
 }
 
 #[test]
+fn a_result_is_traced_back_through_a_table_made_during_the_run() {
+    let sb = Sandbox::new();
+    sb.ok(&["pipelines", "new", "toy"]);
+    let spec = std::fs::read_to_string(sb.dir.path().join("spec.json")).unwrap();
+    let mut spec: Value = serde_json::from_str(&spec).unwrap();
+    let step = |command: &str| {
+        json!({
+            "env": { "process": {} },
+            "command": { "script": command },
+            "outputs": { "out": { "path": "out.csv" } }
+        })
+    };
+    let mut list = step("printf 'part\\np1\\n' > {outputs.out}");
+    list["outputs"]["out"]["table"] = json!({ "key": "part" });
+    let mut part = step("echo {key} > {outputs.out}");
+    part["for_each"] = json!("steps.list.outputs.out");
+    spec["steps"] = json!({ "list": list, "part": part });
+    std::fs::write(sb.dir.path().join("spec.json"), spec.to_string()).unwrap();
+    let report: Value = serde_json::from_str(&sb.ok(&["--json", "run", "spec.json"])).unwrap();
+    let made = report["steps"]["part[p1]"]["outputs"]["out"].as_str();
+    let args = ["provenance", made.unwrap(), "--recursive"];
+
+    let server = sb.serve("127.0.0.1:0");
+    let traced = text(&sb.same(&server, &args).stdout);
+    assert!(
+        traced.contains("runs over the table out of step list = "),
+        "{traced}"
+    );
+    assert!(traced.contains("<- step list (outputs: out)"), "{traced}");
+    sb.same(&server, &[&args[..], &["--json"]].concat());
+    sb.same(&server, &["status", "--json"]);
+}
+
+#[test]
 fn a_list_longer_than_a_page_of_the_api_comes_whole() {
     let sb = Sandbox::new();
     sb.count(&[]);
