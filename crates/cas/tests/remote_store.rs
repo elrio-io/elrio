@@ -746,3 +746,50 @@ async fn an_image_is_recorded_once_per_platform_in_s3() {
     let Some(store) = s3(tmp.path()) else { return };
     image_suite(&store).await;
 }
+
+async fn removal_suite(store: RemoteStore) {
+    let (one, two) = (run_scope(), run_scope());
+    let (a, b) = (store.scoped(one), store.scoped(two));
+    let d = a.put_bytes(b"aligned\n".to_vec()).await.unwrap().digest;
+    b.copy_in(one, &d).await.unwrap();
+    assert_eq!(
+        a.held(&d).await.unwrap().map(|h| (h.size, h.frees)),
+        Some((8, 8))
+    );
+    a.remove(&d).await.unwrap();
+    assert!(!a.has(&d).await.unwrap());
+    assert_eq!(a.held(&d).await.unwrap(), None);
+    assert_eq!(b.read_verified(&d).await.unwrap(), b"aligned\n");
+    a.remove(&d).await.unwrap();
+}
+
+#[tokio::test]
+async fn removing_a_file_from_one_run_leaves_another_runs_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    removal_suite(in_memory(tmp.path())).await;
+}
+
+#[tokio::test]
+async fn removing_a_file_from_one_run_leaves_another_runs_copy_in_s3() {
+    let tmp = tempfile::tempdir().unwrap();
+    if let Some(store) = s3(tmp.path()) {
+        removal_suite(store).await;
+    }
+}
+
+#[tokio::test]
+async fn a_removed_file_leaves_this_machines_cache_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = Arc::new(in_memory(tmp.path()));
+    let cached = cas::CachedStore::new(
+        cas::LocalStore::open(tmp.path().join("local")).unwrap(),
+        remote.clone(),
+        remote,
+    );
+    let run = cached.scoped(run_scope());
+    let d = run.put_bytes(b"aligned\n".to_vec()).await.unwrap().digest;
+    assert_eq!(cached.local_bytes(), 8);
+    run.remove(&d).await.unwrap();
+    assert_eq!(cached.local_bytes(), 0);
+    assert!(run.read_verified(&d).await.is_err());
+}

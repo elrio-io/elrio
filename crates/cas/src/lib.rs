@@ -68,6 +68,15 @@ pub struct PutReceipt {
     pub created: bool,
 }
 
+/// A blob in one area of the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnCopy {
+    pub size: u64,
+    /// How many bytes deleting it frees: none when it shares its place on
+    /// the disk with another area's.
+    pub frees: u64,
+}
+
 #[async_trait]
 pub trait BlobStore: Send + Sync + std::fmt::Debug {
     async fn has(&self, digest: &Digest) -> Result<bool>;
@@ -131,6 +140,15 @@ pub trait BlobStore: Send + Sync + std::fmt::Debug {
     /// §16.3). A copy that does not match is removed and refused with
     /// [`CasError::CopyMismatch`]. Write-if-absent.
     async fn copy_in(&self, from: Scope, digest: &Digest) -> Result<PutReceipt>;
+
+    /// Deletes a blob from this store's own area, and from no other: the
+    /// copies that other runs hold stay (ARCHITECTURE.md §16.9). Deleting one
+    /// that is gone is no error. On S3 it is tagged first, so that the bucket
+    /// keeps the old copy for less time.
+    async fn remove(&self, digest: &Digest) -> Result<()>;
+
+    /// The blob as this store's own area holds it; `None` if it does not.
+    async fn held(&self, digest: &Digest) -> Result<Option<OwnCopy>>;
 
     /// Reads a whole blob into memory and verifies its digest. For small
     /// blobs such as manifests and trees.

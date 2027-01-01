@@ -544,6 +544,25 @@ impl BlobStore for LocalStore {
         }
     }
 
+    async fn remove(&self, d: &Digest) -> Result<()> {
+        let this = self.clone();
+        let d = *d;
+        blocking(move || this.remove_blob(&d)).await
+    }
+
+    async fn held(&self, d: &Digest) -> Result<Option<crate::OwnCopy>> {
+        use std::os::unix::fs::MetadataExt;
+        let p = self.blob_path(d);
+        match tokio::fs::metadata(&p).await {
+            Ok(m) => Ok(Some(crate::OwnCopy {
+                size: m.len(),
+                frees: if m.nlink() > 1 { 0 } else { m.len() },
+            })),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(CasError::io("stat", p.display().to_string(), e)),
+        }
+    }
+
     async fn materialise(&self, d: &Digest, dest: &Path, executable: bool) -> Result<()> {
         let this = self.clone();
         let (d, dest) = (*d, dest.to_owned());

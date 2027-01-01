@@ -439,6 +439,26 @@ impl BlobStore for CachedStore {
         self.remote.signed_url(d, expires_in, save_as).await
     }
 
+    async fn remove(&self, d: &Digest) -> Result<()> {
+        self.remote.remove(d).await?;
+        // This machine's copy, if it kept one of this area. A file in use is
+        // open or hard-linked, so whoever uses it still has it.
+        let shared = &self.shared;
+        shared.local.in_area(self.scope).remove_blob(d)?;
+        if let Ok(mut lru) = shared.lru.lock() {
+            let key = (self.scope, *d);
+            if lru.entries.contains_key(&key) {
+                lru.forget(&key);
+                lru.evicted.push(key);
+            }
+        }
+        Ok(())
+    }
+
+    async fn held(&self, d: &Digest) -> Result<Option<crate::OwnCopy>> {
+        self.remote.held(d).await
+    }
+
     async fn has(&self, d: &Digest) -> Result<bool> {
         self.remote.has(d).await
     }
