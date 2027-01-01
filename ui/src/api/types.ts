@@ -1254,6 +1254,10 @@ export interface SheetColumn {
   choices?: string[];
   kind: ColumnKind;
   name: Name;
+  /**
+   * What a form fills in for every row, for the person to check.
+   */
+  prefill?: string | null;
 }
 /**
  * A row's files, paired from a folder, with the key they suggest.

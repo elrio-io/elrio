@@ -50,7 +50,7 @@ pub(crate) fn makes_tables(spec: &Spec) -> bool {
 }
 
 /// The spec as a plan records it: without paths, descriptions, `accepts`,
-/// resources and image names, none of which a plan's hash may cover.
+/// `prefill`, resources and image names, none of which a plan's hash may cover.
 pub(crate) fn unlocated(spec: &Spec) -> Spec {
     let mut spec = spec.clone();
     spec.pipeline = None;
@@ -63,6 +63,7 @@ pub(crate) fn unlocated(spec: &Spec) -> Spec {
         table.description = None;
         table.path = None;
         table.accepts = BTreeMap::new();
+        table.prefill = BTreeMap::new();
         table.from_folder = None;
     }
     for step in spec.steps.values_mut() {
