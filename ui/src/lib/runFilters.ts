@@ -9,6 +9,7 @@ export const STATE: Record<RunSummary["state"], string> = {
   succeeded: "Succeeded",
   failed: "Failed",
   cancelled: "Cancelled",
+  interrupted: "Interrupted",
   lost: "Lost",
 };
 export const SIGN_OFF: Record<Exclude<Verdict["type"], "cleared"> | "none", string> = {

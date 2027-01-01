@@ -150,8 +150,8 @@ async function answerFrom(page: Page, all: () => Made[]) {
   });
   await page.route("**/api/v1/runs/counts*", (route) => {
     const of = (state: string) => all().filter((r) => r.state === state).length;
-    const [running, succeeded, failed, cancelled, lost] = ["running", "succeeded", "failed", "cancelled", "lost"].map(of);
-    return route.fulfill({ json: { total: all().length, running, succeeded, failed, cancelled, lost, sign_offs: {}, projects: {}, pipelines: {}, versions: {}, started_by: {} } });
+    const [running, succeeded, failed, cancelled, interrupted, lost] = ["running", "succeeded", "failed", "cancelled", "interrupted", "lost"].map(of);
+    return route.fulfill({ json: { total: all().length, running, succeeded, failed, cancelled, interrupted, lost, sign_offs: {}, projects: {}, pipelines: {}, versions: {}, started_by: {} } });
   });
 }
 const listed = (page: Page) => page.locator("[data-run]").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-run")));

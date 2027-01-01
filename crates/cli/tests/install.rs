@@ -222,17 +222,14 @@ fn a_database_numbered_by_project_is_refused() {
 fn before_migrations(bench: &Bench) -> Install<'_> {
     let old = bench.install("store");
     assert_eq!(old.run()["status"], "succeeded");
-    testkit::sql(
-        &old.db,
-        "DROP TABLE elrio_schema_changes, elrio_version_images",
-    );
+    testkit::sql(&old.db, testkit::BEFORE_MIGRATIONS);
     old
 }
 
 fn events(i: &Install<'_>) -> Vec<String> {
     testkit::sql(
         &i.db,
-        "SELECT md5(string_agg(e::text, ',' ORDER BY seq)) FROM elrio_events e",
+        "SELECT md5(string_agg(concat_ws(' ', seq, run_id, ts_ms, kind, payload), ',' ORDER BY seq)) FROM elrio_events",
     )
 }
 
@@ -250,7 +247,7 @@ fn a_database_of_your_own_is_updated_only_when_told() {
     }
     assert_eq!(
         old.ok(&["db", "migrate"]).trim(),
-        "applied 1: all tables\napplied 2: the images of published versions"
+        "applied 1: all tables\napplied 2: the images of published versions\napplied 3: runs that another orchestrator can take over"
     );
     assert_eq!(old.ok(&["db", "migrate"]).trim(), "already up to date");
     // The same install, with the same history.

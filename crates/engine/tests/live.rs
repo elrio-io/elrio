@@ -783,7 +783,7 @@ async fn rows_left_behind_by_a_crash_are_saved_and_removed() {
     assert_eq!(engine.sweep_leftover_logs().await.unwrap(), 0);
     assert!(live.has_rows(attempt).await.unwrap());
 
-    // Once it is lost, the clean-up saves what reached the database.
+    // Once it is recorded as lost, the clean-up saves what reached the database.
     let (db, conn) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
         .await
         .unwrap();
@@ -795,6 +795,7 @@ async fn rows_left_behind_by_a_crash_are_saved_and_removed() {
     )
     .await
     .unwrap();
+    assert_eq!(engine.record_lost_runs().await.unwrap(), 1);
     assert_eq!(engine.sweep_leftover_logs().await.unwrap(), 1);
     assert!(!live.has_rows(attempt).await.unwrap(), "rows are removed");
     let events: Vec<Event> = engine

@@ -118,6 +118,7 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
                 project: project.clone(),
                 analysis,
                 title: title.clone(),
+                held_for: Some(held_for()?),
             };
             run(
                 &cli,
@@ -914,20 +915,7 @@ async fn run(
         );
     }
     let engine = if workers {
-        let queue = Arc::new(engine::queue::PgQueue::connect(&cli.db, &cli.queue_name).await?);
-        let scale = scale_cmd.map(|command| engine::queue::ScaleHook {
-            command,
-            every: std::time::Duration::from_secs(60),
-            on_failure: Some(crate::machine::pool_failed),
-        });
-        let dispatcher = engine::queue::QueueDispatcher::with_scaling(
-            queue,
-            std::time::Duration::from_millis(250),
-            scale,
-        );
-        open_engine(cli, jobs.unwrap_or(256))
-            .await?
-            .with_dispatcher(dispatcher)
+        open_with_workers(cli, &cli.queue_name, jobs.unwrap_or(256), scale_cmd).await?
     } else {
         open_engine(cli, jobs.unwrap_or(4)).await?
     };
@@ -972,6 +960,92 @@ async fn run(
         warn_results_gone(cli, &engine, from).await?;
     }
     let cancel = CancellationToken::new();
+    let run = engine.run_started(&lock, reuse, cancel.clone(), target.start);
+    match or_stopped(&cancel, run).await? {
+        Some(report) => print_report(cli, &engine, &report, from).await,
+        // Nothing records its end, so it is soon recorded as lost, as if
+        // elrio had been killed.
+        None => {
+            eprintln!(
+                "Stopped. `elrio runs` will show the run as lost within a few minutes; --resume carries on from it."
+            );
+            Ok(ExitCode::from(130))
+        }
+    }
+}
+
+/// How long a run with workers waits to be taken over (ARCHITECTURE.md
+/// §14.8), from `ELRIO_TAKE_OVER_WITHIN`, in minutes. Not an option of
+/// `elrio run`, whose options are also the names of a pipeline's inputs.
+fn held_for() -> Result<std::time::Duration> {
+    let said = std::env::var("ELRIO_TAKE_OVER_WITHIN").ok();
+    match said.filter(|v| !v.trim().is_empty()) {
+        None => Ok(engine::takeover::HELD_FOR),
+        Some(v) => held_within(&v),
+    }
+}
+
+fn held_within(minutes: &str) -> Result<std::time::Duration> {
+    // A year. Far more than that is a time that Postgres cannot tell.
+    const MOST: u64 = 365 * 24 * 60;
+    match minutes.trim().parse::<u64>() {
+        Ok(m) if m <= MOST => Ok(std::time::Duration::from_secs(m * 60)),
+        _ => bail!(
+            "ELRIO_TAKE_OVER_WITHIN must be a whole number of minutes, {MOST} (a year) at most, \
+             or 0 for not at all, and is {minutes}"
+        ),
+    }
+}
+
+/// An engine that sends steps to the workers on `queue`.
+async fn open_with_workers(
+    cli: &Cli,
+    queue: &str,
+    jobs: usize,
+    scale_cmd: Option<String>,
+) -> Result<Engine> {
+    let queue = Arc::new(engine::queue::PgQueue::connect(&cli.db, queue).await?);
+    let scale = scale_cmd.map(|command| engine::queue::ScaleHook {
+        command,
+        every: std::time::Duration::from_secs(60),
+        on_failure: Some(crate::machine::pool_failed),
+    });
+    let poll = std::time::Duration::from_millis(250);
+    let dispatcher = engine::queue::QueueDispatcher::with_scaling(queue, poll, scale);
+    Ok(open_engine(cli, jobs).await?.with_dispatcher(dispatcher))
+}
+
+/// `elrio runs take-over`.
+async fn take_over(
+    cli: &Cli,
+    run: &str,
+    jobs: usize,
+    scale_cmd: Option<String>,
+) -> Result<ExitCode> {
+    let here = open_engine(cli, 1).await?;
+    let id = resolve_run(here.log(), run).await?;
+    // Its steps are on the queue it started with, whatever this one is.
+    let queue = here.log().queue_of(id).await?;
+    let queue = queue.as_deref().unwrap_or(&cli.queue_name);
+    let engine = open_with_workers(cli, queue, jobs, scale_cmd).await?;
+    let cancel = CancellationToken::new();
+    match or_stopped(&cancel, engine.take_over(id, cancel.clone())).await? {
+        Some(report) => print_report(cli, &engine, &report, None).await,
+        None => {
+            eprintln!(
+                "Stopped. `elrio runs` will show the run as lost within a few minutes; --resume carries on from it."
+            );
+            Ok(ExitCode::from(130))
+        }
+    }
+}
+
+/// Waits for a run that goes on here. The first Ctrl-C stops it with
+/// `cancel`; after a second, nothing waits for it any more (`None`).
+async fn or_stopped(
+    cancel: &CancellationToken,
+    run: impl Future<Output = Result<engine::run::RunReport, engine::run::EngineError>>,
+) -> Result<Option<engine::run::RunReport>> {
     let twice = async {
         if tokio::signal::ctrl_c().await.is_ok() {
             eprintln!(
@@ -985,17 +1059,22 @@ async fn run(
         // Signals cannot be listened for.
         std::future::pending().await
     };
-    let report = tokio::select! {
-        report = engine.run_started(&lock, reuse, cancel.clone(), target.start) => report?,
-        // Dropping the run kills its steps. Nothing records its end, so it is
-        // soon recorded as lost, as if elrio had been killed.
-        () = twice => {
-            eprintln!("Stopped. `elrio runs` will show the run as lost within a few minutes; --resume carries on from it.");
-            return Ok(ExitCode::from(130));
-        }
-    };
+    tokio::select! {
+        report = run => Ok(Some(report?)),
+        // Dropping the run kills its steps.
+        () = twice => Ok(None),
+    }
+}
+
+/// Prints how a run ended, and returns what `elrio run` exits with.
+async fn print_report(
+    cli: &Cli,
+    engine: &Engine,
+    report: &engine::run::RunReport,
+    from: Option<RunId>,
+) -> Result<ExitCode> {
     if cli.json {
-        print_json(&report)?;
+        print_json(report)?;
     } else {
         let mut sources: Vec<RunId> = report
             .steps
@@ -1174,8 +1253,15 @@ struct StatusReport {
     /// `None` if the run never finished (e.g. the engine was killed).
     status: Option<RunStatus>,
     /// For an unfinished run: `running` while its orchestrator is seen, then
-    /// `lost`. `None` when finished or when the orchestrator kept no record.
+    /// `interrupted` while another may take it over, then `lost`. `None` when finished or when the orchestrator kept no record.
     liveness: Option<&'static str>,
+    /// While it is interrupted: when it was last seen, and until when it
+    /// waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interrupted: Option<engine::view::InterruptedView>,
+    /// Each time that another orchestrator took it over.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    taken_over: Vec<engine::view::TakeoverView>,
     /// Seconds since the orchestrator was last seen, and on which host.
     last_seen_s: Option<f64>,
     host: Option<String>,
@@ -1222,15 +1308,11 @@ async fn run_here(cli: &Cli, run: Option<&str>) -> Result<engine::view::RunView>
         fold.apply(e)?;
     }
     fold.apply_waiting(&engine.log().waiting_attempts(&[run_id]).await?);
+    if fold.view().status.is_none() {
+        fold.settle(engine.log().run_last_seen(run_id).await?);
+    }
     let mut view = fold.into_view();
     engine::view::place(engine.log(), &mut view).await?;
-    if view.status.is_none()
-        && view.lost.is_none()
-        && let Some((host, ago)) = engine.log().run_last_seen(run_id).await?
-    {
-        view.host = Some(host);
-        view.last_seen_s = Some(ago);
-    }
     Ok(view)
 }
 
@@ -1241,7 +1323,6 @@ async fn status(cli: &Cli, server: Option<&Server>, run: Option<&str>) -> Result
     };
     let run_id = view.run_id;
     let status = view.status;
-    let lost = view.lost.as_ref().map(|l| (l.host.clone(), l.last_seen_ms));
     let sources = SourceProgress {
         total: view.inputs.total,
         mirrored: view.inputs.copied,
@@ -1249,21 +1330,17 @@ async fn status(cli: &Cli, server: Option<&Server>, run: Option<&str>) -> Result
         fetched_bytes: view.inputs.fetched_bytes,
     };
     // A recorded loss, or else what the liveness table says.
-    let seen = match (status, lost) {
+    let seen = match (status, &view.lost) {
         (Some(_), _) => None,
-        (None, Some((host, last_seen_ms))) => {
-            let ago = (engine::live::now_ms() - last_seen_ms) as f64 / 1000.0;
-            Some((host, ago.max(engine::run::RUN_LOST_AFTER.as_secs_f64())))
+        (None, Some(lost)) => {
+            let ago = (engine::live::now_ms() - lost.last_seen_ms) as f64 / 1000.0;
+            let ago = ago.max(engine::run::RUN_LOST_AFTER.as_secs_f64());
+            Some((lost.host.clone(), ago))
         }
         (None, None) => view.host.clone().zip(view.last_seen_s),
     };
-    let liveness = seen.as_ref().map(|(_, ago)| {
-        if *ago < engine::run::RUN_LOST_AFTER.as_secs_f64() {
-            "running"
-        } else {
-            "lost"
-        }
-    });
+    let liveness = seen.as_ref().map(|_| view.state.name());
+    let interrupted = view.interrupted.clone();
     let report = StatusReport {
         run_id,
         number: view.number.clone(),
@@ -1271,6 +1348,8 @@ async fn status(cli: &Cli, server: Option<&Server>, run: Option<&str>) -> Result
         plan_hash: view.plan_hash.map(|h| h.to_hex()),
         status,
         liveness,
+        interrupted,
+        taken_over: view.taken_over.clone(),
         last_seen_s: seen.as_ref().map(|(_, ago)| *ago),
         host: seen.map(|(host, _)| host),
         sources,
@@ -1304,6 +1383,7 @@ async fn status(cli: &Cli, server: Option<&Server>, run: Option<&str>) -> Result
             (Some(s), _, _) => format!("{s:?}"),
             (None, Some("running"), _) if report.stop.is_some() => "stopping".into(),
             (None, Some("running"), _) => "running".into(),
+            (None, Some("interrupted"), Some(ago)) => interrupted_words(&report, ago),
             (None, Some(_), Some(ago)) => format!(
                 "orchestrator lost (last seen {} ago on {}); carry on with --resume {name}",
                 human_duration(ago),
@@ -1314,6 +1394,20 @@ async fn status(cli: &Cli, server: Option<&Server>, run: Option<&str>) -> Result
         outln!("run {name}  {status}")?;
         if let Some(t) = &report.title {
             outln!("  title: {t}")?;
+        }
+        for t in &report.taken_over {
+            let ago = (engine::live::now_ms() - t.ts_ms) as f64 / 1000.0;
+            let silent = (t.ts_ms - t.last_seen_ms) as f64 / 1000.0;
+            outln!(
+                "  taken over {} ago on {}, after {} was silent for {}",
+                human_duration(ago),
+                t.host,
+                t.from_host,
+                human_duration(silent)
+            )?;
+        }
+        if report.liveness == Some("interrupted") {
+            outln!("  carry it on with `elrio runs take-over {name}`, unless `elrio serve` does")?;
         }
         if let Some(reason) = &report.reason {
             outln!("  why: {reason}")?;
@@ -1341,6 +1435,20 @@ async fn status(cli: &Cli, server: Option<&Server>, run: Option<&str>) -> Result
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Such as "interrupted: its orchestrator on head-1 was last seen 5m ago;
+/// waiting 55m more to be taken over".
+fn interrupted_words(report: &StatusReport, ago: f64) -> String {
+    let left = report.interrupted.as_ref().map_or(0.0, |i| {
+        (i.until_ms - engine::live::now_ms()) as f64 / 1000.0
+    });
+    format!(
+        "interrupted: its orchestrator on {} was last seen {} ago; waiting {} more to be taken over",
+        report.host.as_deref().unwrap_or("?"),
+        human_duration(ago),
+        human_duration(left)
+    )
 }
 
 fn human_duration(secs: f64) -> String {
@@ -1627,7 +1735,7 @@ async fn runs(
         let n = &r.steps;
         let name = name_of(r);
         let mut line = format!(
-            "{name:<width$} {state:<10} {took:>7}  {}/{}{} done",
+            "{name:<width$} {state:<11} {took:>7}  {}/{}{} done",
             n.done + n.reused,
             if n.at_least { "at least " } else { "" },
             n.total
@@ -1651,9 +1759,18 @@ async fn runs(
 
 /// `elrio runs title` and `elrio runs file` (ARCHITECTURE.md §18).
 async fn runs_action(cli: &Cli, action: &crate::RunsAction) -> Result<ExitCode> {
+    if let crate::RunsAction::TakeOver {
+        run,
+        jobs,
+        scale_cmd,
+    } = action
+    {
+        return take_over(cli, run, *jobs, scale_cmd.clone()).await;
+    }
     let engine = open_engine(cli, 1).await?;
     let log = engine.log();
     match action {
+        crate::RunsAction::TakeOver { .. } => unreachable!("returned above"),
         crate::RunsAction::SignOff {
             run,
             accept,
@@ -2730,4 +2847,21 @@ fn schema(out: &Path) -> Result<ExitCode> {
         std::fs::write(out.join(name), text)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_waits_for_a_year_at_most() {
+        let minutes = |s: &str| held_within(s).map(|d| d.as_secs() / 60).ok();
+        assert_eq!(minutes(" 90 "), Some(90));
+        assert_eq!(minutes("0"), Some(0));
+        assert_eq!(minutes("525600"), Some(525_600));
+        for wrong in ["525601", "4294967295", "-1", "1.5", "an hour"] {
+            let e = held_within(wrong).unwrap_err().to_string();
+            assert!(e.contains(wrong) && e.contains("a year"), "{e}");
+        }
+    }
 }

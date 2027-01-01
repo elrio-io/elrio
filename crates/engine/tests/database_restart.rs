@@ -255,7 +255,12 @@ async fn time_without_a_database_is_not_silence() {
     assert_eq!(next.job, Job::Task(queued.clone()));
     assert!(q.claim("w2", LEASE, 1).await.unwrap().is_none());
     assert!(q.results(&[running.attempt]).await.unwrap().is_empty());
-    let (_, age) = log.run_last_seen(queued.run_id).await.unwrap().unwrap();
+    let age = log
+        .run_last_seen(queued.run_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .ago_s;
     assert!(age < 60.0, "{age}");
     let lost = log.lost_runs(engine::run::RUN_LOST_AFTER).await.unwrap();
     assert!(lost.is_empty(), "{lost:?}");
@@ -294,7 +299,7 @@ async fn someone_new_after_a_crash_takes_nobody_for_lost() {
     let log = EventLog::connect(&pg.url()).await.unwrap();
     let lost = log.lost_runs(engine::run::RUN_LOST_AFTER).await.unwrap();
     assert!(lost.is_empty(), "{lost:?}");
-    let (_, age) = log.run_last_seen(spec.run_id).await.unwrap().unwrap();
+    let age = log.run_last_seen(spec.run_id).await.unwrap().unwrap().ago_s;
     assert!(age < 60.0, "{age}");
     let q = PgQueue::connect(&pg.url(), "q").await.unwrap();
     let next = q.claim("new", LEASE, 1).await.unwrap();

@@ -370,6 +370,53 @@ fn s3_batches(fanout: &Path) -> String {
     format!("s3://{bucket}/{prefix}/")
 }
 
+/// The first entry of a run that only its history knows.
+fn started(plan: &str) -> core_types::event::Event {
+    core_types::event::Event::RunStarted {
+        plan_hash: core_types::Digest::of_blob(plan.as_bytes()),
+        engine_version: "fixture".into(),
+        executor: "process".into(),
+        bindings: Default::default(),
+        reuse: None,
+        pipeline: None,
+        samplesheets: Default::default(),
+        started_by: None,
+        approved_by: None,
+        pipeline_version: None,
+    }
+}
+
+/// A run that was taken over once, and whose second orchestrator went silent
+/// two minutes ago. It waits for a day, and for an elrio that is not here,
+/// so it stays interrupted for as long as the tests take.
+fn interrupted_run(db: &str) -> String {
+    use core_types::event::Event;
+    testkit::long_running_pg();
+    let run = core_types::ids::RunId::new();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let log = engine::eventlog::EventLog::connect(db).await.unwrap();
+        log.append(run, started("an interrupted plan"))
+            .await
+            .unwrap();
+        let taken = Event::RunTakenOver {
+            host: "orchestrator-2".into(),
+            from_host: "orchestrator-1".into(),
+            last_seen_ms: 1_792_800_000_000,
+            token: 2,
+        };
+        log.append(run, taken).await.unwrap();
+    });
+    testkit::sql(
+        db,
+        &format!(
+            "INSERT INTO elrio_runs (run_id, host, last_seen, token, queue, engine_version, held_for_s)
+             VALUES ('{run}', 'orchestrator-2', now() - interval '2 minutes', 2, 'elsewhere', 'fixture', 86400)"
+        ),
+    );
+    run.to_string()
+}
+
 /// A run whose orchestrator stopped without finishing it, as the next
 /// orchestrator records it.
 fn lost_run(db: &str) -> String {
@@ -378,23 +425,7 @@ fn lost_run(db: &str) -> String {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let log = engine::eventlog::EventLog::connect(db).await.unwrap();
-        log.append(
-            run,
-            Event::RunStarted {
-                plan_hash: core_types::Digest::of_blob(b"a lost plan"),
-                engine_version: "fixture".into(),
-                executor: "process".into(),
-                bindings: Default::default(),
-                reuse: None,
-                pipeline: None,
-                samplesheets: Default::default(),
-                started_by: None,
-                approved_by: None,
-                pipeline_version: None,
-            },
-        )
-        .await
-        .unwrap();
+        log.append(run, started("a lost plan")).await.unwrap();
         log.append(
             run,
             Event::RunLost {
@@ -783,6 +814,7 @@ fn serve_the_ui_fixture() {
     let runs = json!({
         "oldest": oldest,
         "lost": lost_run(&db),
+        "interrupted": interrupted_run(&db),
         "reclaimed": reclaimed_run(&db),
         "big": run(&big),
         "failed": run(&failed),

@@ -13,7 +13,7 @@
 | `elrio provenance` | Shows what made a file |
 | `elrio export` | Saves a run's results as a folder |
 | `elrio cat` | Prints a stored file |
-| `elrio runs` | Lists runs, and titles, groups or signs off one |
+| `elrio runs` | Lists runs, and titles, groups, signs off or [takes over](failed-runs.md#the-run-says-interrupted) one |
 | `elrio analyses` | Lists, adds and groups analyses |
 | `elrio projects` | Lists projects, and sets their members and S3 folders |
 | `elrio pipelines` | Lists pipelines, and adds or retires versions |
@@ -41,6 +41,7 @@ You can set these in your shell, so that you don't have to repeat the option.
 | `ELRIO_API` | `--api` | The address of a shared server to [look at](run-from-terminal.md#look-at-runs-on-a-shared-server), such as `https://elrio.example.com` |
 | `ELRIO_PORT` | `--listen` | The port of the web UI, 8080 unless you say otherwise |
 | `ELRIO_RUNTIME` | `--runtime` | `docker` or `podman` |
+| `ELRIO_TAKE_OVER_WITHIN` | | For how many minutes a run on worker machines may be [interrupted](failed-runs.md#the-run-says-interrupted) before it is lost: 60 unless you say otherwise, 0 for not at all, and a year at most |
 | `ELRIO_CACHE_MAX_GB` | `--cache-max-gb` | With S3, how much disk to use for copies |
 
 ## The API

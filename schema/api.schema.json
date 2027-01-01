@@ -2055,7 +2055,42 @@
           ]
         },
         {
-          "description": "A run whose orchestrator was not seen for `RUN_LOST_AFTER`, recorded\nby the next orchestrator's sweep. Not a state transition.",
+          "description": "Another orchestrator carries on a run whose own one went silent\n(ARCHITECTURE.md §14.8). Not a state transition.",
+          "type": "object",
+          "properties": {
+            "from_host": {
+              "type": "string"
+            },
+            "host": {
+              "description": "Where the new orchestrator runs, and where the old one did.",
+              "type": "string"
+            },
+            "last_seen_ms": {
+              "description": "When the old one was last seen, in milliseconds since the Unix\nepoch.",
+              "type": "integer",
+              "format": "int64"
+            },
+            "token": {
+              "description": "Says who is in charge from here on: one more than before.",
+              "type": "integer",
+              "format": "int64"
+            },
+            "type": {
+              "type": "string",
+              "const": "run_taken_over"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "host",
+            "from_host",
+            "last_seen_ms",
+            "token"
+          ]
+        },
+        {
+          "description": "A run whose orchestrator went silent, and that nobody took over in\ntime. Not a state transition.",
           "type": "object",
           "properties": {
             "host": {
@@ -3315,6 +3350,30 @@
         "change",
         "version",
         "by"
+      ]
+    },
+    "InterruptedView": {
+      "description": "A run that waits to be taken over (ARCHITECTURE.md §14.8).",
+      "type": "object",
+      "properties": {
+        "host": {
+          "description": "Where its orchestrator ran.",
+          "type": "string"
+        },
+        "last_seen_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "until_ms": {
+          "description": "When it is lost, unless it is taken over by then.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "host",
+        "last_seen_ms",
+        "until_ms"
       ]
     },
     "KeyHandOff": {
@@ -5857,6 +5916,12 @@
           "type": "integer",
           "format": "int64"
         },
+        "interrupted": {
+          "description": "Those that wait to be taken over.",
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
         "lost": {
           "type": "integer",
           "format": "int64"
@@ -6221,6 +6286,11 @@
           ]
         },
         {
+          "description": "Its orchestrator went silent, and it waits for another to take it\nover (ARCHITECTURE.md §14.8).",
+          "type": "string",
+          "const": "interrupted"
+        },
+        {
           "description": "Its orchestrator stopped without finishing it.",
           "type": "string",
           "const": "lost"
@@ -6493,6 +6563,17 @@
         "inputs": {
           "$ref": "#/$defs/InputProgress"
         },
+        "interrupted": {
+          "description": "Only while it waits to be taken over.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InterruptedView"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "last_seen_s": {
           "type": [
             "number",
@@ -6698,6 +6779,13 @@
               "type": "null"
             }
           ]
+        },
+        "taken_over": {
+          "description": "Each time it was taken over, oldest first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TakeoverView"
+          }
         },
         "title": {
           "description": "What it is for, if someone said.",
@@ -7698,6 +7786,33 @@
         "step",
         "output",
         "digest"
+      ]
+    },
+    "TakeoverView": {
+      "description": "One time that another orchestrator took the run over.",
+      "type": "object",
+      "properties": {
+        "from_host": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "last_seen_ms": {
+          "description": "When the one before was last seen.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "ts_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "ts_ms",
+        "host",
+        "from_host",
+        "last_seen_ms"
       ]
     },
     "TimedReadingView": {

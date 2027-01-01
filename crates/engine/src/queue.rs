@@ -83,6 +83,21 @@ fn left_to_others(worker: usize, secs: usize) -> String {
     )
 }
 
+/// SQL condition: nobody waits for the run's orchestrator to be replaced
+/// (ARCHITECTURE.md §14.8). Until somebody does that, a silent run starts
+/// nothing. Straight after the database was away, silence says nothing.
+fn not_held(session: &Session) -> String {
+    let after = crate::run::RUN_LOST_AFTER;
+    if session.reachable_for() <= after {
+        return "TRUE".into();
+    }
+    format!(
+        "NOT EXISTS (SELECT 1 FROM elrio_runs r WHERE r.run_id = t.run_id
+                     AND r.last_seen < now() - make_interval(secs => {}))",
+        after.as_secs()
+    )
+}
+
 /// SQL expression: how much of a whole worker a job takes, by whichever of
 /// CPUs and memory it takes more of, given parameters `$cpus` and `$memory`
 /// = a worker's total CPUs and memory. Untracked memory (NULL) counts for
@@ -237,7 +252,19 @@ impl PgQueue {
         &self.version
     }
 
+    /// The queue's name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub async fn enqueue(&self, job: &Job) -> Result<i64> {
+        self.enqueue_as(None, job).await
+    }
+
+    /// Queues `job` as the orchestrator with this number for its run
+    /// (ARCHITECTURE.md §14.8). One that is on the queue already, put there
+    /// by the orchestrator before this one, stays as it is.
+    pub async fn enqueue_as(&self, token: Option<i64>, job: &Job) -> Result<i64> {
         let payload = serde_json::to_value(job).map_err(json)?;
         let inputs = job.input_sizes();
         let digests: Vec<String> = inputs.keys().map(|d| d.to_hex()).collect();
@@ -264,11 +291,15 @@ impl PgQueue {
                 (
                     "WITH t AS (
                    INSERT INTO elrio_tasks (queue, run_id, attempt, task_hash, step, spec, state, cpus, memory_mb, version)
-                   VALUES ($1, $2, $3, $4, $5, $6, 'queued', $9, $10, $11) RETURNING id),
+                   SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::jsonb, 'queued',
+                          $9::int, $10::bigint, $11::text
+                   FROM (SELECT elrio_in_charge($2::text, $12::bigint) AS ours) c WHERE c.ours
+                   ON CONFLICT (attempt) DO NOTHING RETURNING id),
                  i AS (
                    INSERT INTO elrio_task_inputs (task_id, digest, size)
                    SELECT t.id, u.d, u.s FROM t, unnest($7::text[], $8::bigint[]) AS u(d, s))
-                 SELECT id FROM t",
+                 SELECT id FROM t
+                 UNION ALL SELECT id FROM elrio_tasks WHERE attempt = $3::text",
                     &[
                         &self.name,
                         &job.run_id().to_string(),
@@ -281,6 +312,7 @@ impl PgQueue {
                         &cpus,
                         &memory_mb,
                         &self.version,
+                        &token,
                     ],
                 ),
                 (
@@ -487,9 +519,11 @@ impl PgQueue {
                            AND {}
                            AND t.version IN ($7, '')
                            AND {}
+                           AND {}
                          ORDER BY position, t.id LIMIT 64",
                         fits(3),
-                        left_to_others(11, 12)
+                        left_to_others(11, 12),
+                        not_held(session)
                     ),
                     &[&self.name, &max, &total_cpus, &free_cpus, &total_mem, &free_mem, &self.version, &lapse, &names, &positions, &worker, &apart],
                 )
@@ -525,8 +559,9 @@ impl PgQueue {
                            AND (COALESCE(mine.bytes, 0) >= COALESCE(other.bytes, 0)
                                 OR t.created_at < now() - make_interval(secs => $4) OR t.state = 'claimed')
                            AND {}
+                           AND {}
                          ORDER BY position, COALESCE(mine.bytes, 0) DESC, t.id
-                         LIMIT 64", fits(6), left_to_others(3, 14)),
+                         LIMIT 64", fits(6), left_to_others(3, 14), not_held(session)),
                         &[&self.name, &max, &worker, &delay.as_secs_f64(), &alive, &total_cpus, &free_cpus, &total_mem, &free_mem, &self.version, &lapse, &names, &positions, &apart],
                     )
                     .await
@@ -717,9 +752,11 @@ impl PgQueue {
                        AND t.created_at <= now() - make_interval(secs => $10)
                        AND NOT ({})
                        AND {}
+                       AND {}
                      GROUP BY t.run_id",
                     fits(3),
-                    left_to_others(11, 12)
+                    left_to_others(11, 12),
+                    not_held(session)
                 ),
                 &[
                     &self.name,
@@ -825,10 +862,9 @@ impl PgQueue {
     }
 
     /// Cancels jobs nobody is waiting for: those of runs whose orchestrator
-    /// is lost (ARCHITECTURE.md §14.3). Jobs already running are left to
-    /// finish, since their results still land in the cache. Nobody is lost
-    /// until the database has been within reach for long enough to hear
-    /// from them.
+    /// is gone and that nobody takes over any more (ARCHITECTURE.md §14.3).
+    /// Jobs already running are left to finish. Nobody is lost until the
+    /// database has been within reach for long enough to hear from them.
     async fn cancel_orphans(&self, session: &Session, lapse: bool) -> Result<()> {
         if session.reachable_for() <= crate::run::RUN_LOST_AFTER {
             return Ok(());
@@ -840,7 +876,9 @@ impl PgQueue {
                  WHERE t.queue = $1
                    AND (t.state = 'queued' OR (t.state = 'claimed' AND $4::bool AND t.lease_expires < now()))
                    AND EXISTS (SELECT 1 FROM elrio_runs r WHERE r.run_id = t.run_id
-                               AND r.last_seen < now() - make_interval(secs => $2))",
+                               AND r.last_seen < now() - make_interval(secs => $2)
+                               AND (r.ended_at IS NOT NULL
+                                    OR r.last_seen < now() - make_interval(secs => r.held_for_s)))",
                 &[
                     &self.name,
                     &crate::run::RUN_LOST_AFTER.as_secs_f64(),
@@ -1053,16 +1091,26 @@ impl PgQueue {
     /// Cancels one attempt: queued ones finish as cancelled at once; running
     /// ones are asked to stop at their next heartbeat.
     pub async fn cancel_attempt(&self, attempt: AttemptId) -> Result<()> {
-        self.cancel_where("attempt = $1", &attempt.to_string())
+        self.cancel_where("attempt = $1", &attempt.to_string(), None)
             .await
     }
 
     /// Cancels every unfinished attempt of a run.
     pub async fn cancel_run(&self, run: RunId) -> Result<()> {
-        self.cancel_where("run_id = $1", &run.to_string()).await
+        self.cancel_where("run_id = $1", &run.to_string(), None)
+            .await
     }
 
-    async fn cancel_where(&self, cond: &str, value: &str) -> Result<()> {
+    /// Cancels what matches `cond`, as the orchestrator with this number for
+    /// this run, if any: one that was replaced cancels nothing.
+    async fn cancel_where(
+        &self,
+        cond: &str,
+        value: &str,
+        charge: Option<(RunId, i64)>,
+    ) -> Result<()> {
+        let run = charge.map(|(r, _)| r.to_string());
+        let token = charge.map(|(_, t)| t);
         let cancelled = serde_json::to_value(AttemptOutcome::Cancelled).map_err(json)?;
         // One statement, so that a job being handed back at this moment is
         // either still claimed or queued already, never missed.
@@ -1074,9 +1122,10 @@ impl PgQueue {
                          result = CASE WHEN state = 'queued' THEN $2 ELSE result END,
                          updated_at = CASE WHEN state = 'queued' THEN now() ELSE updated_at END,
                          state = CASE WHEN state = 'queued' THEN 'done' ELSE state END
-                     WHERE {cond} AND state IN ('queued', 'claimed')"
+                     FROM (SELECT elrio_in_charge($3::text, $4::bigint) AS ours) c
+                     WHERE c.ours AND {cond} AND state IN ('queued', 'claimed')"
                 ),
-                &[&value, &cancelled],
+                &[&value, &cancelled, &run, &token],
             )
             .await
             .map_err(pg)?;
@@ -1115,6 +1164,32 @@ impl PgQueue {
             .map_err(pg)?;
         let usage: Option<serde_json::Value> = row.and_then(|r| r.get(0));
         usage.map(serde_json::from_value).transpose().map_err(json)
+    }
+
+    /// The input copies of a run that are queued or being made, by input:
+    /// the newest of each.
+    pub(crate) async fn copies_under_way(
+        &self,
+        run: RunId,
+    ) -> Result<std::collections::BTreeMap<core_types::SourceId, AttemptId>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT spec FROM elrio_tasks
+                 WHERE run_id = $1 AND step LIKE 'source:%' AND state IN ('queued', 'claimed')
+                   AND NOT cancel_requested
+                 ORDER BY id",
+                &[&run.to_string()],
+            )
+            .await
+            .map_err(pg)?;
+        let mut out = std::collections::BTreeMap::new();
+        for r in rows {
+            if let Job::Ingest(i) = serde_json::from_value(r.get(0)).map_err(json)? {
+                out.insert(i.source, i.attempt);
+            }
+        }
+        Ok(out)
     }
 
     /// Attempts of a step in a run, oldest first.
@@ -1312,15 +1387,21 @@ impl QueueDispatcher {
 
 #[async_trait::async_trait]
 impl Dispatcher for QueueDispatcher {
-    async fn dispatch(&self, job: Job, cancel: CancellationToken) -> Result<Finished> {
+    async fn dispatch(
+        &self,
+        job: Job,
+        token: Option<i64>,
+        cancel: CancellationToken,
+    ) -> Result<Finished> {
         let attempt = job.attempt();
+        let charge = token.map(|t| (job.run_id(), t));
         let (tx, mut rx) = oneshot::channel();
         self.waiters
             .lock()
             .map_err(|_| EngineError::Queue("waiters poisoned".into()))?
             .insert(attempt, (tx, job.needs().0));
         let queue = self.queue.patient(cancel.clone());
-        if let Err(e) = queue.enqueue(&job).await {
+        if let Err(e) = queue.enqueue_as(token, &job).await {
             if let Ok(mut w) = self.waiters.lock() {
                 w.remove(&attempt);
             }
@@ -1329,14 +1410,23 @@ impl Dispatcher for QueueDispatcher {
         tokio::select! {
             outcome = &mut rx => outcome.map_err(|_| EngineError::Queue("result poller stopped".into())),
             () = cancel.cancelled() => {
-                queue.cancel_attempt(attempt).await?;
+                queue
+                    .cancel_where("attempt = $1", &attempt.to_string(), charge)
+                    .await?;
                 rx.await.map_err(|_| EngineError::Queue("result poller stopped".into()))
             }
         }
     }
 
-    async fn give_up(&self, run: RunId) -> Result<()> {
-        self.queue.cancel_run(run).await
+    async fn give_up(&self, run: RunId, token: Option<i64>) -> Result<()> {
+        let charge = token.map(|t| (run, t));
+        self.queue
+            .cancel_where("run_id = $1", &run.to_string(), charge)
+            .await
+    }
+
+    fn queue(&self) -> Option<&PgQueue> {
+        Some(&self.queue)
     }
 }
 

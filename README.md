@@ -70,7 +70,7 @@ checked it, and every limit we know of. The main ones:
 - It doesn't read Nextflow, Snakemake or WDL pipelines.
 - There is only one ready-made pipeline for real data, which
   [counts genes in RNA-seq samples](https://github.com/elrio-io/pipelines/blob/main/rnaseq/README.md).
-- A run stops if the computer that started it does. Finished steps are kept,
+- A run on your own computer stops if the computer does. Finished steps are kept,
   and you resume the run yourself.
 - The only cloud is AWS.
 - It hasn't had an independent security review. Read [SECURITY.md](SECURITY.md)

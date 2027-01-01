@@ -404,6 +404,21 @@ test("a_lost_run_says_where_it_ran", async ({ page }) => {
   await expect(lost).toContainText("last seen");
 });
 
+test("the_run_page_says_interrupted_while_a_run_waits", async ({ page }) => {
+  await page.goto(`/runs/${fixture().runs.interrupted}`);
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Interrupted");
+  const waits = page.locator('[data-field="interrupted"]');
+  await expect(waits).toContainText("on orchestrator-2, was last seen");
+  await expect(waits).toContainText(/waits until .+ for another to take it over/);
+  await expect(page.locator('[data-field="run-taken-over"]')).toContainText("on orchestrator-2, after orchestrator-1 went silent");
+  // It has not ended: it can be stopped, and nothing says what to do next.
+  await expect(page.getByRole("button", { name: "Stop this run" })).toBeVisible();
+  await expect(page.locator('[data-field="lost"]')).toHaveCount(0);
+  await page.goto("/?status=interrupted");
+  await expect(page.locator("[data-run]")).toHaveCount(1);
+  await expect(page.locator('[data-run] [data-field="state"]')).toHaveText("Interrupted");
+});
+
 test("a_run_that_missed_inputs_names_them_and_the_steps_that_failed", async ({ page }) => {
   // The history is the engine's to make; here the answer is the server's.
   const gone = { type: "gone", message: "no such object" };

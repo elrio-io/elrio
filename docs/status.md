@@ -20,6 +20,7 @@ page says what works, what we have only tried in tests, and what is missing.
 | Sign-in through a company's account, and three roles | Works |
 | Look at a shared server's runs, logs and files from your own terminal, with only a login | Works |
 | Files in S3 | Works |
+| A run on worker machines goes on after the server machine restarts | Works in tests. Not tried on AWS yet |
 | Install, upgrade and take down on AWS | Upgrades are used on our own install. Setting up from nothing with `elrio cloud up`, and `elrio cloud down`, have only been tested without AWS |
 | Get deleted files back on AWS, for 90 days | Built, and tried on an imitation of S3. Not tried on AWS yet, nor is the database's protection against being deleted |
 | Many machines on AWS | Works. On our own install, on 27 December 2026, a machine that failed was replaced during a run, and a small run ended while a big one was still going. A run also carried on when the database restarted. A machine's limits of 24 hours and 3 days, and replacing one that freezes, have only been tested without AWS |
@@ -47,9 +48,9 @@ merged, with real containers, a real Postgres and an imitation of S3.
 
 - You write the pipeline file yourself, or ask an AI agent to. elrio can't read
   Nextflow, Snakemake or WDL.
-- A run stops if the computer that started it does. On AWS that is the server machine.
-  Steps that finished are kept, but somebody has to notice and resume the run. [Another
-  machine taking over](https://github.com/elrio-io/elrio/issues/111) is planned.
+- A run whose steps run on your own computer stops if the computer does. Steps that
+  finished are kept, and you [resume the run](run-from-terminal.md#stop-it) yourself. Only a
+  run on worker machines goes on by itself.
 - A pipeline can't run a step again and again until a check passes. That is
   [an idea for later](https://github.com/elrio-io/elrio/issues/237).
 - AWS is the only cloud, and S3 the only remote storage. Other clouds are

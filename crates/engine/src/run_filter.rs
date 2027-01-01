@@ -240,12 +240,14 @@ const STATE_JOINS: &str = "\
 
 /// Where the run that started with entry `s` stands, as `RunFold::settle`
 /// says it in Rust. `lost_after` is the parameter for how many seconds of
-/// silence mean that it is lost.
+/// silence mean that its orchestrator is gone.
 fn state(lost_after: &str) -> String {
     format!(
         "CASE WHEN f.status IS NOT NULL THEN f.status \
-         WHEN l.run_id IS NOT NULL OR r.last_seen IS NULL \
-           OR extract(epoch FROM now() - r.last_seen)::float8 > {lost_after}::float8 THEN 'lost' \
+         WHEN l.run_id IS NOT NULL OR r.last_seen IS NULL THEN 'lost' \
+         WHEN extract(epoch FROM now() - r.last_seen)::float8 > {lost_after}::float8 THEN \
+           CASE WHEN extract(epoch FROM now() - r.last_seen)::float8 <= r.held_for_s \
+           THEN 'interrupted' ELSE 'lost' END \
          ELSE 'running' END"
     )
 }
@@ -295,8 +297,9 @@ fn ordered_by(column: RunColumn, state: &str) -> String {
         RunColumn::Ended => "f.ts_ms".to_owned(),
         RunColumn::Took => format!(
             "CASE {state} WHEN 'lost' THEN NULL \
-               WHEN 'running' THEN (extract(epoch FROM now()) * 1000)::bigint \
-               ELSE f.ts_ms END - s.ts_ms"
+               WHEN 'running' THEN {now} WHEN 'interrupted' THEN {now} \
+               ELSE f.ts_ms END - s.ts_ms",
+            now = "(extract(epoch FROM now()) * 1000)::bigint"
         ),
     }
 }

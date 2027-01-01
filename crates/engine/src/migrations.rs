@@ -39,6 +39,12 @@ const ALL: &[Migration] = &[
         sql: include_str!("../migrations/0002_version_images.sql"),
         breaks_older: false,
     },
+    Migration {
+        number: 3,
+        name: "runs that another orchestrator can take over",
+        sql: include_str!("../migrations/0003_takeovers.sql"),
+        breaks_older: false,
+    },
 ];
 
 /// Lets one process at a time change the tables.
@@ -230,13 +236,13 @@ mod tests {
     use super::*;
 
     const ADDS: Migration = Migration {
-        number: 3,
+        number: 4,
         name: "a column",
         sql: "ALTER TABLE elrio_tasks ADD COLUMN extra TEXT",
         breaks_older: false,
     };
     const BREAKS: Migration = Migration {
-        number: 3,
+        number: 4,
         name: "a removed column",
         sql: "ALTER TABLE elrio_tasks DROP COLUMN logs",
         breaks_older: true,
@@ -277,6 +283,10 @@ mod tests {
                 (
                     2,
                     "caf450e10a4d23e5415dc354990898aa9f2d0856ee107e56613ec6b7c173cf7b".to_owned()
+                ),
+                (
+                    3,
+                    "163989c32ce7a18dc2415818c77ccabc9c96641795a94734a9253a69b38773e2".to_owned()
                 )
             ]
         );
@@ -287,13 +297,13 @@ mod tests {
     async fn each_migration_runs_once_and_is_recorded() {
         let db = testkit::fresh_db();
         let mut c = open(&db).await;
-        assert_eq!(numbers(&apply(&mut c).await.unwrap()), [1, 2]);
+        assert_eq!(numbers(&apply(&mut c).await.unwrap()), [1, 2, 3]);
         // Adding a column twice would fail.
         let all = then(ADDS);
         assert_eq!(look(&c, &all).await.unwrap().0, State::Behind);
         assert_eq!(
             numbers(&apply_all(&mut c, &all, GIVE_UP).await.unwrap()),
-            [3]
+            [4]
         );
         assert_eq!(
             numbers(&apply_all(&mut c, &all, GIVE_UP).await.unwrap()),
@@ -307,7 +317,8 @@ mod tests {
             [
                 "1 all tables",
                 "2 the images of published versions",
-                "3 a column"
+                "3 runs that another orchestrator can take over",
+                "4 a column"
             ]
         );
     }
@@ -342,7 +353,7 @@ mod tests {
         apply(&mut c).await.unwrap();
         let mut all = then(ADDS);
         all.push(Migration {
-            number: 4,
+            number: 5,
             name: "a mistake",
             sql: "ALTER TABLE elrio_no_such_table ADD COLUMN x TEXT",
             breaks_older: false,
@@ -350,7 +361,7 @@ mod tests {
         apply_all(&mut c, &all, GIVE_UP).await.unwrap_err();
         assert_eq!(
             numbers(&apply_all(&mut c, &then(ADDS), GIVE_UP).await.unwrap()),
-            [3]
+            [4]
         );
     }
 
@@ -378,6 +389,6 @@ mod tests {
         }
         assert!(!upgrade.is_finished());
         page.commit().await.unwrap();
-        assert_eq!(numbers(&upgrade.await.unwrap().unwrap()), [3]);
+        assert_eq!(numbers(&upgrade.await.unwrap().unwrap()), [4]);
     }
 }

@@ -16,7 +16,7 @@ import { Card } from "../components/ui/Card";
 import { PageHeader } from "../components/ui/PageHeader";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { day, megabytes, pipelineName, toneOf, toneOfVerdict, VERDICT, who, type Tone } from "../lib/format";
-import { builtSheet, inPipeline, shapeOf } from "../lib/run";
+import { builtSheet, inPipeline, isGoing, shapeOf } from "../lib/run";
 import { STATE } from "../lib/runFilters";
 
 const crumbs = (v: RunView) => [{ label: "Runs", to: "/" }, { label: runName(v), to: runAddress(v) }];
@@ -508,7 +508,7 @@ export function Compare() {
   const groups: Group[] = [...tasks]
     .filter(([, all]) => all.length > 0)
     .map(([name, all]) => ({ name, tasks: all, status: WORST.find((w) => all.some(([, s]) => s.status === w)) ?? "same" }));
-  const going = [a, b].filter((v) => v.state === "running");
+  const going = [a, b].filter((v) => isGoing(v.state));
   const more = [a, b].filter((v) => c.may_have_more?.includes(v.run_id) && !going.includes(v));
   return (
     <div className="grid gap-4">

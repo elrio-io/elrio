@@ -145,6 +145,21 @@ class Rotate(unittest.TestCase):
 class OnTheServer(unittest.TestCase):
     """The scripts themselves, with stand-ins for the programs they use."""
 
+    def test_a_run_that_waits_to_be_taken_over_is_in_progress_too(self):
+        runs = [
+            {"run_id": "01A", "number": "TOY-1", "state": "running"},
+            {"run_id": "01B", "number": "TOY-2", "state": "interrupted"},
+            {"run_id": "01C", "state": "succeeded"},
+            {"run_id": "01D", "state": "lost"},
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            says = pathlib.Path(d) / "elrio"
+            says.write_text(f"#!/bin/sh\ncat <<'EOF'\n{json.dumps(runs)}\nEOF\n")
+            says.chmod(0o755)
+            script = rotate.RUNNING.replace("/usr/local/bin/elrio-env /usr/local/bin/elrio", str(says))
+            out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.split(), ["TOY-1", "TOY-2"])
+
     def run_script(self, body, stage="", ping="exit 0", serve="exit 0"):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)

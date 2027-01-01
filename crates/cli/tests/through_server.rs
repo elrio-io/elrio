@@ -629,12 +629,12 @@ fn watch_through_a_server_ends_when_the_run_is_lost() {
         assert!(Instant::now() < deadline, "the run never started");
         std::thread::sleep(Duration::from_millis(50));
     }
-    // Its process dies without a word, and has been silent for a while.
+    // Its process dies without a word, and nobody took the run over in time.
     run.kill().unwrap();
     run.wait().unwrap();
     testkit::sql(
         &sb.db,
-        "UPDATE elrio_runs SET last_seen = now() - interval '5 minutes'",
+        "UPDATE elrio_runs SET last_seen = now() - interval '2 hours'",
     );
     let server = sb.serve("127.0.0.1:0");
     let mut watch = sb

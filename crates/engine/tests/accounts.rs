@@ -603,9 +603,10 @@ async fn keys_made_before_keys_ended_last_30_days_from_the_upgrade() {
     // As a key made before keys ended.
     raw(&db)
         .await
-        .batch_execute(
-            "UPDATE elrio_agent_keys SET expires_ms = NULL; DROP TABLE elrio_schema_changes, elrio_version_images",
-        )
+        .batch_execute(&format!(
+            "UPDATE elrio_agent_keys SET expires_ms = NULL; {}",
+            testkit::BEFORE_MIGRATIONS
+        ))
         .await
         .unwrap();
     let before = engine::live::now_ms();

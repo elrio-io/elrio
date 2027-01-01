@@ -148,6 +148,7 @@ export function toneOf(s: string): Tone {
     case "ready":
       return "run";
     case "cancelled":
+    case "interrupted":
       return "warn";
     default:
       return "wait";
@@ -176,6 +177,7 @@ export function stateTone(s: string): string {
       return "text-run-ink";
     case "cancelled":
     case "skipped":
+    case "interrupted":
       return "text-warn-ink";
     default:
       return "text-muted";

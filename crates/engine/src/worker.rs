@@ -113,6 +113,7 @@ impl Engine {
             usage,
             nth_try,
             keep_failed: 0,
+            under_way: None,
         };
         Ok(ctx.attempt(spec.attempt, spec.task_hash).await)
     }

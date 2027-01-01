@@ -143,6 +143,13 @@ impl Task<Pending> {
 }
 
 impl Task<Ready> {
+    /// A step that the run's history already says is ready (ARCHITECTURE.md
+    /// §14.8).
+    pub(crate) fn ready_already(step: StepId, task_hash: Digest) -> Self {
+        let state = Ready { task_hash };
+        Self { step, state }
+    }
+
     /// Its result was copied in from `from_run` and checked: `blobs` is
     /// every blob copied, besides the manifest.
     pub fn reuse(
@@ -192,6 +199,12 @@ impl Task<Ready> {
 }
 
 impl Task<Running> {
+    /// A step whose attempt the run's history already says is running.
+    pub(crate) fn running_already(step: StepId, task_hash: Digest, attempt: AttemptId) -> Self {
+        let state = Running { task_hash, attempt };
+        Self { step, state }
+    }
+
     pub fn succeed(self) -> (Task<Succeeded>, Event) {
         let Running { task_hash, attempt } = self.state;
         let e = Event::TaskSucceeded {
@@ -370,6 +383,7 @@ pub fn event_step(event: &Event) -> Option<&StepId> {
         Event::RunStarted { .. }
         | Event::RunFinished { .. }
         | Event::RunLost { .. }
+        | Event::RunTakenOver { .. }
         | Event::RunNumbered { .. }
         | Event::RunFiled { .. }
         | Event::RunTitled { .. }
