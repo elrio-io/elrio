@@ -193,7 +193,7 @@ export function StepDetail({
               <Link to={fileAddress(o.digest, { run, step: s.name })} title={`Its output ${o.name}`} className="font-mono text-link">
                 {o.file_name || o.name}
               </Link>{" "}
-              <span className="text-muted">{o.kind === "dir" ? "folder" : bytes(o.size)}</span>
+              <span className="text-muted">{o.deleted ? "deleted" : o.kind === "dir" ? "folder" : bytes(o.size)}</span>
             </li>
           ))}
         </ul>

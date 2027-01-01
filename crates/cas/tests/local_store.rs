@@ -380,3 +380,45 @@ async fn files_kept_in_an_earlier_folder_are_read_from_there() {
     std::fs::remove_dir_all(earlier.root()).unwrap();
     assert!(other.has(&r.digest).await.unwrap());
 }
+
+#[tokio::test]
+async fn removing_a_file_from_one_run_leaves_another_runs_copy() {
+    use cas::Scope;
+    use core_types::ids::RunId;
+    let (_d, s) = store();
+    let (one, two) = (Scope::Run(RunId::new()), Scope::Run(RunId::new()));
+    let (a, b) = (s.scoped(one), s.scoped(two));
+    let d = a.put_bytes(b"aligned\n".to_vec()).await.unwrap().digest;
+    assert_eq!(
+        a.held(&d).await.unwrap().map(|h| (h.size, h.frees)),
+        Some((8, 8))
+    );
+    b.copy_in(one, &d).await.unwrap();
+    // They share one place on the disk, so deleting one frees nothing.
+    assert_eq!(
+        a.held(&d).await.unwrap().map(|h| (h.size, h.frees)),
+        Some((8, 0))
+    );
+    a.remove(&d).await.unwrap();
+    assert!(!a.has(&d).await.unwrap());
+    assert_eq!(a.held(&d).await.unwrap(), None);
+    assert_eq!(b.read_verified(&d).await.unwrap(), b"aligned\n");
+    assert_eq!(
+        b.held(&d).await.unwrap().map(|h| (h.size, h.frees)),
+        Some((8, 8))
+    );
+    // Again, as after an interruption.
+    a.remove(&d).await.unwrap();
+}
+
+#[tokio::test]
+async fn removing_a_file_of_a_run_never_touches_the_old_shared_area() {
+    use cas::Scope;
+    let (_d, s) = store();
+    let d = s.put_bytes(b"old\n".to_vec()).await.unwrap().digest;
+    let run = s.scoped(Scope::Run(core_types::ids::RunId::new()));
+    assert!(run.has(&d).await.unwrap());
+    assert_eq!(run.held(&d).await.unwrap(), None);
+    run.remove(&d).await.unwrap();
+    assert!(s.has(&d).await.unwrap());
+}

@@ -72,6 +72,13 @@ fn stopping_words(v: &Value, number: Option<&str>) -> String {
     }
 }
 
+/// What to tell the person about a run that is being cleaned up.
+fn cleaning_words(name: &str, page: &str) -> String {
+    format!(
+        "{name} is being cleaned up: the files its steps made for each other are being deleted, and its results, history and logs stay. Its page is {page}."
+    )
+}
+
 /// What to tell the person about a launch that waits for its images.
 fn waiting_words(v: &Value) -> String {
     let steps: Vec<String> = v["waiting_for"]
@@ -266,6 +273,12 @@ pub struct TitleArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StopArgs {
     /// The run to stop: its number, such as RNASEQ-14, or its run id.
+    pub run: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CleanUpArgs {
+    /// The run to clean up: its number, such as RNASEQ-14, or its run id.
     pub run: String,
 }
 
@@ -1064,6 +1077,46 @@ impl Elrio {
     }
 
     #[tool(
+        description = "Ask to clean up a run that succeeded, to save storage: this deletes the files that its steps made for each other, such as alignments that a later step has read. Its results, history and logs stay, but a later run can't reuse the steps whose files are gone. Suggest it only when the person wants to free space. elrio asks the person to confirm, and says how many files go, in a prompt from this app; an app that cannot show one gets the command the person runs to approve it.",
+        annotations(read_only_hint = false, destructive_hint = true)
+    )]
+    async fn clean_up_run(
+        &self,
+        Parameters(a): Parameters<CleanUpArgs>,
+        context: RequestContext<RoleServer>,
+        RequestState(state): RequestState,
+        InputResponses(responses): InputResponses,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let agent = agent_name(&context);
+        if let (Some(request), Some(responses)) = (state, responses) {
+            let yes = responses
+                .get(PROMPT)
+                .is_some_and(|r| r["action"] == "accept");
+            return self
+                .reply(&request, yes, &agent, Kind::CleanUp)
+                .await
+                .map(Into::into);
+        }
+        let body = json!({ "by": { "type": "agent", "name": agent } });
+        let req = self
+            .http
+            .post(format!("{}/api/v1/runs/{}/clean-up", self.api, a.run))
+            .json(&body);
+        let waiting = match self.send(req).await {
+            Ok(v) if v.get("request").is_some() => v,
+            Ok(v) => {
+                let v = self.run_pages(v);
+                let name = v["number"].as_str().unwrap_or(&a.run);
+                let words = cleaning_words(name, v["page"].as_str().unwrap_or_default());
+                return said(v, words).map(Into::into);
+            }
+            Err(m) => return failed(m).map(Into::into),
+        };
+        self.ask_person(waiting, context, &agent, Kind::CleanUp)
+            .await
+    }
+
+    #[tool(
         description = "Ask to file a run in a project, by the project's key from list_projects, to move it to another project, or, with no project, to take it out of one. Its number never changes. elrio asks the person to confirm in a prompt from this app, because a project will decide who can see the run; an app that cannot show one gets the command the person runs to approve it. Filing a run where it already is asks nobody.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
@@ -1240,6 +1293,7 @@ impl Elrio {
 enum Kind {
     Start,
     Stop,
+    CleanUp,
     File,
     FileInAnalysis,
     FileAnalysis,
@@ -1279,6 +1333,10 @@ impl Elrio {
                     "The run goes on until a person agrees to stop it. Ask them to approve that now on elrio's Requests page, {}.",
                     page.as_str().unwrap_or_default(),
                 ),
+                Kind::CleanUp => format!(
+                    "Nothing is deleted until a person agrees. Ask them to approve it on elrio's Requests page, {}.",
+                    page.as_str().unwrap_or_default(),
+                ),
                 Kind::File | Kind::FileInAnalysis | Kind::FileAnalysis => format!(
                     "This filing waits for a person. Ask them to approve it on elrio's Requests page, {}.",
                     page.as_str().unwrap_or_default(),
@@ -1301,6 +1359,10 @@ impl Elrio {
                 ),
                 Kind::Stop => format!(
                     "The run goes on until a person agrees to stop it, and this app cannot show elrio's prompt. Ask the person to run `{}` in their terminal now.",
+                    waiting["approve_with"].as_str().unwrap_or_default(),
+                ),
+                Kind::CleanUp => format!(
+                    "Nothing is deleted until a person agrees, and this app cannot show elrio's prompt. Ask the person to run `{}` in their terminal.",
                     waiting["approve_with"].as_str().unwrap_or_default(),
                 ),
                 Kind::File | Kind::FileInAnalysis | Kind::FileAnalysis => format!(
@@ -1368,6 +1430,16 @@ impl Elrio {
                 let words = stopping_words(&v, number.as_deref());
                 said(v, format!("The person agreed in the prompt. {words}"))
             }
+            (Ok(v), Kind::CleanUp) if yes => {
+                let run = v["run_id"].as_str().unwrap_or_default();
+                let view = match self.get(&format!("/api/v1/runs/{run}")).await {
+                    Ok(view) => self.run_pages(view),
+                    Err(m) => return failed(m),
+                };
+                let name = view["number"].as_str().unwrap_or(run);
+                let words = cleaning_words(name, view["page"].as_str().unwrap_or_default());
+                said(v, format!("The person agreed in the prompt. {words}"))
+            }
             (Ok(v), Kind::File) if yes => {
                 let run = v["run_id"].as_str().unwrap_or_default();
                 let view = match self.get(&format!("/api/v1/runs/{run}")).await {
@@ -1426,6 +1498,7 @@ impl Elrio {
                 let what = match kind {
                     Kind::Start => "started",
                     Kind::Stop => "stopped",
+                    Kind::CleanUp => "deleted",
                     Kind::File | Kind::FileInAnalysis | Kind::FileAnalysis => "filed",
                 };
                 said(

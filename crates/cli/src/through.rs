@@ -68,6 +68,7 @@ fn does(command: &Command) -> Does {
             Some(RunsAction::Title { .. }) => Changes("elrio runs title"),
             Some(RunsAction::File { .. }) => Changes("elrio runs file"),
             Some(RunsAction::SignOff { .. }) => Changes("elrio runs sign-off"),
+            Some(RunsAction::CleanUp { .. }) => Changes("elrio runs clean-up"),
         },
         Command::Analyses { action } => match action {
             None => Looks,
@@ -84,7 +85,12 @@ fn does(command: &Command) -> Does {
         Command::Projects { action } => match action {
             None
             | Some(ProjectsAction::Members { action: None, .. })
-            | Some(ProjectsAction::Folders { action: None, .. }) => Looks,
+            | Some(ProjectsAction::Folders { action: None, .. })
+            | Some(ProjectsAction::CleanUp {
+                after_days: None,
+                never: false,
+                ..
+            }) => Looks,
             Some(ProjectsAction::Add { .. }) => Changes("elrio projects add"),
             Some(ProjectsAction::Rename { .. }) => Changes("elrio projects rename"),
             Some(ProjectsAction::Members {
@@ -95,6 +101,7 @@ fn does(command: &Command) -> Does {
                 action: Some(FoldersAction::Add { .. } | FoldersAction::Remove { .. }),
                 ..
             }) => Changes("elrio projects folders"),
+            Some(ProjectsAction::CleanUp { .. }) => Changes("elrio projects clean-up"),
         },
         Command::Builds { action } => match action {
             None | Some(BuildsAction::Show { .. }) => Looks,

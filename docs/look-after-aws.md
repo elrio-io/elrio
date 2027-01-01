@@ -169,7 +169,8 @@ here too.
 ## Get a deleted file back
 
 S3 keeps every deleted or replaced file for 90 days. After that it is gone. The old files
-cost as much as any others, about $23 a month for 1 TB.
+cost as much as any others, about $23 a month for 1 TB. Files that [cleaning up a
+run](free-space.md) deleted are kept for only 7 days, so that it saves money soon.
 
 You need admin rights in the AWS account, because the `elrio-install` role can't do this. You
 also need the run's long ID, which isn't its name `RNASEQ-14`. It is the `run_id` that [this

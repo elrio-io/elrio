@@ -4456,3 +4456,76 @@ async fn a_server_with_logins_never_lists_its_own_disk() {
     let (_, body) = get(&server, Some(&priya), "/api/v1/folders?location=/etc/").await;
     assert!(body.to_string().contains("only s3:// folders"), "{body}");
 }
+
+/// Priya is an admin, Sam may start runs, and Lee only looks.
+#[tokio::test]
+async fn only_someone_who_may_start_runs_and_sees_it_cleans_up_a_run() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    sb.ok(&["projects", "members", "ATLAS", "add", "lee@example.com"]);
+    run_in(&sb, Some("ATLAS"));
+    let server = sb.serve_with_logins(&sign_in);
+    let sam = log_in(&server, "sam@example.com").await;
+    let lee = log_in(&server, "lee@example.com").await;
+    let priya = log_in(&server, "priya@example.com").await;
+    let path = "/api/v1/runs/COUNT-1/clean-up";
+    let (status, body) = post(&server, Some(&lee), path, &json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = get(&server, Some(&sam), path).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = post(&server, Some(&sam), path, &json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    // An agent only asks, and a person who sees the run answers.
+    let key = make_key(&server, &priya, "claude-code").await;
+    let (status, asked) = agent_post(&server, &key, path, &json!({})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{asked}");
+    assert_eq!(asked["actions"], json!(["clean-up-run"]), "{asked}");
+    let answer = format!(
+        "/api/v1/requests/{}/answer",
+        asked["request"].as_str().unwrap()
+    );
+    let yes = json!({ "approved": true });
+    let (status, body) = post(&server, Some(&sam), &answer, &yes).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (_, view) = get(&server, Some(&priya), "/api/v1/runs/COUNT-1").await;
+    assert_eq!(view["cleanup"], Value::Null, "{view}");
+    sb.ok(&["projects", "members", "ATLAS", "add", "sam@example.com"]);
+    let (status, body) = post(&server, Some(&sam), path, &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, view) = get(&server, Some(&priya), "/api/v1/runs/COUNT-1").await;
+    let sam_is = json!({ "type": "account", "account": 2 });
+    assert_eq!(view["cleanup"]["by"], sam_is, "{view}");
+}
+
+#[tokio::test]
+async fn only_an_admin_sets_a_project_to_clean_up_its_runs() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    sb.ok(&["projects", "members", "ATLAS", "add", "sam@example.com"]);
+    let server = sb.serve_with_logins(&sign_in);
+    let sam = log_in(&server, "sam@example.com").await;
+    let priya = log_in(&server, "priya@example.com").await;
+    let key = make_key(&server, &priya, "claude-code").await;
+    let path = "/api/v1/projects/ATLAS/clean-up";
+    let after = json!({ "after_days": 30 });
+    let (status, body) = post(&server, Some(&sam), path, &after).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = agent_post(&server, &key, path, &after).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let set = async || {
+        let (_, all) = get(&server, Some(&sam), "/api/v1/projects").await;
+        let all = all.as_array().unwrap().clone();
+        let atlas = all.iter().find(|p| p["key"] == "ATLAS").unwrap();
+        atlas["cleanup_after_days"].clone()
+    };
+    assert_eq!(set().await, Value::Null);
+    let (status, body) = post(&server, Some(&priya), path, &after).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cleanup_after_days"], 30, "{body}");
+    assert_eq!(set().await, 30);
+    let (status, body) = post(&server, Some(&priya), path, &json!({ "after_days": 0 })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = post(&server, Some(&priya), path, &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(set().await, Value::Null);
+}

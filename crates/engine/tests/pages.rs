@@ -40,6 +40,7 @@ fn run_started() -> Event {
         started_by: None,
         approved_by: None,
         pipeline_version: None,
+        results: Default::default(),
     }
 }
 

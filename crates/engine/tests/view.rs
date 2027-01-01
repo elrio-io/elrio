@@ -112,6 +112,7 @@ async fn a_lost_runs_view_names_its_host() {
                 started_by: None,
                 approved_by: None,
                 pipeline_version: None,
+                results: Default::default(),
             },
         )
         .await
@@ -146,6 +147,7 @@ fn started() -> Event {
         started_by: None,
         approved_by: None,
         pipeline_version: None,
+        results: Default::default(),
     }
 }
 

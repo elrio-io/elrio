@@ -148,7 +148,7 @@ pub fn placed(v: &RunView, all: bool) -> Option<Vec<Placed>> {
             .map(|o| file_name(o).to_lowercase())
             .collect();
         let apart = names.len() < s.outputs.len();
-        for o in s.outputs.iter().filter(|o| all || !o.read_by_a_step) {
+        for o in s.outputs.iter().filter(|o| all || o.result) {
             let file = file_name(o);
             out.push(Placed {
                 path: if apart {

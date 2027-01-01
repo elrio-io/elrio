@@ -281,6 +281,7 @@ async fn a_run_starts(db: &str) {
         started_by: None,
         approved_by: None,
         pipeline_version: None,
+        results: Default::default(),
     };
     let run = core_types::ids::RunId::new();
     log.append(run, started).await.unwrap();

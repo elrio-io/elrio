@@ -594,6 +594,11 @@ pub struct OutputDecl {
     /// of task identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<MadeTable>,
+    /// The file is a result to keep and show, even if a later step reads it.
+    /// Without this, a run's results are the files that no later step read
+    /// (ARCHITECTURE.md §16.9). Never part of task identity.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub result: bool,
 }
 
 /// The columns of a CSV table that a step makes while running, and how many

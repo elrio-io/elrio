@@ -128,6 +128,7 @@ mod tests {
                     kind: OutputKind::File,
                     determinism: Determinism::BitExact,
                     table: None,
+                    result: false,
                 },
             )]
             .into(),

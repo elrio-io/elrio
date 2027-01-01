@@ -63,6 +63,20 @@
         }
       }
     },
+    "results": {
+      "description": "The outputs that the pipeline marks as results, by step\n(ARCHITECTURE.md §16.9). Not hashed.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
     "samplesheets": {
       "description": "Where each samplesheet was read from: an absolute host path or an\n`s3://` URL. Not hashed.",
       "type": "object",
@@ -406,6 +420,10 @@
         "path": {
           "description": "Path under `out/`.",
           "$ref": "#/$defs/RelPath"
+        },
+        "result": {
+          "description": "The file is a result to keep and show, even if a later step reads it.\nWithout this, a run's results are the files that no later step read\n(ARCHITECTURE.md §16.9). Never part of task identity.",
+          "type": "boolean"
         },
         "table": {
           "description": "The file is a table that other steps run over: they are planned from\nits rows when this step finishes (ARCHITECTURE.md §4.5). Never part\nof task identity.",

@@ -60,6 +60,12 @@ pub async fn export(
             }
         );
     };
+    if all && let Some(c) = &view.cleanup {
+        bail!(
+            "{name} was cleaned up, so the files between its steps are gone ({}). Leave out --all to save its results",
+            c.words()
+        );
+    }
     if results.is_empty() {
         bail!("{name} made no files, so there is nothing to save");
     }

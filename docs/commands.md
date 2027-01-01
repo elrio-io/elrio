@@ -13,9 +13,9 @@
 | `elrio provenance` | Shows what made a file |
 | `elrio export` | Saves a run's results as a folder |
 | `elrio cat` | Prints a stored file |
-| `elrio runs` | Lists runs, and titles, groups, signs off or [takes over](failed-runs.md#the-run-says-interrupted) one |
+| `elrio runs` | Lists runs, and titles, groups, signs off, [cleans up](free-space.md) or [takes over](failed-runs.md#the-run-says-interrupted) one |
 | `elrio analyses` | Lists, adds and groups analyses |
-| `elrio projects` | Lists projects, and sets their members and S3 folders |
+| `elrio projects` | Lists projects, and sets their members, S3 folders and when their runs are [cleaned up](free-space.md) |
 | `elrio pipelines` | Lists pipelines, and adds or retires versions |
 | `elrio builds` | Lists container builds, with their logs |
 | `elrio serve` | Starts the web UI and the [API](#the-api) |

@@ -589,6 +589,15 @@ enum RunsAction {
         #[arg(long)]
         clear: bool,
     },
+    /// Delete the files that a run's steps made for each other, to save
+    /// space. Its results, history and logs stay. Says first what it deletes,
+    /// and asks. Only a run that succeeded.
+    CleanUp {
+        run: String,
+        /// Delete them without asking.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// Analyses (ARCHITECTURE.md §18).
@@ -683,6 +692,19 @@ enum ProjectsAction {
         key: core_types::project::ProjectKey,
         #[command(subcommand)]
         action: Option<FoldersAction>,
+    },
+    /// Say whether a project's runs are cleaned up by themselves, as with
+    /// `elrio runs clean-up`, or change that. `elrio serve` does the
+    /// cleaning up. Runs that were accepted stay as they are, and so do
+    /// those of a pipeline that marks no output as a result.
+    CleanUp {
+        key: core_types::project::ProjectKey,
+        /// Clean up each run this many days after it succeeds.
+        #[arg(long, value_name = "DAYS", conflicts_with = "never")]
+        after_days: Option<u32>,
+        /// Clean up runs only by hand, as it is unless you change it.
+        #[arg(long)]
+        never: bool,
     },
 }
 

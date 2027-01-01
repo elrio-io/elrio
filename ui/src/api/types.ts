@@ -162,6 +162,18 @@ export type Event =
       pipeline_version?: PipelineRef | null;
       plan_hash: Digest;
       /**
+       * The outputs that the pipeline marks as results, by step
+       * (ARCHITECTURE.md §16.9). Absent when it marks none, and in older
+       * histories.
+       */
+      results?: {
+        /**
+         * This interface was referenced by `undefined`'s JSON-Schema definition
+         * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+         */
+        [k: string]: Name[];
+      };
+      /**
        * The run's reuse plan, if it reuses results from an earlier run
        * (ARCHITECTURE.md §16.5). Absent in older histories.
        */
@@ -399,6 +411,40 @@ export type Event =
       approved_by?: Actor | null;
       by: Actor;
       type: "run_stop_asked";
+    }
+  | {
+      /**
+       * The project's setting, when that did it: this many days after the
+       * run succeeded.
+       */
+      after_days?: number | null;
+      /**
+       * Who agreed, when an agent asked.
+       */
+      approved_by?: Actor | null;
+      /**
+       * Who asked. Absent when the project's setting did it.
+       */
+      by?: Actor | null;
+      bytes: number;
+      /**
+       * How many files, the run's copies of its inputs included.
+       */
+      files: number;
+      /**
+       * The outputs whose files are deleted, by task.
+       */
+      outputs: {
+        /**
+         * This interface was referenced by `undefined`'s JSON-Schema definition
+         * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}(\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\])?$".
+         */
+        [k: string]: Name[];
+      };
+      type: "run_cleanup_started";
+    }
+  | {
+      type: "run_cleaned_up";
     }
   | {
       attempt: number;
@@ -673,7 +719,8 @@ export type Action =
   | "file-analysis"
   | "manage-accounts"
   | "sign-off"
-  | "stop-run";
+  | "stop-run"
+  | "clean-up-run";
 /**
  * One of an attempt's two output streams.
  */
@@ -863,6 +910,11 @@ export type Deed1 =
     }
   | {
       type: "stop_asked";
+    }
+  | {
+      after_days?: number | null;
+      bytes: number;
+      type: "cleaned_up";
     };
 
 /**
@@ -882,6 +934,8 @@ export interface ApiTypes {
   build: BuildDetail;
   builds: BuildView[];
   built_table: BuiltTable;
+  clean_up_run: CleanUpRun;
+  cleanup_preview: CleanupPreview;
   collect_key: CollectKey;
   directory: Directory;
   entry: LoggedEvent;
@@ -933,6 +987,7 @@ export interface ApiTypes {
   pipeline: PipelineVersionView;
   pipeline_added: PipelineAdded;
   pipelines: PipelineListing[];
+  project_cleanup: ProjectCleanup;
   project_folders: ProjectFolder[];
   project_member: ProjectMember;
   projects: ProjectView[];
@@ -946,6 +1001,7 @@ export interface ApiTypes {
   run_analysis: RunAnalysis;
   run_changed: RunChanged;
   run_choices: RunChoices;
+  run_cleaning: RunCleaning;
   run_comparison: RunComparison;
   run_counts: RunCounts;
   run_filing: RunFiling;
@@ -1285,6 +1341,58 @@ export interface PairedRow {
    */
   files: string[];
   key: string;
+}
+/**
+ * Asking for a run's intermediate files to be deleted (ARCHITECTURE.md
+ * §16.9).
+ */
+export interface CleanUpRun {
+  by?: Actor | null;
+}
+/**
+ * What a cleanup of a run would delete.
+ */
+export interface CleanupPreview {
+  bytes: number;
+  /**
+   * All of them together.
+   */
+  files: number;
+  /**
+   * How much space that frees: on one computer, a file that another run
+   * has too takes no space of its own.
+   */
+  frees_bytes: number;
+  /**
+   * Whether the files are in S3, where the bucket may keep deleted ones
+   * for a while. On one computer they are gone at once.
+   */
+  in_s3: boolean;
+  input_bytes: number;
+  /**
+   * The run's own copies of its inputs. elrio keeps the imported ones.
+   */
+  input_files: number;
+  /**
+   * By step and output, the largest first. A file that several of them
+   * made counts for the first.
+   */
+  parts: CleanupPart[];
+  run_id: RunId;
+}
+/**
+ * An output whose files a cleanup deletes, in all tasks of its step.
+ */
+export interface CleanupPart {
+  bytes: number;
+  files: number;
+  /**
+   * Whether it is a folder. It goes as a whole, with any file in it that
+   * no step read.
+   */
+  folder: boolean;
+  output: string;
+  step: string;
 }
 /**
  * `elrio login` collecting its key: the code the browser brought, and the
@@ -2187,6 +2295,16 @@ export interface VersionListing {
   version: string;
 }
 /**
+ * When a project's runs are cleaned up by themselves (ARCHITECTURE.md
+ * §16.9).
+ */
+export interface ProjectCleanup {
+  /**
+   * This many days after each succeeds; absent for only by hand.
+   */
+  after_days?: number | null;
+}
+/**
  * An S3 folder that only its project's members may browse or launch on.
  */
 export interface ProjectFolder {
@@ -2209,6 +2327,11 @@ export interface ProjectMember {
  * A project, with how many runs are in it now.
  */
 export interface ProjectView {
+  /**
+   * Its runs are cleaned up this many days after they succeed; absent
+   * when that is only done by hand (ARCHITECTURE.md §16.9).
+   */
+  cleanup_after_days?: number | null;
   /**
    * Milliseconds since the Unix epoch.
    */
@@ -2480,7 +2603,7 @@ export interface RequestAnswered {
   analysis?: AnalysisNumber | null;
   approved: boolean;
   /**
-   * What was answered: `start`, `stop_run`, `file_run`,
+   * What was answered: `start`, `stop_run`, `clean_up_run`, `file_run`,
    * `file_run_in_analysis`, `file_analysis` or `add_version`.
    */
   kind: string;
@@ -2513,6 +2636,10 @@ export interface RunView {
    * Who agreed to it, when an agent asked (ARCHITECTURE.md §15.1).
    */
   approved_by?: Actor | null;
+  /**
+   * Its cleanup, if its intermediate files were deleted.
+   */
+  cleanup?: CleanupView | null;
   ended_ms?: number | null;
   /**
    * Where its orchestrator runs, and how long ago it was seen, while
@@ -2626,6 +2753,37 @@ export interface RunView {
    * Its verdict within its analysis, if a person signed it off.
    */
   verdict?: VerdictView | null;
+}
+/**
+ * A cleanup of a run (ARCHITECTURE.md §16.9).
+ */
+export interface CleanupView {
+  /**
+   * The project's setting, when that did it.
+   */
+  after_days?: number | null;
+  /**
+   * Who agreed, when an agent asked.
+   */
+  approved_by?: Actor | null;
+  /**
+   * Who asked; absent when the project's setting did it.
+   */
+  by?: Actor | null;
+  bytes: number;
+  /**
+   * Whether every file is gone. Until then the cleanup goes on, or was
+   * interrupted and will be finished.
+   */
+  done: boolean;
+  /**
+   * How many files it deletes, and how big they are together.
+   */
+  files: number;
+  /**
+   * Milliseconds since the Unix epoch.
+   */
+  ts_ms: number;
 }
 /**
  * How far copying a run's inputs has got.
@@ -2839,6 +2997,10 @@ export interface HandBackView {
  * One output of a step.
  */
 export interface OutputView {
+  /**
+   * Whether its files were deleted when the run was cleaned up.
+   */
+  deleted?: boolean;
   digest: Digest;
   /**
    * What the step called the file or folder, such as `volcano.png`.
@@ -2851,6 +3013,12 @@ export interface OutputView {
    * step read is an end result of the run, once the run has succeeded.
    */
   read_by_a_step?: boolean;
+  /**
+   * Whether it is a result of the run: no step read it, or the pipeline
+   * marks it as one (ARCHITECTURE.md §16.9). True too before the run has
+   * succeeded, for what no step has read yet.
+   */
+  result?: boolean;
   size: number;
 }
 /**
@@ -2964,6 +3132,19 @@ export interface RunStarter {
    * What to ask the list of runs for, such as `account:2`.
    */
   key: string;
+}
+/**
+ * A run that is being cleaned up. Its page and `GET /api/v1/runs/{run}` say
+ * when every file is gone.
+ */
+export interface RunCleaning {
+  bytes: number;
+  /**
+   * How many files it deletes, and how big they are together.
+   */
+  files: number;
+  number?: RunNumber | null;
+  run_id: RunId;
 }
 /**
  * The answer of `GET /api/v1/runs/{run}/compare/{other}`.

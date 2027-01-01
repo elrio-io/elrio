@@ -1,6 +1,6 @@
 //! The resolved plan and the lockfile that carries it (ARCHITECTURE.md §4.2).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -246,6 +246,10 @@ pub struct Lockfile {
     /// snapshot, and where that was taken from. Not hashed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline_version: Option<crate::catalogue::PipelineRef>,
+    /// The outputs that the pipeline marks as results, by step
+    /// (ARCHITECTURE.md §16.9). Not hashed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub results: BTreeMap<Name, BTreeSet<Name>>,
 }
 
 impl Lockfile {
