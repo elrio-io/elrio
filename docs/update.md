@@ -44,10 +44,10 @@ to keep the last one and drop the first without saying so. Now it refuses to run
 `pipeline.json`, and says which name it is and on which line. Rename or remove one.
 
 A version that you added before updating still starts, without what was dropped and without a
-warning. To check one, add the same `pipeline.json` again as a new version. If elrio refuses
-it, correct the file, add that as the new version, and [retire the old
-one](share-a-pipeline.md#choose-the-version-people-get). The old version's runs may have missed
-a step.
+warning. To check one, run `elrio plan` with the folder or git address it was added from. If a
+name is there twice, elrio says so before anything else. Correct the file, add it as a new
+version, and [retire the old one](share-a-pipeline.md#choose-the-version-people-get). The old
+version's runs may have missed a step.
 
 **Rename a pipeline's input or samplesheet if it is called `api`.** A pipeline with that name
 in it no longer starts, because `--api` is now an option of every command.
