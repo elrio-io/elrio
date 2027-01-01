@@ -333,6 +333,84 @@ fn the_setting_sends_every_command_that_looks_to_the_server() {
     );
 }
 
+#[test]
+fn a_runs_results_are_saved_from_a_server_as_beside_it() {
+    results_are_saved_from_a_server(&Sandbox::new());
+}
+
+/// The server then answers with links straight to S3.
+#[test]
+fn a_runs_results_are_saved_from_a_server_with_its_files_in_s3() {
+    let Some(base) = testkit::s3_base() else {
+        return; // run by CI, which sets ELRIO_TEST_S3
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let prefix = folder.path().file_name().unwrap().to_str().unwrap();
+    let cas = format!("{base}/{}", prefix.trim_start_matches('.'));
+    results_are_saved_from_a_server(&Sandbox::with_files_in(cas));
+}
+
+fn results_are_saved_from_a_server(sb: &Sandbox) {
+    let spec = json!({
+        "scheme": 1,
+        "pipeline": "count",
+        "steps": {
+            "text": {
+                "env": { "process": {} },
+                "command": { "script": "echo words > {outputs.out}" },
+                "outputs": { "out": { "path": "text.txt" } }
+            },
+            "site": {
+                "env": { "process": {} },
+                "command": { "script": "mkdir -p {outputs.out}/a/b && cat {inputs.src} > {outputs.out}/a/b/go && chmod +x {outputs.out}/a/b/go && echo page > {outputs.out}/index.html" },
+                "inputs": { "src": { "from": "steps.text.outputs.out" } },
+                "outputs": { "out": { "path": "site", "kind": "dir" } }
+            }
+        }
+    });
+    std::fs::write(sb.dir.path().join("site.json"), spec.to_string()).unwrap();
+    sb.ok(&["run", "site.json"]);
+    let server = sb.serve("127.0.0.1:0");
+    let find = |dir: &Path| {
+        let mut c = Command::new("find");
+        let out = c.args([".", "-type", "f"]).current_dir(dir).output();
+        let mut found: Vec<(String, Vec<u8>, bool)> = text(&out.unwrap().stdout)
+            .lines()
+            .map(|l| {
+                use std::os::unix::fs::PermissionsExt;
+                let path = dir.join(l);
+                let mode = path.metadata().unwrap().permissions().mode();
+                (
+                    l.to_owned(),
+                    std::fs::read(&path).unwrap(),
+                    mode & 0o100 != 0,
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    for more in [&[][..], &["--all"]] {
+        let folder = format!("results{}", more.len());
+        let args = [&["export", "COUNT-DRAFT-1", &folder], more].concat();
+        sb.ok(&args);
+        let out = sb
+            .laptop(&[&args[..], &["--api", &server.api]].concat())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let there = find(&sb.laptop.path().join(&folder));
+        assert_eq!(there, find(&sb.dir.path().join(&folder)));
+        assert_eq!(there.len(), 2 + more.len());
+    }
+    let out = sb
+        .laptop(&["export", "COUNT-DRAFT-9", "--api", &server.api])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!sb.laptop.path().join("COUNT-DRAFT-9").exists());
+}
+
 /// Running it on the laptop instead would put the work in another history.
 #[test]
 fn a_command_that_changes_something_is_refused_and_not_done_on_this_computer() {

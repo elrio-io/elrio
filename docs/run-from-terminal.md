@@ -99,6 +99,7 @@ elrio runs                                    # the runs that you may see there
 elrio watch RNASEQ-14
 elrio logs star[ctrl_1] --run RNASEQ-14 -f
 elrio cat <fingerprint> > counts.tsv          # a file, by its fingerprint
+elrio export RNASEQ-14                        # its results, as a folder on your computer
 ```
 
 You see the same runs as on the web pages, and you need no database password and no AWS

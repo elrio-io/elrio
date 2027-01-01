@@ -252,6 +252,11 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
             let api = api.clone().unwrap_or_else(crate::local::address);
             approve(&api, request.as_deref(), no).await
         }
+        Command::Export {
+            ref run,
+            ref folder,
+            all,
+        } => crate::export::export(&cli, server, run, folder.as_deref(), all).await,
         Command::Cat { ref blob } => cat(&cli, server, blob).await,
         Command::Schema { ref out } => schema(out),
         Command::Serve {
@@ -302,7 +307,7 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
     }
 }
 
-fn print_json(v: &impl serde::Serialize) -> Result<()> {
+pub(crate) fn print_json(v: &impl serde::Serialize) -> Result<()> {
     outln!("{}", serde_json::to_string_pretty(v)?)?;
     Ok(())
 }

@@ -13,6 +13,7 @@ page says what works, what we have only tried in tests, and what is missing.
 | Count genes in RNA-seq samples, with [a ready-made pipeline](https://github.com/elrio-io/pipelines/blob/main/rnaseq/README.md) | Works on small test samples, on Linux. Not tried on a Mac, nor on a whole human genome |
 | Reuse results from a run you name, and resume a failed one | Works |
 | Trace a file back to its inputs, and compare two runs | Works |
+| Save a run's results as a folder | Works |
 | Web pages for starting, following and stopping runs | Works |
 | Agents, through Claude Code, Claude Desktop or any other MCP client | Works |
 | Projects, analyses and sign-off | Works |
@@ -54,7 +55,8 @@ merged, with real containers, a real Postgres and an imitation of S3.
 - AWS is the only cloud, and S3 the only remote storage. Other clouds are
   [planned](https://github.com/elrio-io/elrio/issues/71).
 - There is no ready-made program for ARM Linux.
-- Results are downloaded one file at a time.
+- In the browser, results are downloaded one file at a time. From a terminal, you can save them
+  all as [a folder](results.md#save-all-the-results-as-a-folder).
 - Old runs are never deleted, so storage keeps growing.
 - `elrio compare` says that two files differ, and not by how much.
 - From a terminal you can look at a shared server, and add a pipeline version after a

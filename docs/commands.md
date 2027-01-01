@@ -11,6 +11,7 @@
 | `elrio logs` | Prints a step's log |
 | `elrio compare` | Compares two runs step by step |
 | `elrio provenance` | Shows what made a file |
+| `elrio export` | Saves a run's results as a folder |
 | `elrio cat` | Prints a stored file |
 | `elrio runs` | Lists runs, and titles, groups or signs off one |
 | `elrio analyses` | Lists, adds and groups analyses |

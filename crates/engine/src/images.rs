@@ -352,7 +352,7 @@ impl Drop for Scratch {
 }
 
 /// A size as people read it, such as `512 MB`.
-pub(crate) fn human_bytes(n: u64) -> String {
+pub fn human_bytes(n: u64) -> String {
     const UNITS: [&str; 4] = ["bytes", "KB", "MB", "GB"];
     let mut size = n;
     let mut unit = 0;
