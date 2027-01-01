@@ -99,6 +99,129 @@ fn is_option(word: &str) -> bool {
     after.is_some_and(|c| !c.is_ascii_digit() && c != '.')
 }
 
+/// A piece of a command, with its settings filled in.
+#[derive(Clone, Copy)]
+enum Piece {
+    /// What the pipeline says itself.
+    Own(char),
+    /// What a person chose for a text setting.
+    Chosen(char),
+    /// Here a text setting starts. It may be empty.
+    Text,
+}
+
+/// `template` with its settings filled in, and the params that have them.
+/// Anything else in braces is never empty, and stands as one letter.
+fn pieces(
+    template: &str,
+    spec: &Spec,
+    settings: &Values,
+    params: &BTreeMap<Name, ParamValue>,
+    out: &mut Vec<Piece>,
+) {
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.extend(rest[..start].chars().map(Piece::Own));
+        // A brace of the command's own.
+        if let Some(after) = rest[start..].strip_prefix("{{") {
+            out.push(Piece::Own('{'));
+            rest = after;
+            continue;
+        }
+        let Some(end) = rest[start..].find('}') else {
+            break;
+        };
+        let inner = &rest[start + 1..start + end];
+        rest = &rest[start + end + 1..];
+        let setting = inner.strip_prefix("settings.");
+        let setting = setting.and_then(|n| settings.iter().find(|(s, _)| s.as_str() == n));
+        let param = inner.strip_prefix("params.");
+        let param = param.and_then(|n| params.iter().find(|(p, _)| p.as_str() == n));
+        match (setting, param) {
+            (Some((name, value)), _) => {
+                let kind = spec.settings.get(name).map(|s| s.kind);
+                let value = value.render();
+                if kind == Some(SettingType::Text) {
+                    out.push(Piece::Text);
+                    out.extend(value.chars().map(Piece::Chosen));
+                } else {
+                    out.extend(value.chars().map(Piece::Own));
+                }
+            }
+            // A param's own text names no other param.
+            (None, Some((_, value))) => {
+                pieces(&value.render(), spec, settings, &BTreeMap::new(), out);
+            }
+            (None, None) => out.push(Piece::Own('x')),
+        }
+    }
+    out.extend(rest.chars().map(Piece::Own));
+}
+
+/// A word that is an option only because of the texts that were chosen.
+/// [`read`] looks at each text alone, but `{settings.a}-{settings.b}` is one
+/// too when `a` is empty or ends in a space. An option that the pipeline
+/// writes itself, such as `--name={settings.a}`, is its own business.
+fn made_option(pieces: &[Piece]) -> Option<String> {
+    let quote = |p: &Piece| matches!(p, Piece::Own('"' | '\'') | Piece::Text);
+    let ends = |p: &Piece| match p {
+        Piece::Own(c) => c.is_whitespace() || ";|&()<>`".contains(*c),
+        Piece::Chosen(c) => *c == ' ',
+        Piece::Text => false,
+    };
+    // Whether a text is why a word starts here.
+    let mut chosen = false;
+    let mut rest = pieces;
+    while !rest.is_empty() {
+        let len = rest.iter().position(ends).unwrap_or(rest.len());
+        let word = &rest[..len];
+        let before = word.iter().take_while(|p| quote(p));
+        chosen |= before.into_iter().any(|p| matches!(p, Piece::Text));
+        let text = word.iter().filter(|p| !quote(p)).filter_map(|p| match p {
+            Piece::Own(c) | Piece::Chosen(c) => Some(*c),
+            Piece::Text => None,
+        });
+        let text: String = text.collect();
+        if chosen && is_option(&text) {
+            return Some(text);
+        }
+        chosen = matches!(rest.get(len), Some(Piece::Chosen(_)));
+        rest = rest.get(len + 1..).unwrap_or_default();
+    }
+    None
+}
+
+/// Refuses a step in which the chosen texts would add an option to a program.
+fn no_made_option(spec: &Spec, step: &SpecStep, settings: &Values) -> Result<(), String> {
+    let none = VariantCase::default();
+    let cases = step.variants.iter().flat_map(|v| v.cases.values());
+    for case in std::iter::once(&none).chain(cases) {
+        let mut params = step.params.clone();
+        params.extend(case.params.clone());
+        let mut all: Vec<(&str, &str)> = match case.command.as_ref().or(step.command.as_ref()) {
+            Some(CommandTemplate::Script(s)) => vec![("", s)],
+            Some(CommandTemplate::Argv(words)) => words.iter().map(|w| ("", w.as_str())).collect(),
+            None => Vec::new(),
+        };
+        // A command gets these as `out/…` and `in/…`, so they can't start
+        // with a dash, but a space in them starts a word.
+        let outputs = step.outputs.values().chain(case.outputs.values());
+        all.extend(outputs.map(|o| ("out/", o.path.as_str())));
+        let inputs = step.inputs.values().chain(case.inputs.values());
+        all.extend(inputs.filter_map(|i| Some(("in/", i.stage_as.as_deref()?))));
+        for (folder, template) in all {
+            let mut out: Vec<Piece> = folder.chars().map(Piece::Own).collect();
+            pieces(template, spec, settings, &params, &mut out);
+            if let Some(word) = made_option(&out) {
+                return Err(format!(
+                    "the texts that were chosen make {word:?}, which a program could take as an option"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The value that `given` is for a setting, or why it is none. Text may
 /// stand for a number or for yes and no, as it does on a command line. The
 /// message goes after the setting's name.
@@ -229,7 +352,7 @@ pub fn apply(
             .filter(|c| c.decision.is_some())
             .map(|c| When::One(c.clone()))
             .next();
-        fill_step(step, &settings).map_err(|m| problem(format!("step {name}: {m}")))?;
+        fill_step(spec, step, &settings).map_err(|m| problem(format!("step {name}: {m}")))?;
     }
     // Leaving a step out can leave out those that need it, and so on.
     loop {
@@ -491,7 +614,7 @@ fn whole(s: &str) -> Option<&str> {
 
 /// Fills in `{settings.<name>}`, and keeps the variant that a setting
 /// chooses.
-fn fill_step(step: &mut SpecStep, settings: &Values) -> Result<(), String> {
+fn fill_step(spec: &Spec, step: &mut SpecStep, settings: &Values) -> Result<(), String> {
     let by = step.variants.as_ref().and_then(|v| {
         let name = v.by.strip_prefix("settings.")?;
         settings.iter().find(|(n, _)| n.as_str() == name)
@@ -517,6 +640,7 @@ fn fill_step(step: &mut SpecStep, settings: &Values) -> Result<(), String> {
     if settings.is_empty() {
         return Ok(());
     }
+    no_made_option(spec, step, settings)?;
     fill_in(
         &mut step.command,
         &mut step.params,
@@ -833,5 +957,11 @@ mod tests {
         };
         assert_eq!(steps(&["trim"]), [name("other"), name("use")]);
         assert_eq!(steps(&["trim", "use"]), [name("other")]);
+        // The variant that no sample used names a step that is gone.
+        let chosen = [(name("trim"), no.clone())].into();
+        let left = [(name("trim"), String::new())].into();
+        let ran = as_run(&spec, &chosen, &left, &BTreeSet::new()).unwrap();
+        let cases = ran.steps[&name("use")].variants.as_ref().unwrap();
+        assert_eq!(cases.cases.keys().collect::<Vec<_>>(), ["b"]);
     }
 }

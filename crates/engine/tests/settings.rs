@@ -426,6 +426,73 @@ fn text_cannot_add_an_option_to_a_program() {
     plan(&spec, json!({ "label": &long[1..] }), &[]).unwrap();
 }
 
+#[test]
+fn two_texts_cannot_form_an_option_together() {
+    let mut spec = peaks();
+    for name in ["a", "b"] {
+        spec["settings"][name] = json!({ "type": "text", "default": "" });
+    }
+    let run = |change: &dyn Fn(&mut Value), a: &str, b: &str| {
+        let mut spec = spec.clone();
+        change(&mut spec["steps"]["trim"]);
+        plan(&spec, json!({ "a": a, "b": b }), &[])
+    };
+    let script = |s: &'static str| move |step: &mut Value| step["command"]["script"] = json!(s);
+    let joined = script("tar -cf {outputs.out} {settings.a}-{settings.b}");
+    let quoted = script("tar -cf {outputs.out} \"{settings.a}\"-{settings.b}");
+    let side_by_side = script("tar -cf {outputs.out};{settings.a}{settings.b}");
+    let fixed = script("tar -cf {outputs.out} {settings.a}-Ix");
+    let braces = script("awk '{{ print }} {{ {settings.a}-{settings.b} }}' {outputs.out}");
+    let params = |step: &mut Value| {
+        step["params"] = json!({ "p": "{settings.a}", "q": "{settings.b}" });
+        step["command"]["script"] = json!("tar -cf {outputs.out} {params.p}-{params.q}");
+    };
+    let argv = |step: &mut Value| {
+        step["command"] = json!({ "argv": ["tar", "{outputs.out}", "{settings.a}-{settings.b}"] });
+    };
+    let path = |step: &mut Value| {
+        step["outputs"]["out"]["path"] = json!("{settings.a}-{settings.b}.txt");
+    };
+    let variant = |step: &mut Value| {
+        step["variants"] = json!({ "by": "row.sample", "cases": {
+            "A": { "params": { "p": "{settings.a}" } }, "B": { "params": { "p": "x" } }
+        } });
+        step["command"]["script"] = json!("tar -cf {outputs.out} {params.p}-{settings.b}");
+    };
+    for (change, a, b) in [
+        (&joined as &dyn Fn(&mut Value), "f.txt ", "I/tmp/x"),
+        (&joined, "", "I/tmp/x"),
+        (&joined, "f.txt -", "use-compress-program=/tmp/x"),
+        (&quoted, "", "I/tmp/x"),
+        (&side_by_side, "-", "I/tmp/x"),
+        (&fixed, "", ""),
+        (&braces, "f ", "I/tmp/x"),
+        (&params, "", "I/tmp/x"),
+        (&argv, "", "I/tmp/x"),
+        (&path, "f ", "I/tmp/x"),
+        (&variant, "", "I/tmp/x"),
+    ] {
+        let err = run(change, a, b).unwrap_err();
+        assert!(
+            err.contains("could take as an option"),
+            "{a:?} {b:?}: {err}"
+        );
+    }
+    let own = script("tar --label={settings.a} -n {settings.b} {key}-{settings.b} {outputs.out}");
+    let text = script("echo \"{settings.a}-{settings.b}\" {settings.a} > {outputs.out}");
+    for (change, a, b) in [
+        (&joined as &dyn Fn(&mut Value), "liver", "batch3"),
+        (&joined, "Batch 3 - second", "x"),
+        (&joined, "", "3"),
+        (&joined, "", ""),
+        (&own, "", "x"),
+        (&text, "~group+batch", "b"),
+        (&path, "", "x"),
+    ] {
+        run(change, a, b).unwrap();
+    }
+}
+
 /// `use` takes the trimmed file where `sample` is A, and the original where
 /// it is B.
 fn by_sample() -> Value {
@@ -483,6 +550,34 @@ fn a_step_stays_when_no_sample_uses_the_variant_that_lacks_a_file() {
 }
 
 #[test]
+fn every_variant_counts_over_a_table_that_the_run_makes() {
+    let mut spec = by_sample();
+    spec["steps"]["list"] = json!({
+        "env": { "process": {} }, "command": { "script": "toytool l {outputs.t}" },
+        "outputs": { "t": { "path": "t.csv", "table": { "key": "part", "values": ["kind"] } } }
+    });
+    spec["steps"]["trim"]
+        .as_object_mut()
+        .unwrap()
+        .remove("for_each");
+    spec["steps"]["trim"]["inputs"] = json!({ "r": { "from": "inputs.genome" } });
+    spec["inputs"] = json!({ "genome": { "path": "genome.txt" } });
+    spec["steps"]["use"]["for_each"] = json!("steps.list.outputs.t");
+    spec["steps"]["use"]["variants"] = json!({ "by": "row.kind", "cases": {
+        "a": { "inputs": { "r": { "from": "steps.trim.outputs.out" } } },
+        "b": { "inputs": { "r": { "from": "inputs.genome" } } }
+    } });
+    let lock = plan(&spec, json!({ "trim": false }), &[]).unwrap();
+    assert_eq!(
+        left_out(&lock),
+        [
+            ("trim", "trim is no"),
+            ("use", "it needs trim's files where kind is a")
+        ]
+    );
+}
+
+#[test]
 fn a_step_stays_when_every_variant_replaces_the_file_that_is_gone() {
     let mut spec = by_sample();
     let step = &mut spec["steps"]["use"];
@@ -531,6 +626,19 @@ fn the_other_file_is_not_narrowed_like_the_first() {
     );
     let without = plan(&spec, json!({ "trim": false }), &[]).unwrap();
     assert_eq!(from(task(&without, "report"), "calls"), ["inputs.genome"]);
+    spec["steps"]["report"]["inputs"]["calls"] = json!({
+        "from": "steps.trim[*].outputs.out", "match": ["sample"], "otherwise": "row.reads"
+    });
+    spec["steps"]["report"]["for_each"] = json!("samples");
+    let matched = plan(&spec, json!({ "trim": false }), &[]).unwrap();
+    assert_eq!(
+        from(task(&matched, "report[B]"), "calls"),
+        ["inputs.samples/B/reads/0"]
+    );
+    let report = spec["steps"]["report"].as_object_mut().unwrap();
+    report.remove("for_each");
+    spec["steps"]["report"]["inputs"]["calls"] =
+        json!({ "from": "steps.trim[*].outputs.out", "where": { "sample": "A" } });
     // Among another step's tasks, they still choose.
     spec["steps"]["report"]["inputs"]["calls"]["otherwise"] = json!("steps.align[*].outputs.out");
     let other = plan(&spec, json!({ "trim": false }), &[]).unwrap();

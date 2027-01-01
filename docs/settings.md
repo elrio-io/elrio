@@ -33,8 +33,9 @@ Add this to `pipeline.json`, above `steps`:
 | `text` | Letters, digits, spaces and `_ - . , : / + = @ % ~ ^` | |
 | `yes_no` | Yes or no | |
 
-In a text, no word can start with `-`, because a program could take it as an option. Negative
-numbers, such as `-0.5`, are fine.
+In a text, no word can start with `-`, because a program could take it as an option. elrio also
+refuses two texts that make such a word together, as in `{settings.a}-{settings.b}` when `a` is
+empty. Negative numbers, such as `-0.5`, are fine.
 
 A decimal number, such as `0.05`, is `text`. Without a `default`, every run has to choose a
 value.

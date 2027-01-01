@@ -366,7 +366,11 @@ launch chooses by name. `engine::settings` has all of it.
   `settings::MARKS` lists the marks that are allowed, and none of them makes a
   shell run anything. A word can't start with `-` either, unless a digit or `.`
   follows, because programs such as `tar` have options that name a command to
-  run. Otherwise whoever may start a run could add one to it.
+  run. Two texts can form such a word only together, as in
+  `{settings.a}-{settings.b}` with an empty `a`, so `no_made_option` looks once
+  more at each command, param and path with its values in place. Otherwise
+  whoever may start a run could add a command to it. An option that the pipeline
+  writes itself, such as `-{settings.a}`, is its author's choice.
 - **Reuse.** With `--resume` or `--reuse-from`, `settings::differences` says
   first which settings differ from that run, in the terminal and in a preview.
 - **Choices from elsewhere.** `choices` is a list today. An object in its place
