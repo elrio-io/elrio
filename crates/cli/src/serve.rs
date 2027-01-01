@@ -5553,3 +5553,24 @@ async fn start_run(
     )?;
     Ok(!events.is_empty())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bucket_that_elrio_keeps_its_own_files_in_cannot_be_one_of_the_teams() {
+        let given = ["lab-data".to_owned(), "payroll".to_owned()];
+        assert_eq!(
+            own_buckets(&given, Some("s3://elrio/store")).unwrap(),
+            given
+        );
+        for store in ["s3://payroll", "s3://payroll/elrio"] {
+            let refused = own_buckets(&given, Some(store)).unwrap_err().to_string();
+            assert!(
+                refused.contains("where elrio keeps its own files"),
+                "{refused}"
+            );
+        }
+    }
+}
