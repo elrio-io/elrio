@@ -36,7 +36,47 @@ pub struct Spec {
     /// Samplesheets that `for_each` steps fan out over.
     #[serde(default)]
     pub tables: BTreeMap<Name, TableSpec>,
+    /// What a person may choose when starting a run, such as which peaks to
+    /// look for (ARCHITECTURE.md §4.6).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<Name, SpecSetting>,
     pub steps: BTreeMap<Name, SpecStep>,
+}
+
+/// A setting that a person chooses when starting a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpecSetting {
+    #[serde(rename = "type")]
+    pub kind: SettingType,
+    /// What it does, for the people who choose it. Not part of the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The values of a `choice`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// Its value when nobody chooses one. Without it, the person must.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<ParamValue>,
+    /// The smallest value of a `number`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<i64>,
+    /// The largest value of a `number`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingType {
+    /// One of `choices`.
+    Choice,
+    /// A whole number. Write a decimal as text.
+    Number,
+    /// Letters, digits, spaces and a few marks that no shell acts on.
+    Text,
+    /// `true` or `false`.
+    YesNo,
 }
 
 /// The most characters of a description that are shown.
@@ -135,6 +175,10 @@ pub struct SpecInput {
     /// Never hashed. Without one, it must be given at launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// A run may start without this file. A step that needs it is then left
+    /// out, unless its own input says otherwise (ARCHITECTURE.md §4.6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -165,9 +209,23 @@ pub struct SpecStep {
     /// reference them.
     #[serde(default)]
     pub resources: Resources,
-    /// Run this step only if a decision step recorded the given value.
+    /// Run this step only if a decision step recorded the given value, or a
+    /// setting has it. Every condition of a list must hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<DecisionGate>,
+    pub when: Option<When>,
+}
+
+impl SpecStep {
+    /// The decision made during the run that says whether this step runs.
+    pub fn gate(&self) -> Option<DecisionGate> {
+        let mut all = self.when.iter().flat_map(When::all);
+        all.find_map(|c| {
+            Some(DecisionGate {
+                decision: c.decision.clone()?,
+                equals: c.equals.render(),
+            })
+        })
+    }
 }
 
 /// What a step runs once per: one table, or every combination of several.
@@ -305,7 +363,7 @@ pub struct OverRows {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Variants {
-    /// `row.<column>`; its value selects a case.
+    /// `row.<column>` or `settings.<name>`; its value selects a case.
     pub by: String,
     pub cases: BTreeMap<String, VariantCase>,
 }
@@ -370,8 +428,14 @@ pub struct StepInput {
     pub stage_as: Option<String>,
     /// For `row.<column>` inputs: an empty list omits the input instead of
     /// failing.
+    /// Also for a step that was left out, or an optional file that nobody
+    /// gave.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    /// What to take when `from` is an optional file that nobody gave, or
+    /// comes from a step that was left out (ARCHITECTURE.md §4.6).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub otherwise: Option<InputRef>,
     /// For a step output: the columns whose values its tasks must share
     /// with this task, instead of the columns that step runs once per,
     /// such as `["patient"]` for a tumour's normal.
@@ -705,10 +769,52 @@ impl Default for Resources {
     }
 }
 
+/// When a step runs: one condition, or a list that must all hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum When {
+    One(Condition),
+    All(Vec<Condition>),
+}
+
+impl When {
+    pub fn all(&self) -> &[Condition] {
+        match self {
+            Self::One(c) => std::slice::from_ref(c),
+            Self::All(all) => all,
+        }
+    }
+}
+
+// By hand, because serde's own would say only that nothing matched.
+impl<'de> Deserialize<'de> for When {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        let read = match v.is_array() {
+            true => serde_json::from_value(v).map(Self::All),
+            false => serde_json::from_value(v).map(Self::One),
+        };
+        read.map_err(serde::de::Error::custom)
+    }
+}
+
+/// What must hold: the value of a setting, known before the run, or of a
+/// decision made during it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct DecisionGate {
+pub struct Condition {
     /// The decision step whose recorded value is tested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<Name>,
+    /// The setting whose value is tested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setting: Option<Name>,
+    pub equals: ParamValue,
+}
+
+/// A decision that a step waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionGate {
     pub decision: Name,
     pub equals: String,
 }

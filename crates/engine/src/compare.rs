@@ -242,10 +242,31 @@ pub struct CompareReport {
     pub a: RunId,
     pub b: RunId,
     pub steps: BTreeMap<StepId, StepComparison>,
+    /// The pipeline's settings that are not the same in both (ARCHITECTURE.md
+    /// §4.6).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<Name, SettingComparison>,
     /// The runs that ended, or stand, before every step had its turn, and
     /// whose history does not say which steps are missing from this report.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub may_have_more: BTreeSet<RunId>,
+}
+
+/// A setting as each run had it; absent in one whose pipeline lacks it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingComparison {
+    pub a: Option<ParamValue>,
+    pub b: Option<ParamValue>,
+}
+
+fn compare_settings(a: &RunView, b: &RunView) -> BTreeMap<Name, SettingComparison> {
+    let names: BTreeSet<&Name> = a.chosen.keys().chain(b.chosen.keys()).collect();
+    let value = |v: &RunView, n: &Name| v.chosen.get(n).map(|s| s.value.clone());
+    let both = names.into_iter().map(|n| {
+        let (a, b) = (value(a, n), value(b, n));
+        (n.clone(), SettingComparison { a, b })
+    });
+    both.filter(|(_, c)| c.a != c.b).collect()
 }
 
 /// The answer of `GET /api/v1/runs/{run}/compare/{other}`.
@@ -530,6 +551,7 @@ impl Engine {
             a: a.run,
             b: b.run,
             steps,
+            settings: compare_settings(&a.view, &b.view),
             may_have_more,
         })
     }
@@ -740,6 +762,7 @@ mod tests {
             a,
             b,
             steps: BTreeMap::new(),
+            settings: BTreeMap::new(),
             may_have_more: BTreeSet::new(),
         };
         assert!(report.same());

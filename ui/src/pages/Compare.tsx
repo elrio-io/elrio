@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import { compareRuns, fileAddress, getRun, listAccounts, runAddress, runKey, runName, type RunView } from "../api/client";
 import { useFetch } from "../api/useFetch";
-import type { Change, RunComparison, StepComparison, StepStatus } from "../api/types";
+import type { Change, ParamValue, RunComparison, StepComparison, StepStatus } from "../api/types";
 import { Loading, Mono } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
 import { RunList } from "../components/RunList";
@@ -16,6 +16,7 @@ import { Card } from "../components/ui/Card";
 import { PageHeader } from "../components/ui/PageHeader";
 import { ScrollTable } from "../components/ui/ScrollTable";
 import { day, megabytes, pipelineName, toneOf, toneOfVerdict, VERDICT, who, type Tone } from "../lib/format";
+import { settingWords } from "../lib/pipeline";
 import { builtSheet, inPipeline, isGoing, shapeOf } from "../lib/run";
 import { STATE } from "../lib/runFilters";
 
@@ -157,6 +158,8 @@ function inputPairs(a: RunView, b: RunView, compared: RunComparison): Pair[] {
     a: x,
     b: y,
   });
+  const choice = (v: ParamValue | null | undefined) => (v == null ? <span className="text-muted">Not in this run</span> : <Mono>{settingWords(v)}</Mono>);
+  const chosen = Object.entries(compared.settings ?? {}).map(([name, s]) => ({ name: `setting:${name}`, label: `Setting ${name}`, a: choice(s.a), b: choice(s.b) }));
   const steps = [...new Set([...Object.keys(a.settings ?? {}), ...Object.keys(b.settings ?? {})])];
   const settings = steps.flatMap((step) => {
     const [x, y] = [a.settings?.[step], b.settings?.[step]];
@@ -184,7 +187,7 @@ function inputPairs(a: RunView, b: RunView, compared: RunComparison): Pair[] {
   });
   const [p, q] = [a.pipeline_version?.tree, b.pipeline_version?.tree];
   const pipeline = p && q && p !== q ? [{ name: "pipeline-files", label: "The pipeline's own files", a: <Mono>{p.slice(0, 12)}</Mono>, b: <Mono>{q.slice(0, 12)}</Mono> }] : [];
-  return [...pipeline, ...sheets, ...files, ...settings];
+  return [...pipeline, ...chosen, ...sheets, ...files, ...settings];
 }
 
 /** What may differ, and is not among the pairs, because elrio does not know. */

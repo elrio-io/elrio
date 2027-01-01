@@ -218,6 +218,9 @@ pub struct PreviewArgs {
     /// A local path or `s3://` URL for each of the pipeline's options, keyed
     /// by the option's name, such as `samplesheet`, `genome` or `gtf`.
     pub options: std::collections::BTreeMap<String, String>,
+    /// The settings to choose, by name, such as `{"peaks": "broad"}`, from
+    /// list_pipelines' settings; the others have their defaults.
+    pub settings: Option<std::collections::BTreeMap<String, Value>>,
     /// Reuse from a named run: `resume` or `reuse_from` (a run id), and
     /// optionally `rerun` or `reuse_only` (step names).
     pub reuse: Option<Value>,
@@ -529,7 +532,7 @@ impl Elrio {
 impl Elrio {
     /// The supported pipelines, and the options each takes.
     #[tool(
-        description = "List the supported pipelines and the options each takes (a samplesheet and input files), and which must be given.",
+        description = "List the supported pipelines and the options each takes (a samplesheet and input files), and which must be given; and the settings that a person may choose for a run, with their defaults. Ask the person about a setting without a default.",
         annotations(read_only_hint = true)
     )]
     async fn list_pipelines(&self) -> Answer {
@@ -881,13 +884,16 @@ impl Elrio {
     }
 
     #[tool(
-        description = "Preview a run of a supported pipeline: each table's keys, every file it would read with its size, how many tasks each step would run, with reuse options what it would reuse, and the project it would be filed in with its title; or, when its inputs fail a check (a missing or empty file, a missing column, a file listed twice, a row without a file a step needs), every problem instead. Starts nothing. Show the preview to the person before calling start_launch.",
+        description = "Preview a run of a supported pipeline: each table's keys, every file it would read with its size, how many tasks each step would run, every setting, the steps that the settings leave out and why, with reuse options what it would reuse, and the project it would be filed in with its title; or, when its inputs fail a check (a missing or empty file, a missing column, a file listed twice, a row without a file a step needs), every problem instead. Starts nothing. Show the preview to the person before calling start_launch.",
         annotations(read_only_hint = true)
     )]
     async fn preview_launch(&self, Parameters(a): Parameters<PreviewArgs>) -> Answer {
         let mut body = json!({ "pipeline": a.pipeline, "options": a.options });
         if let Some(r) = a.reuse {
             body["reuse"] = r;
+        }
+        if let Some(s) = a.settings {
+            body["settings"] = json!(s);
         }
         if let Some(s) = a.tables {
             body["tables"] = json!(s);

@@ -8,12 +8,15 @@ run. You need elrio on your computer and a pipeline that has been added to it, s
 
 ```sh
 elrio pipelines                  # the pipelines you can run
-elrio run expression --help      # the files one of them needs
+elrio run expression --help      # the files and settings of one of them
 ```
 
 The end of the help lists an option for each file. The samplesheet is
 `--samplesheet`, unless the pipeline has more than one table. Then each has an option with
 its own name, such as `--samples` and `--chromosomes`.
+
+Some pipelines have settings, which the help lists too. To change one, add it with its value,
+such as `--min-length 30` or `--trim no`. The others keep their defaults.
 
 ## Give it your files
 
@@ -85,7 +88,7 @@ Without one of these options, every run does all its steps.
 
 A step is kept only if its input files, settings and software are the same as before. You
 may change its memory or CPUs. Put `elrio plan` in place of `elrio run` to see what would
-be kept.
+be kept. If a setting differs from the earlier run, elrio says so first.
 
 ## Look at runs on a shared server
 

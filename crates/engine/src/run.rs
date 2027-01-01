@@ -1337,6 +1337,8 @@ impl Engine {
                     approved_by: start.approved_by,
                     pipeline_version: lock.pipeline_version.clone(),
                     results: lock.results.clone(),
+                    settings: lock.settings_used(),
+                    left_out: lock.left_out.clone(),
                 },
             )
             .await?;

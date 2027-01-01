@@ -151,6 +151,17 @@ export type Event =
       engine_version: string;
       executor: string;
       /**
+       * The steps that were left out before the run started, each with
+       * why, such as "trim is no".
+       */
+      left_out?: {
+        /**
+         * This interface was referenced by `undefined`'s JSON-Schema definition
+         * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+         */
+        [k: string]: string;
+      };
+      /**
        * The supported pipeline the run was launched as, if any
        * (ARCHITECTURE.md §17). Absent in older histories.
        */
@@ -187,6 +198,13 @@ export type Event =
          * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
          */
         [k: string]: string;
+      };
+      /**
+       * Every setting, the defaults included (ARCHITECTURE.md §4.6).
+       * Absent for a pipeline without any, and in older histories.
+       */
+      settings?: {
+        [k: string]: SettingUsed;
       };
       /**
        * Who started the run: a person, or an agent by name
@@ -531,6 +549,14 @@ export type Selection =
  */
 export type StepSelector = string;
 /**
+ * A param value. Floats are deliberately unsupported (ARCHITECTURE.md §3.2):
+ * pass decimals as strings.
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+ */
+export type ParamValue = boolean | number | string;
+/**
  * source id
  */
 export type SourceId = string;
@@ -766,6 +792,7 @@ export type NodeKind = "input" | "table" | "step" | "decision";
  * What kind of folder a table can be built from (ARCHITECTURE.md §15).
  */
 export type FromFolder = "fastq";
+export type SettingType = "choice" | "number" | "text" | "yes_no";
 /**
  * The command a task runs, with `{params.X}`, `{inputs.X}` and `{outputs.X}`
  * placeholders. `{{` and `}}` are literal braces.
@@ -791,14 +818,6 @@ export type ExecutorLock =
  * Relative path inside the task working directory.
  */
 export type RelPath = string;
-/**
- * A param value. Floats are deliberately unsupported (ARCHITECTURE.md §3.2):
- * pass decimals as strings.
- *
- * This interface was referenced by `undefined`'s JSON-Schema definition
- * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
- */
-export type ParamValue = boolean | number | string;
 /**
  * Identifies one request from an agent that a rule must allow (a ULID).
  */
@@ -1442,6 +1461,25 @@ export interface ReusePlan {
   select: Selection;
 }
 /**
+ * A setting that a run had, and the pipeline's own value for it.
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+ */
+export interface SettingUsed {
+  /**
+   * Absent when the pipeline has none, so that a person had to choose.
+   */
+  default?: ParamValue | null;
+  value: ParamValue;
+}
+/**
  * What a machine could not do for a step, and the error it met.
  */
 export interface MachineFault {
@@ -1728,6 +1766,16 @@ export interface LaunchPreview {
   keys: {
     [k: string]: string[];
   };
+  /**
+   * The steps that would not run, each with why, such as "trim is no".
+   */
+  left_out?: {
+    /**
+     * This interface was referenced by `undefined`'s JSON-Schema definition
+     * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+     */
+    [k: string]: string;
+  };
   pipeline: string;
   /**
    * The catalogue version it would run, with its snapshot and source.
@@ -1747,6 +1795,12 @@ export interface LaunchPreview {
    * What would be reused, when reuse options were given.
    */
   reuse?: Preview | null;
+  /**
+   * Every setting, with the defaults.
+   */
+  settings?: {
+    [k: string]: SettingUsed;
+  };
   /**
    * Each step, with how many times it would run (once per sample for a
    * step that runs per sample).
@@ -1842,6 +1896,7 @@ export interface LaunchProblem {
    */
   message: string;
   samplesheet?: Name | null;
+  setting?: Name | null;
 }
 /**
  * A launch to preview: a supported pipeline, a location for each option,
@@ -1870,6 +1925,13 @@ export interface LaunchRequest {
    */
   project?: ProjectKey | null;
   reuse?: ReuseRequest | null;
+  /**
+   * The settings to choose, by name, such as `peaks` (ARCHITECTURE.md
+   * §4.6). The others have their defaults.
+   */
+  settings?: {
+    [k: string]: ParamValue;
+  };
   /**
    * A table's CSV text instead of its location, keyed by its option,
    * such as one the launch form built. elrio keeps it in its store.
@@ -2139,6 +2201,10 @@ export interface PipelineVersionView {
   name: string;
   options: LaunchOption[];
   retired: boolean;
+  /**
+   * The settings that a launch may choose.
+   */
+  settings?: LaunchSetting[];
   source: PipelineSource;
   tree: Digest;
   version: string;
@@ -2178,6 +2244,15 @@ export interface GraphNode {
   image?: string | null;
   kind: NodeKind;
   name: Name;
+  /**
+   * The settings that a step needs to run at all, such as "trim is yes"
+   * (ARCHITECTURE.md §4.6).
+   */
+  only_if?: string[];
+  /**
+   * A run may go without this input.
+   */
+  optional?: boolean;
   /**
    * A step's outputs, by name.
    */
@@ -2232,14 +2307,53 @@ export interface LaunchOption {
   from_folder?: FromFolder | null;
   input?: Name | null;
   /**
-   * True when the spec gives no location of its own.
+   * True when the spec gives no location of its own, and no run starts
+   * without one.
    */
   must_be_given: boolean;
   /**
    * As typed, such as `--genome`.
    */
   option: string;
+  /**
+   * A run may go without it (ARCHITECTURE.md §4.6).
+   */
+  optional?: boolean;
   samplesheet?: Name | null;
+}
+/**
+ * A setting that a launch may choose (ARCHITECTURE.md §4.6).
+ */
+export interface LaunchSetting {
+  /**
+   * The values of a `choice`.
+   */
+  choices?: string[];
+  /**
+   * Its value when nobody chooses one. Without it, the person must.
+   */
+  default?: ParamValue | null;
+  /**
+   * What it does, for the people who choose it. Not part of the plan.
+   */
+  description?: string | null;
+  /**
+   * The largest value of a `number`.
+   */
+  max?: number | null;
+  /**
+   * The smallest value of a `number`.
+   */
+  min?: number | null;
+  /**
+   * Identifier for a step, input, output or param.
+   */
+  name: string;
+  /**
+   * As typed, such as `--min-length`.
+   */
+  option: string;
+  type: SettingType;
 }
 /**
  * A version in the catalogue, once added.
@@ -2290,6 +2404,10 @@ export interface VersionListing {
   error?: string | null;
   options: LaunchOption[];
   retired: boolean;
+  /**
+   * The settings that a launch may choose.
+   */
+  settings?: LaunchSetting[];
   source: PipelineSource;
   tree: Digest;
   version: string;
@@ -2637,6 +2755,13 @@ export interface RunView {
    */
   approved_by?: Actor | null;
   /**
+   * The pipeline's settings, as chosen when the run started, with the
+   * defaults (ARCHITECTURE.md §4.6). Empty for a pipeline without any.
+   */
+  chosen?: {
+    [k: string]: SettingUsed;
+  };
+  /**
    * Its cleanup, if its intermediate files were deleted.
    */
   cleanup?: CleanupView | null;
@@ -2652,6 +2777,17 @@ export interface RunView {
    */
   interrupted?: InterruptedView | null;
   last_seen_s?: number | null;
+  /**
+   * The steps that were left out before it started, each with why, such
+   * as "trim is no".
+   */
+  left_out?: {
+    /**
+     * This interface was referenced by `undefined`'s JSON-Schema definition
+     * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+     */
+    [k: string]: string;
+  };
   lost?: LostRecord | null;
   /**
    * Why no worker machine can start for its waiting work, as when an AWS
@@ -3164,9 +3300,26 @@ export interface RunComparison {
   numbers: {
     [k: string]: RunNumber;
   };
+  /**
+   * The pipeline's settings that are not the same in both (ARCHITECTURE.md
+   * §4.6).
+   */
+  settings?: {
+    [k: string]: SettingComparison;
+  };
   steps: {
     [k: string]: StepComparison;
   };
+}
+/**
+ * A setting as each run had it; absent in one whose pipeline lacks it.
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
+ */
+export interface SettingComparison {
+  a?: ParamValue | null;
+  b?: ParamValue | null;
 }
 /**
  * This interface was referenced by `undefined`'s JSON-Schema definition

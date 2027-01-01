@@ -325,8 +325,9 @@ export async function previewLaunch(
   pipeline: string,
   options: Record<string, string>,
   tables: Record<string, string> = {},
+  settings: Record<string, string> = {},
 ): Promise<{ preview: LaunchPreview } | { problems: LaunchProblems }> {
-  const res = await postJson("/launches/preview", { pipeline, options, tables });
+  const res = await postJson("/launches/preview", { pipeline, options, tables, settings });
   if (res.status === 422) return { problems: (await res.json()) as LaunchProblems };
   if (!res.ok) throw await failure(res);
   return { preview: (await res.json()) as LaunchPreview };

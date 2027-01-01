@@ -134,8 +134,8 @@ denies `unsafe`, so SIGPIPE is not reset.
   without this check, so that old runs still open.
 - `command` is either `argv` (exec'd directly) or `script` (run as
   `/bin/sh -eu -c`, with `pipefail` when it has a pipe, §6.3).
-- Templates are a small engine-owned language: `{params.X}`, `{inputs.X}` and
-  `{outputs.X}` only, with `{{` as an escape. No conditionals, no filters, and
+- Templates are a small engine-owned language: `{params.X}`, `{inputs.X}`,
+  `{outputs.X}` and, filled in before the plan, `{settings.X}` (§4.6) only, with `{{` as an escape. No conditionals, no filters, and
   no third-party template engine, because template semantics are part of task
   identity and must never change underneath us.
 - **Templates cannot reference `resources`.** The resolver rejects them. If a
@@ -320,6 +320,62 @@ it may name a samplesheet. `engine::made` has all of it.
 - **Never made**, because its step failed or was skipped: the waiting steps are
   recorded as `TaskSkipped { unplanned: true }` under their names without a key,
   and so are the steps that wait for a table that one of those would have made.
+
+### 4.6 Settings
+
+A spec may declare `settings` (`SpecSetting { type, description, choices,
+default, min, max }`, type `choice`, `number`, `text` or `yes_no`), which a
+launch chooses by name. `engine::settings` has all of it.
+
+- **Applied before anything else.** `settings::apply(spec, given, has)` turns
+  the spec and the choices into the spec of exactly what will run: every
+  `{settings.x}` filled in, `variants.by: "settings.x"` replaced by its case,
+  and the left-out steps gone. Resolution, planning from a made table (§4.5),
+  and a run's page work on that spec and know nothing of settings. So a task's
+  identity has no settings in it: a task that a changed setting doesn't
+  touch keeps its hash and can be reused, and no scheme changed.
+- **`when`** is one condition or a list, each naming a `setting` or, for at
+  most one of them, a `decision` (§11). Settings are decided before the run,
+  a decision during it.
+- **Left out.** A step goes if one of its settings has another value, or if it
+  needs a file that isn't there: an output of a left-out step, or an input
+  marked `optional` that nobody gave. This is repeated until nothing changes.
+  With `variants`, what counts is what each variant reads, the step's own inputs
+  that it doesn't replace included. A variant without its files matters only if
+  a sample uses it, which `resolve::variant_used` reads from the samplesheet.
+  Then the step goes for all samples, because one that ran for some would leave
+  gaps in what later steps collect. Over a table made while running (§4.5), the
+  rows aren't known, so every variant counts as used. A run's page takes the
+  steps from `RunStarted.left_out`, and reads no samplesheet.
+  A step input with `otherwise` reads that reference in its place, and one with
+  `optional` is dropped, with its name empty in the command. A run with no
+  steps left is refused. This differs from `TaskSkipped`, which is an event of
+  a task that was planned: a left-out step is never in the plan, and only
+  `RunStarted.left_out` and `Lockfile.left_out` name it, with why.
+- **Where they are recorded.** `Plan.settings` has every value, defaults
+  included, and is hashed, so the plan hash covers them even where no step
+  uses one. It is absent without settings, so such plans keep their hash.
+  `Lockfile.defaults` and `left_out` are not hashed. `RunStarted.settings`
+  has each value with the default it had then (`SettingUsed`), because the
+  history must say what was changed without the pipeline's file.
+- **Checked when a version is added** (`wrong_settings`): defaults and limits,
+  every setting that a command, `when` or variant names, and the references
+  in `otherwise`. A mistake in a step that is usually left out would otherwise
+  show only when somebody chooses it.
+- **Text can't add a command.** A value goes into a script as it is, so
+  `settings::MARKS` lists the marks that are allowed, and none of them makes a
+  shell run anything. A word can't start with `-` either, unless a digit or `.`
+  follows, because programs such as `tar` have options that name a command to
+  run. Two texts can form such a word only together, as in
+  `{settings.a}-{settings.b}` with an empty `a`, so `no_made_option` looks once
+  more at each command, param and path with its values in place. Otherwise
+  whoever may start a run could add a command to it. An option that the pipeline
+  writes itself, such as `-{settings.a}`, is its author's choice.
+- **Reuse.** With `--resume` or `--reuse-from`, `settings::differences` says
+  first which settings differ from that run, in the terminal and in a preview.
+- **Choices from elsewhere.** `choices` is a list today. An object in its place
+  is left free for a source outside elrio
+  ([issue 268](https://github.com/elrio-io/elrio/issues/268)).
 
 ## 5. Content-addressed store
 
@@ -1160,8 +1216,8 @@ not finished never will be.
 Events (one Rust enum with a generated schema): `RunStarted { plan_hash,
 engine_version, executor, bindings, reuse: Option<ReusePlan>, pipeline:
 Option<Name>, samplesheets: { table -> location }, started_by:
-Option<Actor>, pipeline_version: Option<PipelineRef> }` (the last four
-from §17 and §15, absent in older histories), `TaskReady`,
+Option<Actor>, pipeline_version: Option<PipelineRef>, settings, left_out }`
+(from `pipeline` on from §17, §15 and §4.6, absent in older histories), `TaskReady`,
 `TaskReused { from_run, blobs }` (§16.5), `TaskStarted { attempt }`,
 `SourceMirrored { source, digest, size, fetched, copied }`,
 `TaskSucceeded`, `TaskFailed { reason }`, `TaskCancelled`, `OutputsCommitted`,
@@ -1242,7 +1298,7 @@ run whose history names it, then in imported data, then in `cas/`
 
 A step may be `kind: "decision"`. It is an ordinary task whose single output is
 a `DecisionRecord { value: String }` in JSON. Downstream steps may have
-`when: { decision: "steps.d", equals: "x" }`. When the gate is false they become
+`when: { decision: "d", equals: "x" }`. When the gate is false they become
 `Skipped`, and that is an event. A new run runs the decision task like any
 other, so it decides again; a run that reuses it reads the reused record and
 never re-decides (§16.5). The mechanism
@@ -2179,7 +2235,7 @@ field empty keeps the spec's own file. It sends the preview, shows problems by
 field, and starts with `started_by: {type: "web_page"}`, which `elrio run`
 records as `Actor::WebPage` (`--started-from-web`).
 `?like=<run>` fills it in from that run's view: the locations of its
-samplesheets and files that this form accepts, and its analysis, project and title. A samplesheet built
+samplesheets and files that this form accepts, its settings that this version can still take, and its analysis, project and title. A samplesheet built
 in the form (`<store>/samplesheets/<digest>.csv`) is read back and sent again
 as text, so it gets the same fingerprint. The pipeline's own files stay empty, and
 a file on a computer is named but not filled in where `local_files` is false. While the server can't be
@@ -2699,7 +2755,8 @@ a run counts as not in it, and so do the steps skipped after it; one skipped
 after a failure, however far back, is `unfinished`. A run that was cancelled or
 lost names only the steps it came to. The rest come from its pipeline or the
 other run, and `may_have_more` names a run whose history leaves it unknown
-whether there are others. Two runs of one plan have the same steps, apart from
+whether there are others. `settings` has the pipeline's settings (§4.6) that are
+not the same in both. Two runs of one plan have the same steps, apart from
 those planned from a table that a step made (§4.5). Read-only. Exit 0 only when both runs have the same steps and
 each is same or reused; 1 when any step differs, did not finish or is in only
 one run, or when some may be missing; 2 when a run is not found. `GET /api/v1/runs/{run}/compare/{other}`
@@ -2866,7 +2923,7 @@ a repository.
   one table takes `--samplesheet`; with several, one option per table. An
   option is required when the spec gives no path. An option that clashes
   with one of `run`'s or `plan`'s own (or with another input's) is a load
-  error. The first scan and the added options apply to `plan` exactly as to
+  error. Settings (§4.6) become options the same way, and clash the same way. The first scan and the added options apply to `plan` exactly as to
   `run`, so `elrio plan <TARGET> --<input> …` resolves the same lockfile, and
   with `--resume`/`--reuse-from` previews it (§16.5).
 - **Resolution.** `resolve_launch(spec, opts, launch)` checks the launch
@@ -3566,6 +3623,13 @@ preview the whole plan, and the spec stays short: the RNA-seq slice went from
 start others itself. The table is an ordinary output, so it is checked, kept,
 compared and reused like any other, and the history says which tasks came from
 which table. `max_rows` lets a person agree to a limit before the run.
+
+**Settings are filled in before the plan, and a spec can't compare them**
+(§4.6). A condition is "this setting is this value", and a list of those. There
+are no rules between settings and no expressions, so the form can show every
+choice and the preview can name every step left out. Memory and CPUs are not
+settings, because they don't belong in what identifies a result, and passwords
+can't be, because the history keeps every value.
 
 **elrio never runs Nextflow underneath.** It would bring back
 Java, a second language and a second place to look when a run fails. Each

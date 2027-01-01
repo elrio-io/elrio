@@ -29,6 +29,10 @@ pub struct LaunchRequest {
     /// such as one the launch form built. elrio keeps it in its store.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tables: BTreeMap<String, String>,
+    /// The settings to choose, by name, such as `peaks` (ARCHITECTURE.md
+    /// §4.6). The others have their defaults.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, core_types::spec::ParamValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reuse: Option<ReuseRequest>,
     /// The project to file the run in, by its key; none when absent
@@ -74,6 +78,12 @@ pub struct LaunchPreview {
     /// Each step, with how many times it would run (once per sample for a
     /// step that runs per sample).
     pub steps: Vec<StepCount>,
+    /// Every setting, with the defaults.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<core_types::Name, core_types::event::SettingUsed>,
+    /// The steps that would not run, each with why, such as "trim is no".
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left_out: BTreeMap<core_types::Name, String>,
     /// What would be reused, when reuse options were given.
     pub reuse: Option<Preview>,
     /// When the preview is forgotten, in milliseconds since the Unix epoch.

@@ -879,6 +879,15 @@ export function Run() {
             }
           >
             <StepRows label="Steps" rows={rows} />
+            {Object.keys(v.left_out ?? {}).length > 0 && (
+              <ul data-field="left-out" className="grid gap-0.5 border-t border-line px-4 py-2.5 text-ink-2">
+                {Object.entries(v.left_out ?? {}).map(([name, why]) => (
+                  <li key={name} className="wrap-anywhere">
+                    <Mono>{name}</Mono> was left out: {why}
+                  </li>
+                ))}
+              </ul>
+            )}
           </Card>
         </>
       )}

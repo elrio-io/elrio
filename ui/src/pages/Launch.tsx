@@ -1,5 +1,5 @@
 // The launch wizard (ARCHITECTURE.md §15): its steps come from the pipeline, a step per table named
-// after its input, Inputs for its other files, then Review and Start. Each
+// after its input, Inputs for its other files, Settings (§4.6), then Review and Start. Each
 // file is typed or browsed, in S3 or, where the server allows it, on the
 // computer elrio runs on; or, for a table whose
 // pipeline allows it, built from a folder. Next waits until a step is complete; Review checks
@@ -28,7 +28,7 @@ import {
   type Permissions,
   type RunView,
 } from "../api/client";
-import type { LaunchOption, SheetColumn, StepCount } from "../api/types";
+import type { LaunchOption, LaunchSetting, ParamValue, PipelineVersionView, SheetColumn, StepCount } from "../api/types";
 import { isAway, useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
@@ -40,7 +40,7 @@ import { Field, inputClass } from "../components/ui/Field";
 import { PageHeader } from "../components/ui/PageHeader";
 import { bytes } from "../lib/format";
 import { cx } from "../lib/cx";
-import { holds, inOrder } from "../lib/pipeline";
+import { holds, inOrder, settingWords, takes } from "../lib/pipeline";
 import { builtSheet, inPipeline } from "../lib/run";
 
 const S3_EXAMPLE = "s3://lab-data/2026-11-10/samples.csv";
@@ -69,6 +69,8 @@ function rememberProject(key: string) {
 /** What a person has filled in. */
 interface Draft {
   values: Record<string, string>;
+  /** By setting: what was chosen. The others have their defaults. */
+  settings: Record<string, string>;
   sheets: Record<string, Sheet | undefined | null>;
   kept: Record<string, string>;
   project: string;
@@ -96,12 +98,74 @@ function saveDraft(key: string, draft: string | undefined) {
   }
 }
 
-/** The option a problem belongs to, by its input or samplesheet. */
-function optionOf(options: LaunchOption[], p: LaunchProblem): string | undefined {
+/** The option a problem belongs to, by its input, samplesheet or setting. */
+function optionOf({ options, settings = [] }: PipelineVersionView, p: LaunchProblem): string | undefined {
+  const s = settings.find((s) => p.setting != null && s.name === p.setting);
+  if (s) return nameOf(s);
   const o = options.find(
     (o) => (p.input != null && o.input === p.input) || (p.samplesheet != null && o.samplesheet === p.samplesheet),
   );
   return o?.option.replace(/^--/, "");
+}
+
+/** One setting: a list, a switch or a field, filled in with its default. */
+function SettingField({
+  setting: s,
+  value,
+  problems,
+  onChange,
+}: {
+  setting: LaunchSetting;
+  value: string;
+  problems: string[];
+  onChange: (v: string) => void;
+}) {
+  const id = `setting-${s.name}`;
+  const own = s.default != null ? settingWords(s.default) : undefined;
+  const input = { id, "aria-invalid": problems.length > 0, "aria-describedby": `${id}-hint` };
+  const kinds = s.type === "choice" ? (s.choices ?? []) : ["yes", "no"];
+  return (
+    <Field
+      id={id}
+      option={nameOf(s)}
+      label={s.name}
+      problems={problems}
+      hint={
+        <>
+          {s.description && (
+            <span data-field="description" className="block text-sm wrap-anywhere text-ink">
+              {s.description}
+            </span>
+          )}
+          {s.type === "number" && `${takes(s)}. `}
+          {own === undefined ? "Required." : `The pipeline's own: ${own}.`}
+        </>
+      }
+    >
+      {s.type === "yes_no" && own !== undefined ? (
+        <span className="flex items-center gap-2">
+          <input {...input} type="checkbox" role="switch" checked={value === "yes"} onChange={(e) => onChange(e.target.checked ? "yes" : "no")} />
+          <span aria-hidden="true">{value === "yes" ? "Yes" : "No"}</span>
+        </span>
+      ) : s.type === "choice" || s.type === "yes_no" ? (
+        <select {...input} value={value} onChange={(e) => onChange(e.target.value)} className={inputClass}>
+          {own === undefined && <option value="">Choose one</option>}
+          {kinds.map((c) => (
+            <option key={c}>{c}</option>
+          ))}
+        </select>
+      ) : (
+        <input
+          {...input}
+          type="text"
+          inputMode={s.type === "number" ? "numeric" : undefined}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          className={inputClass}
+        />
+      )}
+    </Field>
+  );
 }
 
 function Columns({ columns, local }: { columns: SheetColumn[]; local: boolean }) {
@@ -162,7 +226,7 @@ function OptionField({
           {option.description}
         </span>
       )}
-      {(option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required.") + where}
+      {(option.optional && option.default == null ? "Optional: a run may go without it." : option.default != null ? `Leave empty to use the pipeline's own ${option.default}.` : "Required.") + where}
     </>
   );
   const label = option.samplesheet == null ? name : (building ? "FASTQ files" : "CSV file") + (local ? "" : " in S3");
@@ -251,6 +315,11 @@ function Preview({ p, options }: { p: LaunchPreview; options: LaunchOption[] }) 
             {s.made_by && `, after ${s.made_by} makes its table`}
           </li>
         ))}
+        {Object.entries(p.left_out ?? {}).map(([step, why]) => (
+          <li key={step} data-left-out={step}>
+            <Mono>{step}</Mono> is left out: {why}
+          </li>
+        ))}
       </ul>
       <details>
         <summary className="cursor-pointer text-ink-2">
@@ -293,18 +362,21 @@ interface WizardStep {
   label: string;
   /** The options this step gives. */
   options: LaunchOption[];
+  settings?: LaunchSetting[];
 }
 
-const nameOf = (o: LaunchOption) => o.option.replace(/^--/, "");
+const nameOf = (o: { option: string }) => o.option.replace(/^--/, "");
 
 /** The wizard's steps for a pipeline's options: one per table, named after
- * its input, one for every other input, then Review and Start. */
-function stepsFor(options: LaunchOption[]): WizardStep[] {
+ * its input, one for every other input, one for the settings, then Review and
+ * Start. */
+function stepsFor(options: LaunchOption[], settings: LaunchSetting[]): WizardStep[] {
   const sheets = options.filter((o) => o.samplesheet != null);
   const inputs = options.filter((o) => o.samplesheet == null);
   return [
     ...sheets.map((o) => ({ key: `sheet:${nameOf(o)}`, label: sheets.length === 1 ? "Samplesheet" : `Samplesheet ${nameOf(o)}`, options: [o] })),
     ...(inputs.length ? [{ key: "inputs", label: "Inputs", options: inputs }] : []),
+    ...(settings.length ? [{ key: "settings", label: "Settings", options: [], settings }] : []),
     { key: "review", label: "Review", options: [] },
     { key: "start", label: "Start", options: [] },
   ];
@@ -315,16 +387,26 @@ interface Like {
   run: RunView;
   /** By option: its location. */
   values: Record<string, string>;
+  /** By setting: what it was, where this version can still take it. */
+  settings: Record<string, string>;
   /** By option: the text of a samplesheet that this form built then. */
   kept: Record<string, string>;
   /** By option: the whole path of a file that was on a computer. */
   local: Record<string, string>;
 }
 
+/** A setting's value as this form has it. */
+const written = (v: ParamValue) => (v === "" ? "" : settingWords(v));
+
 /** Reads what a run was given, by the options that give it. */
 async function likeRun(run: string, name: string, version: string, signal: AbortSignal): Promise<Like> {
   const [v, pipeline] = await Promise.all([getRun(run, signal), getPipeline(name, version, signal)]);
-  const like: Like = { run: v, values: {}, kept: {}, local: {} };
+  const like: Like = { run: v, values: {}, settings: {}, kept: {}, local: {} };
+  for (const s of pipeline.settings ?? []) {
+    const was = v.chosen?.[s.name]?.value;
+    if (was === undefined || (s.type === "choice" && !s.choices?.includes(String(was)))) continue;
+    like.settings[s.name] = written(was);
+  }
   for (const o of pipeline.options) {
     const location = o.samplesheet != null ? v.samplesheets?.[o.samplesheet] : v.sources?.find((s) => s.name === o.input)?.location;
     // The pipeline's own file, which an empty field uses.
@@ -415,6 +497,7 @@ function LaunchForm({
   const [search, setSearch] = useSearchParams();
   const [empty] = useState<Draft>(() => ({
     values: { ...like?.values, ...(permissions?.local_files && like?.local) },
+    settings: like?.settings ?? {},
     sheets: {},
     kept: like?.kept ?? {},
     project: like ? (like.run.project ?? "") : (search.get("project") ?? lastProject()),
@@ -424,6 +507,7 @@ function LaunchForm({
   const [saved] = useState(() => savedDraft(draftKey));
   const from = saved ?? empty;
   const [values, setValues] = useState(from.values);
+  const [settings, setSettings] = useState(from.settings ?? {});
   const [kept, setKept] = useState(from.kept);
   const [sheets, setSheets] = useState(from.sheets);
   const [problems, setProblems] = useState<Record<string, string[]>>({});
@@ -452,8 +536,8 @@ function LaunchForm({
   const project = projects.data && !projects.data.some((p) => p.key === chosen) ? "" : chosen;
   // An analysis that does not exist falls back to none.
   const analysis = analyses.data?.find((a) => String(a.number) === analysisChosen);
-  const steps = stepsFor(v?.options ?? []);
-  const stepOf = (option: string) => steps.findIndex((s) => s.options.some((o) => nameOf(o) === option));
+  const steps = stepsFor(v?.options ?? [], v?.settings ?? []);
+  const stepOf = (option: string) => steps.findIndex((s) => [...s.options, ...(s.settings ?? [])].some((o) => nameOf(o) === option));
 
   // The newest check's number. One that answers after a change is not used.
   const check = useRef(0);
@@ -482,13 +566,25 @@ function LaunchForm({
       return gap ? { problem: missingWords(gap) } : { built: toCsv(sheet) };
     }
     const value = (values[n] ?? "").trim();
-    if (value === "") return o.default != null ? {} : { problem: `${n} must be given` };
+    if (value === "") return o.default != null || o.optional ? {} : { problem: `${n} must be given` };
     if (!isPlace(value, here)) {
       const s3 = `an s3:// location, such as ${S3_EXAMPLE}`;
       return { problem: here ? `Give the file's whole path, such as ${LOCAL_EXAMPLE}, or ${s3}` : `Give ${s3}` };
     }
     return { given: value };
   };
+
+  const settingOf = (s: LaunchSetting) => settings[s.name] ?? (s.default != null ? written(s.default) : "");
+  /** What is wrong with a setting before anything is sent. elrio checks the
+   * rest. */
+  const settingProblem = (s: LaunchSetting): string | undefined => {
+    const value = settingOf(s).trim();
+    if (value === "") return s.default == null ? `${s.name} must be chosen` : s.type === "number" ? `${s.name} must be given` : undefined;
+    if (s.type !== "number") return undefined;
+    const fine = /^-?\d+$/.test(value) && Number(value) >= (s.min ?? -Infinity) && Number(value) <= (s.max ?? Infinity);
+    return fine ? undefined : `${s.name} must be ${takes(s).replace("A", "a")}`;
+  };
+  const wrongIn = (s: WizardStep) => s.options.some((o) => local(o).problem !== undefined) || (s.settings ?? []).some((x) => settingProblem(x) !== undefined);
 
   // The step in the address, but none after one that is not complete, or
   // Start before the check: an address can be opened with an empty form.
@@ -497,7 +593,7 @@ function LaunchForm({
   // review of the pipeline's own files, ready to start.
   const [opening, setOpening] = useState(!saved && search.has("step"));
   const asked = opening ? 0 : Math.max(0, steps.findIndex((s) => s.key === search.get("step")));
-  const gap = steps.findIndex((s) => s.options.some((o) => local(o).problem !== undefined));
+  const gap = steps.findIndex(wrongIn);
   const last = gap >= 0 ? gap : preview ? steps.length - 1 : steps.length - 2;
   const at = Math.min(asked, last);
   const step = steps[at];
@@ -528,14 +624,16 @@ function LaunchForm({
       if (l.given) given[nameOf(o)] = l.given;
       if (l.built) built[nameOf(o)] = l.built;
     }
+    const known = new Set((v.settings ?? []).map((s) => s.name));
+    const choices = Object.fromEntries(Object.entries(settings).flatMap(([n, value]) => (known.has(n) ? [[n, value.trim()]] : [])));
     try {
-      const got = await previewLaunch(`${v.name}@${v.version}`, given, built);
+      const got = await previewLaunch(`${v.name}@${v.version}`, given, built, choices);
       if (mine !== check.current) return;
       if ("problems" in got) {
         const byField: Record<string, string[]> = {};
         const rest: string[] = [];
         for (const p of got.problems.problems) {
-          const n = optionOf(v.options, p);
+          const n = optionOf(v, p);
           if (n) (byField[n] ??= []).push(p.message);
           else rest.push(p.message);
         }
@@ -578,7 +676,7 @@ function LaunchForm({
     else setOpening(false);
   }, [opening, named]);
 
-  const draft = JSON.stringify({ values, sheets, kept, project: chosen, analysis: analysisChosen, title, starting: starting || unanswered || undefined } satisfies Draft);
+  const draft = JSON.stringify({ values, settings, sheets, kept, project: chosen, analysis: analysisChosen, title, starting: starting || unanswered || undefined } satisfies Draft);
   const untouched = draft === JSON.stringify(empty);
   useEffect(() => saveDraft(draftKey, untouched ? undefined : draft), [draftKey, draft, untouched]);
 
@@ -607,9 +705,13 @@ function LaunchForm({
       const p = local(o).problem;
       if (p) mine[nameOf(o)] = [p];
     }
+    for (const s of step.settings ?? []) {
+      const p = settingProblem(s);
+      if (p) mine[nameOf(s)] = [p];
+    }
     setProblems((all) => {
       const kept = { ...all };
-      for (const o of step.options) delete kept[nameOf(o)];
+      for (const o of [...step.options, ...(step.settings ?? [])]) delete kept[nameOf(o)];
       return { ...kept, ...mine };
     });
     if (Object.keys(mine).length > 0) return;
@@ -642,6 +744,15 @@ function LaunchForm({
   };
 
   const reviewProblems = Object.entries(problems).flatMap(([option, list]) => list.map((message) => ({ option, message })));
+  const used = (s: LaunchSetting) => preview?.settings?.[s.name];
+  /** A setting in the review, such as "peaks broad (the pipeline's own is
+   * narrow)". */
+  const shown = (s: LaunchSetting): string => {
+    const u = used(s);
+    if (!u) return "";
+    return settingWords(u.value) + (u.default != null && u.value !== u.default ? ` (the pipeline's own is ${settingWords(u.default)})` : "");
+  };
+  const changes = (v.settings ?? []).filter((s) => used(s) && used(s)?.value !== used(s)?.default);
   const rows = preview ? Object.values(preview.keys).flat().length : 0;
   const nextStep = steps[at + 1];
   const field = (o: LaunchOption) => (
@@ -778,6 +889,26 @@ function LaunchForm({
               {step.options.map(field)}
             </>
           )}
+          {step?.key === "settings" && (
+            <>
+              <div>
+                <h2 className="text-md font-semibold">Settings</h2>
+                <p className="text-ink-2">How this run does its work. The run's page lists them all afterwards.</p>
+              </div>
+              {(step.settings ?? []).map((s) => (
+                <SettingField
+                  key={s.name}
+                  setting={s}
+                  value={settingOf(s)}
+                  problems={problems[nameOf(s)] ?? []}
+                  onChange={(value) => {
+                    setSettings((all) => ({ ...all, [s.name]: value }));
+                    changed();
+                  }}
+                />
+              ))}
+            </>
+          )}
           {step?.key === "review" && (
             <>
               <div>
@@ -817,7 +948,7 @@ function LaunchForm({
                   <Preview p={preview} options={v.options} />
                   <ul className="grid gap-1">
                     {steps
-                      .filter((s) => s.options.length > 0)
+                      .filter((s) => s.options.length > 0 || s.settings)
                       .map((s) => (
                         <li key={s.key} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-subtle px-3 py-1.5">
                           <span>
@@ -828,8 +959,9 @@ function LaunchForm({
                                 const sheet = sheets[n];
                                 if (n in kept) return `${n} as in ${like ? runName(like.run) : ""}`;
                                 if (sheet) return `${n} built from ${sheet.built.location}`;
-                                return values[n]?.trim() ? `${n} ${values[n]?.trim()}` : `${n}, the pipeline's own`;
+                                return values[n]?.trim() ? `${n} ${values[n]?.trim()}` : o.default != null ? `${n}, the pipeline's own` : `no ${n}`;
                               })
+                              .concat((s.settings ?? []).map((x) => `${x.name} ${shown(x)}`))
                               .join("; ")}
                           </span>
                           <Button variant="quiet" onClick={() => goTo(steps.indexOf(s))}>
@@ -847,7 +979,8 @@ function LaunchForm({
               <h2 className="text-md font-semibold">Ready to start</h2>
               <p data-field="start-line" className="max-w-2xl text-md">
                 Start {v.name} {v.version}
-                {rows > 0 ? ` over ${rows} ${rows === 1 ? "row" : "rows"}` : ""}, reading {preview.files.length}{" "}
+                {rows > 0 ? ` over ${rows} ${rows === 1 ? "row" : "rows"}` : ""}
+                {changes.length > 0 ? ` with ${changes.map((s) => `${s.name} ${settingWords(used(s)?.value ?? "")}`).join(", ")}` : ""}, reading {preview.files.length}{" "}
                 {preview.files.length === 1 ? "file" : "files"} ({bytes(preview.files.reduce((t, f) => t + f.size, 0))}):{" "}
                 {preview.steps.map((s) => `${s.step} ${times(s)}`).join(", ")}.
                 {undecided(preview.steps)}

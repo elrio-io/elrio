@@ -106,6 +106,8 @@ pub struct Launch {
     pub inputs: BTreeMap<Name, String>,
     /// Samplesheet locations, by table name.
     pub tables: BTreeMap<Name, String>,
+    /// The settings that someone chose; the others have their defaults.
+    pub settings: BTreeMap<Name, ParamValue>,
     /// The folder relative launch locations are resolved against: where the
     /// launch was made, not the spec's folder.
     pub base: PathBuf,
@@ -419,6 +421,22 @@ pub fn resolve_launch(
     if spec.scheme != SPEC_SCHEME {
         return Err(ResolveError::UnsupportedScheme(spec.scheme));
     }
+    let crate::settings::Applied {
+        spec,
+        settings,
+        defaults,
+        left_out,
+    } = crate::settings::apply(
+        spec,
+        &launch.settings,
+        |n| launch.inputs.contains_key(n),
+        variant_used(spec, opts.spec_dir, opts.remote, launch),
+    )
+    .map_err(|problems| ResolveError::Launch {
+        problems: problems.into_iter().map(|p| p.message).collect(),
+        has: format!("settings: {}", crate::settings::names(spec)),
+    })?;
+    let spec = &spec;
     check_launch(spec, launch)?;
     if launch.s3_only
         && let Some((name, l)) = launch.inputs.iter().find(|(_, l)| !l.starts_with("s3://"))
@@ -471,8 +489,12 @@ pub fn resolve_launch(
             &location,
             &base,
             &may_name,
-            &mut sources,
-            &mut bindings,
+            opts.remote,
+            &mut |id, location, base| {
+                let pin = bindings.pin(id, location, base)?;
+                sources.insert(id.clone(), pin);
+                Ok(())
+            },
         )?;
         // A step that takes the table must get the rows the steps were
         // planned from, so the file has to be the same after it was read.
@@ -594,6 +616,7 @@ pub fn resolve_launch(
         sources,
         tables,
         steps,
+        settings,
         later: crate::made::makes_tables(spec).then(|| {
             Box::new(Later {
                 spec: crate::made::unlocated(spec),
@@ -612,6 +635,8 @@ pub fn resolve_launch(
         pipeline: spec.pipeline.clone(),
         samplesheets,
         pipeline_version: None,
+        defaults,
+        left_out,
         results: marked_results(spec),
     })
 }
@@ -679,6 +704,48 @@ pub(crate) fn resolve_instances(
             Ok((i.id.clone(), step))
         })
         .collect()
+}
+
+/// For [`crate::settings::apply`]: which of a step's variants that lack a file
+/// a sample uses, read from the samplesheets without looking at the files they
+/// name. What can't be read is left for the plan to refuse.
+pub(crate) fn variant_used<'a>(
+    spec: &'a Spec,
+    spec_dir: &'a Path,
+    remote: &'a dyn RemoteSources,
+    launch: &'a Launch,
+) -> impl Fn(&Name, &BTreeSet<&str>) -> Option<String> + 'a {
+    move |name, lacking| {
+        let step = spec.steps.get(name)?;
+        let for_each = step.for_each.as_ref()?;
+        // Its rows are not known before the run, so any variant may come.
+        if !for_each.made().is_empty() {
+            return lacking.first().map(|case| (*case).to_owned());
+        }
+        let by = step.variants.as_ref()?.by.strip_prefix("row.")?;
+        let levels = for_each.levels();
+        let mut sheets = Sheets::new();
+        for (table, declared) in &spec.tables {
+            let id = TableRef::Sheet(table.clone());
+            if !levels.iter().any(|l| l.table == id) {
+                continue;
+            }
+            let (location, base) = match (launch.tables.get(table), &declared.path) {
+                (Some(l), _) => (l, launch.base.as_path()),
+                (None, Some(l)) => (l, spec_dir),
+                (None, None) => return None,
+            };
+            let may_name = MayName::of(launch, table, location);
+            let pin = &mut |_: &SourceId, _: &str, _: &Path| Ok(());
+            let read = read_table(table, declared, location, base, &may_name, remote, pin);
+            sheets.insert(id, read.ok()?.1);
+        }
+        let tasks = tasks(&levels, &sheets).ok()?;
+        let mut values = tasks
+            .iter()
+            .filter_map(|(_, r)| row_value(Some(r), by).ok());
+        values.find(|v| lacking.contains(v.as_str()))
+    }
 }
 
 /// Whether two of a spec's own locations are one file.
@@ -766,16 +833,15 @@ fn read_table(
     location: &str,
     base: &Path,
     may_name: &MayName,
-    sources: &mut BTreeMap<SourceId, SourcePin>,
-    bindings: &mut Bindings<'_>,
+    remote: &dyn RemoteSources,
+    pin: &mut dyn FnMut(&SourceId, &str, &Path) -> Result<(), ResolveError>,
 ) -> Result<(ResolvedTable, Sheet, String), ResolveError> {
     let err = |message: String| ResolveError::Table {
         table: name.clone(),
         message,
     };
     let (bytes, dir, read_from) = if location.starts_with("s3://") {
-        let bytes = bindings
-            .remote
+        let bytes = remote
             .get(location, MAX_SAMPLESHEET_BYTES)
             .map_err(|m| err(format!("cannot read {location}: {m}")))?;
         let cut = location.rfind('/').map_or(location.len(), |i| i + 1);
@@ -860,17 +926,16 @@ fn read_table(
                     let n = counts.entry(col).or_default();
                     let id = SourceId::table_file(name, &key, col, *n);
                     *n += 1;
-                    let pin = match &dir {
+                    match &dir {
                         SheetDir::S3(prefix)
                             if !v.starts_with("s3://") && !Path::new(v).is_absolute() =>
                         {
                             let rel = v.strip_prefix("./").unwrap_or(v);
-                            bindings.pin(&id, &format!("{prefix}{rel}"), base)?
+                            pin(&id, &format!("{prefix}{rel}"), base)?
                         }
-                        SheetDir::S3(_) => bindings.pin(&id, v, base)?,
-                        SheetDir::Local(d) => bindings.pin(&id, v, d)?,
-                    };
-                    sources.insert(id.clone(), pin);
+                        SheetDir::S3(_) => pin(&id, v, base)?,
+                        SheetDir::Local(d) => pin(&id, v, d)?,
+                    }
                     files.push(PlanRef::Source(id));
                 }
                 row.insert(col.clone(), Value::Files(files));
@@ -1151,6 +1216,7 @@ pub(crate) fn expand(
     };
     let mut out = step.clone();
     if let Some(variants) = &step.variants {
+        // One that goes by a setting was chosen before (`crate::settings`).
         let col = variants.by.strip_prefix("row.").ok_or_else(|| {
             invalid(format!(
                 "variants.by must be `row.<column>`, got {:?}",
@@ -1223,6 +1289,25 @@ fn substitute(
     row: Option<&TaskRow>,
     escape: bool,
 ) -> Result<String, String> {
+    fill(s, escape, |inner| {
+        Ok(if inner == "key" {
+            Some(key.ok_or("uses {key} but has no for_each")?.to_string())
+        } else if let Some(col) = inner.strip_prefix("row.") {
+            Some(row_value(row, col)?)
+        } else {
+            None
+        })
+    })
+}
+
+/// Replaces each `{name}` in `s` that `value` has a value for, and keeps the
+/// others. In a command (`escape`), `{{` is a brace, and braces in a value
+/// are written that way.
+pub(crate) fn fill(
+    s: &str,
+    escape: bool,
+    mut value: impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<String, String> {
     let mut out = String::new();
     let mut rest = s;
     while let Some(start) = rest.find('{') {
@@ -1237,15 +1322,7 @@ fn substitute(
             out.push_str(after);
             return Ok(out);
         };
-        let inner = &after[1..end];
-        let value = if inner == "key" {
-            Some(key.ok_or("uses {key} but has no for_each")?.to_string())
-        } else if let Some(col) = inner.strip_prefix("row.") {
-            Some(row_value(row, col)?)
-        } else {
-            None
-        };
-        match value {
+        match value(&after[1..end])? {
             Some(v) if escape => out.push_str(&v.replace('{', "{{").replace('}', "}}")),
             Some(v) => out.push_str(&v),
             None => out.push_str(&after[..=end]),
@@ -1299,10 +1376,10 @@ fn resolve_instance(
             .flat_map(|i| i.items.iter().map(|it| &it.stage_as)),
     )?;
 
-    let when = match &step.when {
+    let when = match step.gate() {
         None => None,
         Some(gate) => Some(ResolvedGate {
-            decision: deciding_task(spec, inst, instances, gate)?,
+            decision: deciding_task(spec, inst, instances, &gate)?,
             equals: gate.equals.clone(),
         }),
     };
@@ -1535,6 +1612,7 @@ pub(crate) fn deciding_task(
         },
         stage_as: None,
         optional: false,
+        otherwise: None,
         matching: Vec::new(),
         only: BTreeMap::new(),
     };

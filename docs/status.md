@@ -9,6 +9,7 @@ page says what works, what we have only tried in tests, and what is missing.
 |---|---|
 | Run a pipeline on a laptop, once per sample, lane, tumour and normal pair, or chromosome | Works on Linux. Tested on a Mac from time to time |
 | Run a step once for each row of a table that an earlier step made, such as each cluster it found | Works in tests. Not tried on AWS yet |
+| [Choose settings](settings.md) when you start a run, in the web UI, a terminal or through an agent | Works |
 | Build containers from a list of packages | Works |
 | Count genes in RNA-seq samples, with [a ready-made pipeline](https://github.com/elrio-io/pipelines/blob/main/rnaseq/README.md) | Works on small test samples, on Linux. Not tried on a Mac, nor on a whole human genome |
 | Reuse results from a run you name, and resume a failed one | Works |
@@ -49,6 +50,8 @@ merged, with real containers, a real Postgres and an imitation of S3.
 
 ## Limits you may run into
 
+- The choices of a setting are written in the pipeline file. They can't come from your own
+  database or another service yet. That is [issue 268](https://github.com/elrio-io/elrio/issues/268).
 - You write the pipeline file yourself, or ask an AI agent to. elrio can't read
   Nextflow, Snakemake or WDL.
 - A run whose steps run on your own computer stops if the computer does. Steps that

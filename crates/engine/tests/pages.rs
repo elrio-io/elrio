@@ -41,6 +41,8 @@ fn run_started() -> Event {
         approved_by: None,
         pipeline_version: None,
         results: Default::default(),
+        settings: Default::default(),
+        left_out: Default::default(),
     }
 }
 

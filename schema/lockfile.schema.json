@@ -14,6 +14,16 @@
         }
       }
     },
+    "defaults": {
+      "description": "The defaults of the plan's settings that have one. Not hashed.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+          "$ref": "#/$defs/ParamValue"
+        }
+      }
+    },
     "image_refs": {
       "description": "Where each container step's image can be pulled from: an immutable\n`repo@sha256:…` when the registry provides one, else the reference it\nwas resolved from. Not hashed.",
       "type": "object",
@@ -21,6 +31,16 @@
       "default": {},
       "patternProperties": {
         "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$": {
+          "type": "string"
+        }
+      }
+    },
+    "left_out": {
+      "description": "The steps that the settings, or an optional file that nobody gave,\nleave out, each with why, such as \"trim is no\". Not hashed.",
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
           "type": "string"
         }
       }
@@ -161,20 +181,38 @@
         }
       ]
     },
-    "DecisionGate": {
+    "Condition": {
+      "description": "What must hold: the value of a setting, known before the run, or of a\ndecision made during it.",
       "type": "object",
       "properties": {
         "decision": {
           "description": "The decision step whose recorded value is tested.",
-          "$ref": "#/$defs/Name"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "equals": {
-          "type": "string"
+          "$ref": "#/$defs/ParamValue"
+        },
+        "setting": {
+          "description": "The setting whose value is tested.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
       "required": [
-        "decision",
         "equals"
       ]
     },
@@ -349,7 +387,7 @@
           }
         },
         "spec": {
-          "description": "The whole spec, without what never enters a plan: paths,\ndescriptions, `accepts`, resources and image names.",
+          "description": "The spec for the chosen settings, without what never enters a plan: paths,\ndescriptions, `accepts`, resources and image names.",
           "$ref": "#/$defs/Spec"
         }
       },
@@ -619,6 +657,16 @@
           "format": "uint32",
           "minimum": 0
         },
+        "settings": {
+          "description": "The value of every setting, the defaults included (ARCHITECTURE.md\n§4.6). Absent, and absent from the hash, for a pipeline without any.",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/ParamValue"
+            }
+          }
+        },
         "sources": {
           "description": "Source files, pinned by content.",
           "type": "object",
@@ -886,6 +934,30 @@
       },
       "additionalProperties": false
     },
+    "SettingType": {
+      "oneOf": [
+        {
+          "description": "One of `choices`.",
+          "type": "string",
+          "const": "choice"
+        },
+        {
+          "description": "A whole number. Write a decimal as text.",
+          "type": "string",
+          "const": "number"
+        },
+        {
+          "description": "Letters, digits, spaces and a few marks that no shell acts on.",
+          "type": "string",
+          "const": "text"
+        },
+        {
+          "description": "`true` or `false`.",
+          "type": "string",
+          "const": "yes_no"
+        }
+      ]
+    },
     "SourceId": {
       "description": "source id",
       "type": "string",
@@ -970,6 +1042,16 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "settings": {
+          "description": "What a person may choose when starting a run, such as which peaks to\nlook for (ARCHITECTURE.md §4.6).",
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+              "$ref": "#/$defs/SpecSetting"
+            }
+          }
         },
         "steps": {
           "type": "object",
@@ -1061,6 +1143,10 @@
             "null"
           ]
         },
+        "optional": {
+          "description": "A run may start without this file. A step that needs it is then left\nout, unless its own input says otherwise (ARCHITECTURE.md §4.6).",
+          "type": "boolean"
+        },
         "path": {
           "description": "Host path, relative to the spec file's directory, or `s3://` URL.\nNever hashed. Without one, it must be given at launch.",
           "type": [
@@ -1070,6 +1156,60 @@
         }
       },
       "additionalProperties": false
+    },
+    "SpecSetting": {
+      "description": "A setting that a person chooses when starting a run.",
+      "type": "object",
+      "properties": {
+        "choices": {
+          "description": "The values of a `choice`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default": {
+          "description": "Its value when nobody chooses one. Without it, the person must.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParamValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "description": "What it does, for the people who choose it. Not part of the plan.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max": {
+          "description": "The largest value of a `number`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "min": {
+          "description": "The smallest value of a `number`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "type": {
+          "$ref": "#/$defs/SettingType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ]
     },
     "SpecStep": {
       "type": "object",
@@ -1152,10 +1292,10 @@
           ]
         },
         "when": {
-          "description": "Run this step only if a decision step recorded the given value.",
+          "description": "Run this step only if a decision step recorded the given value, or a\nsetting has it. Every condition of a list must hold.",
           "anyOf": [
             {
-              "$ref": "#/$defs/DecisionGate"
+              "$ref": "#/$defs/When"
             },
             {
               "type": "null"
@@ -1188,8 +1328,19 @@
           }
         },
         "optional": {
-          "description": "For `row.<column>` inputs: an empty list omits the input instead of\nfailing.",
+          "description": "For `row.<column>` inputs: an empty list omits the input instead of\nfailing.\nAlso for a step that was left out, or an optional file that nobody\ngave.",
           "type": "boolean"
+        },
+        "otherwise": {
+          "description": "What to take when `from` is an optional file that nobody gave, or\ncomes from a step that was left out (ARCHITECTURE.md §4.6).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "stage_as": {
           "description": "Path under `in/`. For a list input it must contain `{key}` or `{i}`.\nDefaults to the input's name (`<name>/{i}` or `<name>/{key}` for lists).",
@@ -1366,7 +1517,7 @@
       "type": "object",
       "properties": {
         "by": {
-          "description": "`row.<column>`; its value selects a case.",
+          "description": "`row.<column>` or `settings.<name>`; its value selects a case.",
           "type": "string"
         },
         "cases": {
@@ -1380,6 +1531,20 @@
       "required": [
         "by",
         "cases"
+      ]
+    },
+    "When": {
+      "description": "When a step runs: one condition, or a list that must all hold.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Condition"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Condition"
+          }
+        }
       ]
     }
   }

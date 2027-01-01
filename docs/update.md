@@ -45,6 +45,11 @@ because 0.4.0 and older can't read the result:
 **Runs that are going during the update are lost if their machine restarts,** as before. Only
 runs that the newer elrio started are carried on.
 
+The same goes for a pipeline that has [settings](settings.md), an optional input or an
+`otherwise`. Once one is added, an older elrio can't list or start any pipeline. After a run of one,
+`elrio status`, `elrio runs` and `elrio compare` fail in the older elrio too, for every run, and say
+``unknown field `settings` `` or ``unknown field `left_out` ``.
+
 **On AWS, run `elrio cloud upgrade` before you clean up runs.** It sets how long AWS keeps the
 files that a cleanup deletes: 7 days, and 90 for all others.
 

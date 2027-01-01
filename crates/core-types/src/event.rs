@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::ids::{AttemptId, RunId};
 use crate::logs::SavedLog;
 use crate::reuse::{Actor, ReusePlan};
+use crate::spec::ParamValue;
 use crate::usage::Usage;
 use crate::{Digest, Name, SourceId, StepId};
 
@@ -63,6 +64,14 @@ pub enum Event {
         /// histories.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         results: BTreeMap<Name, std::collections::BTreeSet<Name>>,
+        /// Every setting, the defaults included (ARCHITECTURE.md §4.6).
+        /// Absent for a pipeline without any, and in older histories.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        settings: BTreeMap<Name, SettingUsed>,
+        /// The steps that were left out before the run started, each with
+        /// why, such as "trim is no".
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        left_out: BTreeMap<Name, String>,
     },
     /// A source input is in the store (always mirrored, ARCHITECTURE.md §14.4).
     SourceMirrored {
@@ -336,6 +345,22 @@ pub enum Event {
         outputs: BTreeMap<Name, VerifiedOutput>,
         failure: Option<FailureReason>,
     },
+}
+
+/// A setting that a run had, and the pipeline's own value for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingUsed {
+    pub value: ParamValue,
+    /// Absent when the pipeline has none, so that a person had to choose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<ParamValue>,
+}
+
+impl SettingUsed {
+    /// Whether someone chose another value than the pipeline's own.
+    pub fn changed(&self) -> bool {
+        self.default.as_ref() != Some(&self.value)
+    }
 }
 
 /// A table that a step made while its run went on.

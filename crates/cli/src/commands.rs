@@ -360,19 +360,29 @@ pub(crate) enum Builds<'a> {
 pub(crate) async fn build_images(
     cli: &Cli,
     target: &Target,
+    launch: &LaunchArgs,
     engine: &Engine,
     asked_by: &Actor,
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<()> {
     let (dir, _) = target.prepare(engine.blobs(), &cli.store).await?;
-    let wanted = images_wanted(target, &dir)?;
+    let wanted = images_wanted(target, launch, &dir)?;
     engine.ensure_built(&wanted, asked_by, progress).await?;
     Ok(())
 }
 
 /// The images the pixi steps need, one per folder.
-fn images_wanted(target: &Target, dir: &Path) -> Result<Vec<engine::builds::Wanted>> {
-    let mut wanted = engine::pixi::wanted(&target.spec, dir).map_err(anyhow::Error::msg)?;
+fn images_wanted(
+    target: &Target,
+    launch: &LaunchArgs,
+    dir: &Path,
+) -> Result<Vec<engine::builds::Wanted>> {
+    // Not those of the steps that the settings leave out. One whose samples
+    // decide that may still be among them.
+    let has = |n: &core_types::Name| launch.inputs.contains_key(n);
+    let applied = engine::settings::apply(&target.spec, &launch.settings, has, |_, _| None);
+    let spec = applied.as_ref().map_or(&target.spec, |a| &a.spec);
+    let mut wanted = engine::pixi::wanted(spec, dir).map_err(anyhow::Error::msg)?;
     for w in &mut wanted {
         if w.pipeline.is_none() {
             w.pipeline = target.name();
@@ -393,7 +403,7 @@ pub(crate) async fn resolve_with_builds(
     builds: Builds<'_>,
 ) -> Result<(Lockfile, Vec<engine::builds::Wanted>)> {
     let (dir, pipeline_version) = target.prepare(engine.blobs(), &cli.store).await?;
-    let wanted = images_wanted(target, &dir)?;
+    let wanted = images_wanted(target, launch, &dir)?;
     let (built, missing, preview_platform) = match builds {
         Builds::Wait(progress) => (
             engine.ensure_built(&wanted, asked_by, progress).await?,
@@ -728,12 +738,16 @@ async fn plan(
         std::fs::write(out, text).with_context(|| format!("write {}", out.display()))?;
     }
     if let Some(reuse) = reuse {
+        for w in other_settings(&engine, reuse.from_run, &lock).await? {
+            eprintln!("warning: {w}");
+        }
         let preview = engine.preview(&lock, reuse).await?;
         if cli.json {
             print_json(&preview)?;
         } else {
             let from = run_name(engine.log(), preview.from_run).await?;
             outln!("plan {}  reusing from {from}", lock.plan_hash)?;
+            print_settings(&lock.settings_used(), &lock.left_out)?;
             for s in &preview.steps {
                 let what = if s.reused { "reused" } else { "to run" };
                 match (&s.reason, s.reused) {
@@ -759,9 +773,16 @@ async fn plan(
                 .map(|s| serde_json::json!(s))
                 .collect();
         }
+        if !lock.plan.settings.is_empty() {
+            plan["settings"] = serde_json::json!(lock.plan.settings);
+        }
+        if !lock.left_out.is_empty() {
+            plan["left_out"] = serde_json::json!(lock.left_out);
+        }
         print_json(&plan)?;
     } else {
         outln!("{}", lock.plan_hash)?;
+        print_settings(&lock.settings_used(), &lock.left_out)?;
         for w in &waiting {
             outln!("  {:<20} to run {w}", w.name.as_str())?;
         }
@@ -788,7 +809,7 @@ async fn check_and_resolve(
             .collect();
         let s = if problems.len() == 1 { "" } else { "s" };
         bail!(
-            "{} problem{s} with the inputs, so nothing was run:\n{}",
+            "{} problem{s}, so nothing was run:\n{}",
             problems.len(),
             list.join("\n")
         );
@@ -807,6 +828,44 @@ fn warn_memory(engine: &Engine, lock: &Lockfile) {
     for w in engine.memory_warnings(lock) {
         eprintln!("warning: {w}");
     }
+}
+
+/// A run's settings and the steps they leave out, a line each.
+fn print_settings(
+    settings: &BTreeMap<core_types::Name, core_types::event::SettingUsed>,
+    left_out: &BTreeMap<core_types::Name, String>,
+) -> Result<()> {
+    for (name, s) in settings {
+        let value = engine::settings::words(&s.value);
+        match s.default.as_ref().filter(|_| s.changed()) {
+            Some(d) => {
+                let default = engine::settings::words(d);
+                outln!("  {name}: {value} (default {default})")?;
+            }
+            None => outln!("  {name}: {value}")?,
+        }
+    }
+    for (step, why) in left_out {
+        outln!("  {:<20} left out: {why}", step.as_str())?;
+    }
+    Ok(())
+}
+
+/// Which settings are not those of the run to reuse from, so that one that
+/// was forgotten is noticed (ARCHITECTURE.md §4.6).
+pub(crate) async fn other_settings(
+    engine: &Engine,
+    from: RunId,
+    lock: &Lockfile,
+) -> Result<Vec<String>> {
+    let before = engine.settings_of(from).await?;
+    let differ = engine::settings::differences(&before, &lock.plan.settings);
+    if differ.is_empty() {
+        return Ok(Vec::new());
+    }
+    let name = run_name(engine.log(), from).await?;
+    let all = differ.into_iter();
+    Ok(all.map(|d| format!("{d} in {name}")).collect())
 }
 
 /// Warns, on standard error, if steps of the run to reuse from have no files
@@ -976,6 +1035,9 @@ async fn run(
     let from = reuse.as_ref().map(|r| r.from_run);
     if let Some(from) = from {
         warn_results_gone(cli, &engine, from).await?;
+        for w in other_settings(&engine, from, &lock).await? {
+            eprintln!("warning: {w}");
+        }
     }
     let cancel = CancellationToken::new();
     let run = engine.run_started(&lock, reuse, cancel.clone(), target.start);
@@ -1292,6 +1354,11 @@ struct StatusReport {
     /// Its cleanup, if its intermediate files were deleted.
     #[serde(skip_serializing_if = "Option::is_none")]
     cleanup: Option<engine::view::CleanupView>,
+    /// The pipeline's settings, and the steps that they left out.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    settings: BTreeMap<core_types::Name, core_types::event::SettingUsed>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    left_out: BTreeMap<core_types::Name, String>,
     steps: BTreeMap<String, &'static str>,
     /// Why each failed step failed.
     failures: BTreeMap<String, core_types::event::FailureReason>,
@@ -1377,6 +1444,8 @@ async fn status(cli: &Cli, server: Option<&Server>, run: Option<&str>) -> Result
         reason: view.reason.clone(),
         stop: view.stop.clone(),
         cleanup: view.cleanup.clone(),
+        settings: view.chosen.clone(),
+        left_out: view.left_out.clone(),
         steps: view
             .steps
             .iter()
@@ -1440,6 +1509,7 @@ async fn status(cli: &Cli, server: Option<&Server>, run: Option<&str>) -> Result
         if let Some(cleanup) = &report.cleanup {
             outln!("  {}", cleanup.words())?;
         }
+        print_settings(&report.settings, &report.left_out)?;
         let p = &report.sources;
         if p.total > 0 {
             let gb = |b: u64| b as f64 / 1e9;
@@ -1614,6 +1684,13 @@ async fn compare(cli: &Cli, server: Option<&Server>, a: &str, b: &str) -> Result
         print_json(&report)?;
     } else {
         outln!("compare {a}  {b}")?;
+        for (name, s) in &report.settings {
+            let show = |v: &Option<core_types::spec::ParamValue>| {
+                v.as_ref()
+                    .map_or_else(|| "not there".to_owned(), engine::settings::words)
+            };
+            outln!("  setting {name}: {} → {}", show(&s.a), show(&s.b))?;
+        }
         for (step, c) in &report.steps {
             let what = match c.status {
                 StepStatus::Same => "same".to_owned(),
@@ -2595,7 +2672,7 @@ fn print_pipelines(cli: &Cli, listed: &[engine::pipelines::PipelineListing]) -> 
             }
             match &v.error {
                 Some(e) => outln!("  cannot be launched: {e}")?,
-                None => outln!("{}", crate::launch::describe(&v.options))?,
+                None => outln!("{}", crate::launch::describe(&v.options, &v.settings))?,
             }
         }
     }

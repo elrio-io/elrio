@@ -50,12 +50,13 @@ pub(crate) fn makes_tables(spec: &Spec) -> bool {
 }
 
 /// The spec as a plan records it: without paths, descriptions, `accepts`,
-/// `prefill`, resources, image names and which outputs are results, none of
+/// `prefill`, settings, resources, image names and which outputs are results, none of
 /// which a plan's hash may cover.
 pub(crate) fn unlocated(spec: &Spec) -> Spec {
     let mut spec = spec.clone();
     spec.pipeline = None;
     spec.description = None;
+    spec.settings = BTreeMap::new();
     for input in spec.inputs.values_mut() {
         input.description = None;
         input.path = None;
@@ -92,7 +93,12 @@ fn takes_from(step: &SpecStep) -> BTreeSet<&Name> {
             InputRef::StepOutput { step, .. } => Some(step),
             _ => None,
         })
-        .chain(step.when.iter().map(|w| &w.decision))
+        .chain(
+            step.when
+                .iter()
+                .flat_map(|w| w.all())
+                .filter_map(|c| c.decision.as_ref()),
+        )
         .collect()
 }
 
@@ -529,7 +535,7 @@ fn check_waiting(
     }
     check_shape(id, &task.step, normalisers, |n| has.contains(n))?;
     check_overlaps(id, paths.iter())?;
-    if let Some(gate) = &task.step.when {
+    if let Some(gate) = task.step.gate() {
         let decides = spec.steps.get(&gate.decision);
         let asks = StepInput {
             from: InputRef::StepOutput {
@@ -540,11 +546,12 @@ fn check_waiting(
             },
             stage_as: None,
             optional: false,
+            otherwise: None,
             matching: Vec::new(),
             only: BTreeMap::new(),
         };
         if known(spec, task, &asks) {
-            deciding_task(spec, task, all, gate)?;
+            deciding_task(spec, task, all, &gate)?;
         } else if decides.is_none_or(|d| d.kind != StepKind::Decision) {
             return Err(ResolveError::Decision {
                 step: id.clone(),

@@ -242,6 +242,7 @@ impl crate::run::Engine {
         let Some(Held::Read(spec)) = self.inner().specs.held().get(&tree).cloned() else {
             return None;
         };
+        let spec = spec.map(|spec| as_run(spec, view));
         let names = view.sources.iter().map(|s| s.name.as_str());
         let mut steps = spec.map_or_else(Vec::new, |spec| planned(&spec, names));
         for step in &mut steps {
@@ -256,12 +257,12 @@ impl crate::run::Engine {
 }
 
 impl crate::run::Engine {
-    /// The pipeline of `view`'s run, which [`crate::view::load_run`] has
+    /// The pipeline of `view`'s run, for the settings that it had, which [`crate::view::load_run`] has
     /// read. `None` when [`Self::planned_steps`] has no steps for it.
     pub(crate) fn run_spec(&self, view: &RunView) -> Option<Arc<Spec>> {
         let tree = view.pipeline_version.as_ref()?.tree;
         match self.inner().specs.held().get(&tree) {
-            Some(Held::Read(spec)) => spec.clone(),
+            Some(Held::Read(spec)) => spec.clone().map(|spec| as_run(spec, view)),
             _ => None,
         }
     }
@@ -273,6 +274,12 @@ impl crate::run::Engine {
             .map(|spec| crate::pipelines::graph(&spec))
             .unwrap_or_default()
     }
+}
+
+/// What `view`'s run ran of its pipeline, for the settings that it had.
+fn as_run(spec: Arc<Spec>, view: &RunView) -> Arc<Spec> {
+    let sources = view.sources.iter().map(|s| s.name.as_str()).collect();
+    crate::settings::as_run(&spec, &view.chosen, &view.left_out, &sources).map_or(spec, Arc::new)
 }
 
 /// A snapshot's spec; `None` if it is not in the store, or this elrio cannot
