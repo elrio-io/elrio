@@ -28,7 +28,7 @@ import {
   type Permissions,
   type RunView,
 } from "../api/client";
-import type { LaunchOption, SheetColumn } from "../api/types";
+import type { LaunchOption, SheetColumn, StepCount } from "../api/types";
 import { isAway, useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
@@ -247,7 +247,8 @@ function Preview({ p, options }: { p: LaunchPreview; options: LaunchOption[] }) 
       <ul className="grid gap-0.5 text-ink-2">
         {p.steps.map((s) => (
           <li key={s.step} data-step={s.step}>
-            <Mono>{s.step}</Mono> runs {s.count === 1 ? "once" : `${s.count} times`}
+            <Mono>{s.step}</Mono> runs {times(s)}
+            {s.made_by && `, after ${s.made_by} makes its table`}
           </li>
         ))}
       </ul>
@@ -265,6 +266,23 @@ function Preview({ p, options }: { p: LaunchPreview; options: LaunchOption[] }) 
       </details>
     </div>
   );
+}
+
+/** How many times a step would run, such as "3 times". */
+function times(s: StepCount): string {
+  const n = s.count ?? s.up_to;
+  if (n == null) return "once per row of its table";
+  const words = n === 1 ? "once" : `${n} times`;
+  return s.count != null ? words : n === 1 ? "at most once" : `up to ${words}`;
+}
+
+/** What decides how many times the steps run that wait for a table which
+ * another step makes. */
+function undecided(steps: StepCount[]): string {
+  return steps
+    .filter((s) => s.count == null)
+    .map((s) => ` How many times ${s.step} runs depends on the table that ${s.made_by} makes.`)
+    .join("");
 }
 
 /** How many rows a samplesheet that this form wrote has. */
@@ -831,7 +849,8 @@ function LaunchForm({
                 Start {v.name} {v.version}
                 {rows > 0 ? ` over ${rows} ${rows === 1 ? "row" : "rows"}` : ""}, reading {preview.files.length}{" "}
                 {preview.files.length === 1 ? "file" : "files"} ({bytes(preview.files.reduce((t, f) => t + f.size, 0))}):{" "}
-                {preview.steps.map((s) => `${s.step} ${s.count === 1 ? "once" : `${s.count} times`}`).join(", ")}.
+                {preview.steps.map((s) => `${s.step} ${times(s)}`).join(", ")}.
+                {undecided(preview.steps)}
               </p>
               <div className="grid w-full max-w-xl gap-3 sm:grid-cols-2">
                 <Field id="launch-analysis" label="Analysis" hint="Optional: the question the run tries to answer.">

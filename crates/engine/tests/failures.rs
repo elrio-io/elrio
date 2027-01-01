@@ -788,7 +788,7 @@ fn skipped(events: &[Event]) -> Vec<(&str, &SkipReason)> {
     events
         .iter()
         .filter_map(|e| match e {
-            Event::TaskSkipped { step, reason } => Some((step.as_str(), reason)),
+            Event::TaskSkipped { step, reason, .. } => Some((step.as_str(), reason)),
             _ => None,
         })
         .collect()

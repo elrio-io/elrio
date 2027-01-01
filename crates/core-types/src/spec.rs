@@ -175,6 +175,17 @@ pub enum ForEach {
 }
 
 impl ForEach {
+    /// The tables that steps make while running, in order.
+    pub fn made(&self) -> Vec<(Name, Name)> {
+        self.levels()
+            .into_iter()
+            .filter_map(|l| match l.table {
+                TableRef::Made { step, output } => Some((step, output)),
+                TableRef::Sheet(_) => None,
+            })
+            .collect()
+    }
+
     /// The tables, in order, each with what it runs once per.
     pub fn levels(&self) -> Vec<OverRows> {
         let one = |o: &Over| match o {
@@ -191,9 +202,9 @@ impl ForEach {
         }
     }
 
-    /// Whether it runs over `table`.
+    /// Whether it runs over the samplesheet `table`.
     pub fn uses(&self, table: &Name) -> bool {
-        self.levels().iter().any(|l| l.table == *table)
+        self.levels().iter().any(|l| l.table.is(table))
     }
 }
 
@@ -202,15 +213,81 @@ impl ForEach {
 #[serde(untagged)]
 pub enum Over {
     /// Once per value of the table's key column.
-    Table(Name),
+    Table(TableRef),
     Rows(OverRows),
 }
+
+/// A table to run over: a samplesheet by its name, or
+/// `steps.<step>.outputs.<output>`, a table that a step makes while running
+/// (ARCHITECTURE.md §4.5).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum TableRef {
+    Sheet(Name),
+    Made { step: Name, output: Name },
+}
+
+impl TableRef {
+    /// The samplesheet's name, if it is one.
+    pub fn sheet(&self) -> Option<&Name> {
+        match self {
+            Self::Sheet(n) => Some(n),
+            Self::Made { .. } => None,
+        }
+    }
+
+    /// Whether it is the samplesheet `table`.
+    pub fn is(&self, table: &Name) -> bool {
+        self.sheet() == Some(table)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("invalid table {0:?}: expected a samplesheet's name or `steps.<step>.outputs.<output>`")]
+pub struct InvalidTableRef(String);
+
+impl TryFrom<String> for TableRef {
+    type Error = InvalidTableRef;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        let err = || InvalidTableRef(s.clone());
+        let Some(rest) = s.strip_prefix("steps.") else {
+            return Ok(Self::Sheet(s.parse().map_err(|_| err())?));
+        };
+        let (step, output) = rest.split_once(".outputs.").ok_or_else(err)?;
+        Ok(Self::Made {
+            step: step.parse().map_err(|_| err())?,
+            output: output.parse().map_err(|_| err())?,
+        })
+    }
+}
+
+impl fmt::Display for TableRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Sheet(n) => write!(f, "{n}"),
+            Self::Made { step, output } => write!(f, "steps.{step}.outputs.{output}"),
+        }
+    }
+}
+
+impl From<TableRef> for String {
+    fn from(t: TableRef) -> Self {
+        t.to_string()
+    }
+}
+
+crate::string_schema!(
+    TableRef,
+    "TableRef",
+    "^([A-Za-z_][A-Za-z0-9_]{0,63}|steps\\.[A-Za-z_][A-Za-z0-9_]*\\.outputs\\.[A-Za-z_][A-Za-z0-9_]*)$",
+    "A samplesheet's name, or `steps.<step>.outputs.<output>` for a table that a step makes."
+);
 
 /// A table, the columns whose values make one task, and the rows kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OverRows {
-    pub table: Name,
+    pub table: TableRef,
     /// One task per distinct combination of these columns' values, such as
     /// `["sample", "lane"]`. Defaults to the table's key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -507,6 +584,31 @@ pub struct OutputDecl {
     pub kind: OutputKind,
     #[serde(default)]
     pub determinism: Determinism,
+    /// The file is a table that other steps run over: they are planned from
+    /// its rows when this step finishes (ARCHITECTURE.md §4.5). Never part
+    /// of task identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<MadeTable>,
+}
+
+/// The columns of a CSV table that a step makes while running, and how many
+/// rows it may have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MadeTable {
+    /// Column that names the tasks. Each row needs its own value.
+    pub key: Name,
+    /// Columns naming files or folders that the same step made, relative to
+    /// the table's own folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Name>,
+    /// The other columns that steps may read, such as `species`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<Name>,
+    /// The step fails if the table has more rows than this. Without it,
+    /// elrio can't say before the run how many tasks there may be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rows: Option<u32>,
 }
 
 #[derive(

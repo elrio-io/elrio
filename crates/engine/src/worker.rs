@@ -97,6 +97,7 @@ impl Engine {
             }
         }
         let ctx = TaskCtx {
+            planner: None,
             inner: self.inner().clone(),
             blobs: self.inner().run_blobs(spec.run_id),
             reuse: None,

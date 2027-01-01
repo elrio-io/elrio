@@ -127,6 +127,7 @@ mod tests {
                     path: "out.txt".parse().unwrap(),
                     kind: OutputKind::File,
                     determinism: Determinism::BitExact,
+                    table: None,
                 },
             )]
             .into(),

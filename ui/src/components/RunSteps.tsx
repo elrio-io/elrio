@@ -79,7 +79,7 @@ export function RunSteps({
   onChoose: (step: string) => void;
 }) {
   const graph = useFetch(`run-graph:${v.run_id}`, (signal) => getRunGraph(v.run_id, signal));
-  const { groups, order, totals } = shape;
+  const { groups, order, totals, waits } = shape;
   // Without one in the address, it opens on the first step that failed, or
   // else on one that runs. That one stays while the run goes on: whoever
   // reads its log must not lose their place.
@@ -87,7 +87,7 @@ export function RunSteps({
   opened.current ??= (shape.failed[0] ?? shape.ordered.find((s) => s.state === "running"))?.group ?? order[0];
   const group = asked && groups.has(asked) ? asked : opened.current;
   if (!group) return <p className="text-muted">No steps yet.</p>;
-  const words = (g: string) => countWords(groups.get(g) ?? [], totals.get(g), v.state, why(g));
+  const words = (g: string) => countWords(groups.get(g) ?? [], totals.get(g), v.state, why(g), waits.get(g));
   const looks = Object.fromEntries(order.map((g) => [g, { tone: toneOfAll(groups.get(g) ?? []), words: words(g) }]));
   const list = groups.get(group) ?? [];
   const many = shape.fanned.includes(group);

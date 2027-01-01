@@ -730,16 +730,27 @@ async fn plan(
                     (None, _) => outln!("  {:<20} {what}", s.step)?,
                 }
             }
-            outln!("{} reused, {} to run", preview.reused, preview.to_run)?;
+            let more = if preview.at_least { " or more" } else { "" };
+            outln!("{} reused, {}{more} to run", preview.reused, preview.to_run)?;
         }
         return Ok(ExitCode::SUCCESS);
     }
+    let waiting = engine::made::waiting_steps(&lock.plan);
     if cli.json {
-        print_json(
-            &serde_json::json!({ "plan_hash": lock.plan_hash, "steps": lock.plan.steps.keys().collect::<Vec<_>>() }),
-        )?;
+        let mut plan = serde_json::json!({ "plan_hash": lock.plan_hash, "steps": lock.plan.steps.keys().collect::<Vec<_>>() });
+        if !waiting.is_empty() {
+            let counts = engine::launch::step_counts(&lock.plan).into_iter();
+            plan["later"] = counts
+                .filter(|s| s.made_by.is_some())
+                .map(|s| serde_json::json!(s))
+                .collect();
+        }
+        print_json(&plan)?;
     } else {
         outln!("{}", lock.plan_hash)?;
+        for w in &waiting {
+            outln!("  {:<20} to run {w}", w.name.as_str())?;
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1395,13 +1406,25 @@ fn print_provenance(prov: &engine::provenance::Provenance, depth: usize) -> Resu
         for (k, v) in &p.params {
             outln!("{pad}  param {k} = {}", v.render())?;
         }
+        let above = |shown: bool| match shown {
+            true => "  (already shown above)",
+            false => "",
+        };
+        for t in &p.tables {
+            let above = above(t.already_shown);
+            outln!(
+                "{pad}  runs over the table {} of step {} = {}{above}",
+                t.output,
+                t.step,
+                t.digest
+            )?;
+            if let Some(inner) = &t.provenance {
+                print_provenance(inner, depth + 2)?;
+            }
+        }
         for (k, input) in &p.inputs {
             for i in &input.items {
-                let above = if i.already_shown {
-                    "  (already shown above)"
-                } else {
-                    ""
-                };
+                let above = above(i.already_shown);
                 outln!("{pad}  input {k} ({}) = {}{above}", i.stage_as, i.digest)?;
                 if let Some(inner) = &i.provenance {
                     print_provenance(inner, depth + 2)?;

@@ -93,6 +93,11 @@ impl Sandbox {
     /// Runs `target` and presses Ctrl-C once `repeat`, which must take its
     /// time, has started.
     fn run_cancelled(&self, target: &str) -> String {
+        self.run_cancelled_once(target, "repeat", "running")
+    }
+
+    /// Runs `target` and presses Ctrl-C once `step` is in `state`.
+    fn run_cancelled_once(&self, target: &str, step: &str, state: &str) -> String {
         let before = self.run_count();
         let mut child = Command::new(env!("CARGO_BIN_EXE_elrio"))
             .args(["--store", self.dir.path().join("store").to_str().unwrap()])
@@ -108,10 +113,11 @@ impl Sandbox {
             .unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
-            assert!(std::time::Instant::now() < until, "repeat never started");
+            let late = std::time::Instant::now() >= until;
+            assert!(!late, "{step} was never {state}");
             let out = self.elrio(&["--json", "status"]);
             let status: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
-            if self.run_count() > before && status["steps"]["repeat"] == "running" {
+            if self.run_count() > before && status["steps"][step] == state {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -681,4 +687,81 @@ fn different_memory_is_shown_for_a_step_that_failed() {
     let (_, c) = sb.compare(&a, &b);
     assert_eq!(c["steps"]["count"]["b_state"], "failed", "{c}");
     assert_eq!(c["steps"]["count"]["outside"]["memory_mb"][1], 2048, "{c}");
+}
+
+/// The toy pipeline, which also lists two parts, and runs `part` for each.
+/// `repeat`, which comes before them, never ends unless the file `go` is there.
+fn with_parts(sb: &Sandbox) -> Value {
+    let go = sb.dir.path().join("go");
+    let mut spec = sb.spec();
+    spec["steps"]["repeat"]["command"] = json!({ "script": format!(
+        "while [ ! -e '{}' ]; do sleep 0.05; done\ntoytool repeat in/words.txt 2 {{outputs.out}}",
+        go.display()
+    ) });
+    spec["steps"]["repeat"]["params"] = json!({});
+    spec["steps"]["list"] = json!({
+        "env": { "process": {} },
+        "command": { "script": "printf 'part\\np1\\np2\\n' > {outputs.parts}" },
+        "inputs": { "text": { "from": "steps.repeat.outputs.out" } },
+        "outputs": { "parts": { "path": "parts.csv", "table": { "key": "part" } } }
+    });
+    spec["steps"]["part"] = json!({
+        "for_each": "steps.list.outputs.parts",
+        "env": { "process": {} },
+        "command": { "script": "echo done > {outputs.out}" },
+        "outputs": { "out": { "path": "out.txt" } }
+    });
+    spec
+}
+
+#[test]
+fn a_step_skipped_after_a_failure_says_nothing_about_missing_steps() {
+    let sb = Sandbox::new();
+    let mut spec = with_parts(&sb);
+    let steps = spec["steps"].as_object_mut().unwrap();
+    steps.retain(|name, _| name == "repeat");
+    steps.insert(
+        "bad".into(),
+        json!({
+            "env": { "process": {} },
+            "command": { "argv": ["toytool", "fail", "3"] },
+            "outputs": { "out": { "path": "out.txt" } }
+        }),
+    );
+    steps.insert(
+        "after".into(),
+        json!({
+            "env": { "process": {} },
+            "command": { "script": "cat {inputs.x} > {outputs.out}" },
+            "inputs": { "x": { "from": "steps.bad.outputs.out" } },
+            "outputs": { "out": { "path": "out.txt" } }
+        }),
+    );
+    sb.set_spec(&spec);
+    let cut_short = sb.run_cancelled_once("spec.json", "after", "skipped");
+    std::fs::write(sb.dir.path().join("go"), "").unwrap();
+    let whole = sb.run(&[]);
+    let (_, c) = sb.compare(&cut_short, &whole);
+    // Both have the same plan, and the second names each of its steps.
+    assert_eq!(c["steps"].as_object().unwrap().len(), 3, "{c}");
+    assert_eq!(c["may_have_more"], Value::Null, "{c}");
+}
+
+#[test]
+fn steps_planned_from_a_table_are_compared_like_any_others() {
+    let sb = Sandbox::new();
+    let spec = with_parts(&sb);
+    sb.folder(&spec);
+    let cut_short = sb.run_cancelled("./pipe");
+    std::fs::write(sb.dir.path().join("go"), "").unwrap();
+    let [a, b] = [(); 2].map(|()| sb.run_folder(&spec));
+    let (code, c) = sb.compare(&a, &b);
+    assert_eq!(code, Some(0), "{c}");
+    assert_eq!(c["steps"]["part[p2]"]["status"], "same", "{c}");
+
+    // The same plan, but the table that the first run never made could have
+    // had other rows.
+    let (_, c) = sb.compare(&cut_short, &a);
+    assert_eq!(c["steps"]["part[p2]"]["a_state"], "pending", "{c}");
+    assert_eq!(c["may_have_more"], json!([cut_short]), "{c}");
 }

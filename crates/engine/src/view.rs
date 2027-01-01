@@ -541,6 +541,13 @@ pub struct RunView {
     /// Empty when that is not known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub planned: Vec<PlannedStep>,
+    /// How many tasks each step has that waited for a table made while the
+    /// run went on, once that is known.
+    #[serde(skip)]
+    pub(crate) made: BTreeMap<String, usize>,
+    /// The steps that waited for a table that was never made.
+    #[serde(skip)]
+    pub(crate) unplanned: BTreeSet<String>,
     /// The numbers of the other runs that this view names: the ones its
     /// steps were reused from, and the one that supersedes it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -820,6 +827,8 @@ impl RunFold {
                 steps: BTreeMap::new(),
                 order: Vec::new(),
                 planned: Vec::new(),
+                made: BTreeMap::new(),
+                unplanned: BTreeSet::new(),
                 numbers: BTreeMap::new(),
                 reuse_from: None,
                 pipeline: None,
@@ -973,6 +982,27 @@ impl RunFold {
                     approved_by: approved_by.clone(),
                     ts_ms: e.ts_ms,
                 });
+            }
+            Event::StepsPlanned { tasks, .. } => {
+                for (step, tasks) in tasks {
+                    v.made.insert(step.to_string(), tasks.len());
+                    // Known from here on, also to a list that has already
+                    // worked out what the run will do.
+                    if let Some(p) = v.planned.iter_mut().find(|p| p.name == step.as_str()) {
+                        p.settle(tasks.len());
+                    }
+                }
+            }
+            // It stands for all of the step's tasks, so it is the only one.
+            Event::TaskSkipped {
+                step,
+                unplanned: true,
+                ..
+            } => {
+                v.unplanned.insert(step.to_string());
+                if let Some(p) = v.planned.iter_mut().find(|p| p.name == step.as_str()) {
+                    p.settle(1);
+                }
             }
             Event::RunLost { host, last_seen_ms } => {
                 v.lost = Some(LostRecord {

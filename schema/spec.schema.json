@@ -268,6 +268,43 @@
       "type": "string",
       "pattern": "^(inputs\\.[A-Za-z_][A-Za-z0-9_]*|tables\\.[A-Za-z_][A-Za-z0-9_]*|row\\.[A-Za-z_][A-Za-z0-9_]*|steps\\.[A-Za-z_][A-Za-z0-9_]*(\\[(\\*|[A-Za-z0-9_.-]+)\\])?\\.outputs\\.[A-Za-z_][A-Za-z0-9_]*(/.+)?)$"
     },
+    "MadeTable": {
+      "description": "The columns of a CSV table that a step makes while running, and how many\nrows it may have.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "description": "Columns naming files or folders that the same step made, relative to\nthe table's own folder.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Name"
+          }
+        },
+        "key": {
+          "description": "Column that names the tasks. Each row needs its own value.",
+          "$ref": "#/$defs/Name"
+        },
+        "max_rows": {
+          "description": "The step fails if the table has more rows than this. Without it,\nelrio can't say before the run how many tasks there may be.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "values": {
+          "description": "The other columns that steps may read, such as `species`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Name"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key"
+      ]
+    },
     "Name": {
       "description": "Identifier for a step, input, output or param.",
       "type": "string",
@@ -292,6 +329,17 @@
         "path": {
           "description": "Path under `out/`.",
           "$ref": "#/$defs/RelPath"
+        },
+        "table": {
+          "description": "The file is a table that other steps run over: they are planned from\nits rows when this step finishes (ARCHITECTURE.md §4.5). Never part\nof task identity.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MadeTable"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -311,7 +359,7 @@
       "anyOf": [
         {
           "description": "Once per value of the table's key column.",
-          "$ref": "#/$defs/Name"
+          "$ref": "#/$defs/TableRef"
         },
         {
           "$ref": "#/$defs/OverRows"
@@ -330,7 +378,7 @@
           }
         },
         "table": {
-          "$ref": "#/$defs/Name"
+          "$ref": "#/$defs/TableRef"
         },
         "where": {
           "description": "Only the tasks whose rows have these values, such as `status: \"1\"`.",
@@ -610,6 +658,11 @@
           "const": "decision"
         }
       ]
+    },
+    "TableRef": {
+      "description": "A samplesheet's name, or `steps.<step>.outputs.<output>` for a table that a step makes.",
+      "type": "string",
+      "pattern": "^([A-Za-z_][A-Za-z0-9_]{0,63}|steps\\.[A-Za-z_][A-Za-z0-9_]*\\.outputs\\.[A-Za-z_][A-Za-z0-9_]*)$"
     },
     "TableSpec": {
       "description": "A CSV samplesheet, read and pinned at plan time.",

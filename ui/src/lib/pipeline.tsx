@@ -41,7 +41,7 @@ export function linkWords(e: GraphEdge): string {
     case "one":
       return e.from.startsWith("tables.") ? "whole table" : "";
     case "rows":
-      return "";
+      return e.from.startsWith("steps.") ? "rows" : "";
   }
 }
 
@@ -101,6 +101,7 @@ export function inputSource(graph: PipelineGraph, e: GraphEdge): string {
   const name = nameOf(graph, e.from);
   if (e.from.startsWith("inputs.")) return `the input ${name}`;
   if (e.from.startsWith("tables.")) return e.kind === "one" ? `the whole table ${name}` : `the table ${name}, this task's row`;
+  if (e.kind === "rows") return `a table that ${name} makes, this task's row`;
   const how = linkWords(e);
   return how ? `${name}, ${how}` : name;
 }

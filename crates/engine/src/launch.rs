@@ -11,6 +11,7 @@ use core_types::reuse::Actor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::made::{HowMany, waiting_steps};
 use crate::preview::Preview;
 
 /// A launch to preview: a supported pipeline, a location for each option,
@@ -161,7 +162,48 @@ pub struct PreviewFile {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StepCount {
     pub step: String,
-    pub count: usize,
+    /// Absent when a table that a step makes during the run decides it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    /// The most times it would run, when `count` is absent and the table has
+    /// a `max_rows`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_to: Option<usize>,
+    /// The step that makes the table that it waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<String>,
+}
+
+/// How many times each step of a plan runs, those that wait for a table
+/// that a step makes last.
+pub fn step_counts(plan: &core_types::plan::Plan) -> Vec<StepCount> {
+    let mut steps: Vec<StepCount> = Vec::new();
+    for id in plan.steps.keys() {
+        let name = id.as_str().split('[').next().unwrap_or_default();
+        match steps.iter_mut().find(|s| s.step == name) {
+            Some(s) => s.count = s.count.map(|n| n + 1),
+            None => steps.push(StepCount {
+                step: name.to_owned(),
+                count: Some(1),
+                up_to: None,
+                made_by: None,
+            }),
+        }
+    }
+    steps.extend(waiting_steps(plan).into_iter().map(|w| {
+        let (count, up_to) = match w.tasks {
+            HowMany::Exactly(n) => (Some(n), None),
+            HowMany::UpTo(n) => (None, Some(n)),
+            HowMany::Unknown => (None, None),
+        };
+        StepCount {
+            step: w.name.to_string(),
+            count,
+            up_to,
+            made_by: Some(w.waits_for.to_string()),
+        }
+    }));
+    steps
 }
 
 /// Starts a previewed launch.

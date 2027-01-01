@@ -715,3 +715,49 @@ fn a_description_changes_no_fingerprint() {
     assert!(before.is_string());
     assert_eq!(before, hash("count@2.0"));
 }
+
+#[test]
+fn a_plan_says_how_many_times_a_step_may_run_for_a_table_made_during_the_run() {
+    let sb = Sandbox::new();
+    let mut spec = json!({
+        "scheme": 1,
+        "steps": {
+            "list": {
+                "env": { "process": {} },
+                "command": { "script": "printf 'part\\np1\\np2\\n' > {outputs.parts}" },
+                "outputs": { "parts": { "path": "parts.csv", "table": { "key": "part", "max_rows": 50 } } }
+            },
+            "part": {
+                "for_each": "steps.list.outputs.parts",
+                "env": { "process": {} },
+                "command": { "script": "echo done > {outputs.out}" },
+                "outputs": { "out": { "path": "out.txt" } }
+            }
+        }
+    });
+    sb.write_pipeline("parts", &spec);
+    let planned = sb.json(&["plan", "./pipelines/parts", "--json"]);
+    assert_eq!(planned["steps"], json!(["list"]));
+    let later = json!([{ "step": "part", "up_to": 50, "made_by": "list" }]);
+    assert_eq!(planned["later"], later);
+    let words = stdout(&sb.elrio(&["plan", "./pipelines/parts"]));
+    let said = "part                 to run up to 50 times, after list makes its table";
+    assert!(words.contains(said), "{words}");
+
+    let run = sb.json(&["run", "./pipelines/parts", "--json"]);
+    assert_eq!(run["status"], "succeeded", "{run}");
+    let rerun = ["plan", "./pipelines/parts", "--reuse-from"];
+    let id = run["run_id"].as_str().unwrap();
+    let words = stdout(&sb.elrio(&[&rerun[..], &[id, "--rerun", "list"]].concat()));
+    assert!(words.contains("0 reused, 2 or more to run"), "{words}");
+
+    let table = &mut spec["steps"]["list"]["outputs"]["parts"]["table"];
+    table.as_object_mut().unwrap().remove("max_rows");
+    let file = sb.path("pipelines/parts/pipeline.json");
+    std::fs::write(file, spec.to_string()).unwrap();
+    let words = stdout(&sb.elrio(&["plan", "./pipelines/parts"]));
+    assert!(
+        words.contains("to run once per row, after list makes its table"),
+        "{words}"
+    );
+}
