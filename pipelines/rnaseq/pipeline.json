@@ -6,6 +6,7 @@
     "genome": { "description": "The genome, as FASTA (.fa or .fa.gz). Ensembl calls it the primary assembly." },
     "gtf": { "description": "The genes, as GTF (.gtf or .gtf.gz), from the same source as the genome." },
     "filter_gtf_script": { "path": "scripts/filter_gtf.py" },
+    "check_pairs_script": { "path": "scripts/check_pairs.py" },
     "merge_counts_script": { "path": "scripts/merge_counts.py" }
   },
   "tables": {
@@ -86,8 +87,11 @@
         "by": "row.layout",
         "cases": {
           "paired": {
-            "command": { "script": "cat {inputs.r1} > tmp/{key}_1.fastq.gz && cat {inputs.r2} > tmp/{key}_2.fastq.gz && trim_galore --cores {params.cores} --paired -o tmp/out tmp/{key}_1.fastq.gz tmp/{key}_2.fastq.gz && mkdir {outputs.reads} {outputs.reports} && mv tmp/out/{key}_1_val_1.fq.gz {outputs.reads}/r1.fq.gz && mv tmp/out/{key}_2_val_2.fq.gz {outputs.reads}/r2.fq.gz && mv tmp/out/*_trimming_report.* {outputs.reports}/" },
-            "inputs": { "r2": { "from": "row.fastq_2", "stage_as": "r2/{i}.fastq.gz", "optional": true } }
+            "command": { "script": "cat {inputs.r1} > tmp/{key}_1.fastq.gz && cat {inputs.r2} > tmp/{key}_2.fastq.gz && python {inputs.check_pairs} tmp/{key}_1.fastq.gz tmp/{key}_2.fastq.gz && trim_galore --cores {params.cores} --paired -o tmp/out tmp/{key}_1.fastq.gz tmp/{key}_2.fastq.gz && mkdir {outputs.reads} {outputs.reports} && mv tmp/out/{key}_1_val_1.fq.gz {outputs.reads}/r1.fq.gz && mv tmp/out/{key}_2_val_2.fq.gz {outputs.reads}/r2.fq.gz && mv tmp/out/*_trimming_report.* {outputs.reports}/" },
+            "inputs": {
+              "check_pairs": { "from": "inputs.check_pairs_script" },
+              "r2": { "from": "row.fastq_2", "stage_as": "r2/{i}.fastq.gz", "optional": true }
+            }
           },
           "single": {
             "command": { "script": "cat {inputs.r1} > tmp/{key}.fastq.gz && trim_galore --cores {params.cores} -o tmp/out tmp/{key}.fastq.gz && mkdir {outputs.reads} {outputs.reports} && mv tmp/out/{key}_trimmed.fq.gz {outputs.reads}/r1.fq.gz && mv tmp/out/*_trimming_report.* {outputs.reports}/" }

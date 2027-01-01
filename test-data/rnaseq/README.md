@@ -13,7 +13,8 @@ to check any other.
 | `truth.tsv` | How many read pairs were made from each gene in each sample |
 | `changed_genes.tsv` | The 20 genes that differ: 10 are four times higher in the treated samples, and 10 four times lower |
 
-The reads have sequencing errors, and the shortest fragments end in Illumina adapters. In
+The reads are numbered from 1 in every sample, where a sequencer gives each read a name of
+its own. They have sequencing errors, and the shortest fragments end in Illumina adapters. In
 other ways they are cleaner than real reads: all come from protein-coding transcripts, none
 from unspliced RNA, ribosomal RNA or another species.
 
@@ -23,11 +24,16 @@ from unspliced RNA, ribosomal RNA or another species.
 python3 test-data/rnaseq/make_messy.py messy
 ```
 
-This writes a folder with four samples: a good one, one whose two read files have changed
-places, one that is a copy of the first under another name, and one with a file that was cut
-off. Run the pipeline on `messy/samples.csv` to see what each looks like. The cut-off file
-stops its sample, with "Your file is probably truncated" in the `fastqc` step's log. Take
-that row out of the samplesheet to see the others:
+This writes a folder with five samples: a good one, one whose two read files have changed
+places, one that is a copy of the first under another name, one with a file that was cut off,
+and one that lost a read from each file. Run the pipeline on `messy/samples.csv` to see what
+each looks like. Two of them stop:
+
+- The cut-off file, with "Your file is probably truncated" in the `fastqc` step's log.
+- The one that lost reads, with "The two read files don't belong together" in the `trim`
+  step's log. Each read would otherwise be paired with the wrong one.
+
+Take those two rows out of the samplesheet to see the others:
 
 - The swapped sample gets the right counts, because salmon works out the strand of each
   sample. In `samples.tsv` it is `forward` where the others are `reverse`.

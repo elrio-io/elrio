@@ -1238,7 +1238,7 @@ Additions:
 | `csv` | Samplesheet parsing (RFC 4180 quoting and escaping). |
 | `tempfile` | Temp directories in tests. Production code uses `<store>/tmp` explicitly. |
 | `nix` (`signal`, `process`, `hostname`, ...) | Safe `killpg` for process-group kill. `std` has `process_group(0)` but no group signal, and `libc::killpg` would need `unsafe`, which the workspace denies. The one exception is process mode's `wait4` (§6.4), because `nix` has no safe wrapper for it. Also `statvfs` (cache limit) and `gethostname` (run liveness) without `unsafe`. |
-| `flate2` | gzip for saved logs (§5.2), so anyone can read them with standard tools. Default features: the pure-Rust `miniz_oxide` backend, no C. Chosen over zstd: zstd is smaller, but macOS and many tools cannot open it without installing something. |
+| `flate2` | gzip for saved logs (§5.2), so anyone can read them with standard tools; also reads and writes FASTQ files in `cli`'s tests. Default features: the pure-Rust `miniz_oxide` backend, no C. Chosen over zstd: zstd is smaller, but macOS and many tools cannot open it without installing something. |
 | `proptest` (dev) | State-machine and canonicalisation property tests. |
 | `axum` | The HTTP server for `elrio serve` (§15). From the tokio project, on the runtime elrio already uses, with Server-Sent Events built in. |
 | `rmcp` (`server`, `transport-io`, `macros`) | The MCP server for `elrio mcp` (§15): the official Rust SDK of the Model Context Protocol project, so elrio keeps up with the protocol without its own JSON-RPC code. |

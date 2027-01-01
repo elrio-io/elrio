@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -31,6 +32,34 @@ fn table(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
             )
         })
         .collect()
+}
+
+/// The lines of one of the test data's read files: four for each read.
+fn reads(source: &str, mate: u8) -> Vec<String> {
+    let path = repo("test-data/rnaseq").join(format!("{source}_{mate}.fastq.gz"));
+    let file = flate2::read::GzDecoder::new(std::fs::File::open(path).unwrap());
+    std::io::read_to_string(file)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn write_reads(path: &Path, lines: &[String]) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+    gz.write_all((lines.join("\n") + "\n").as_bytes()).unwrap();
+    gz.finish().unwrap();
+}
+
+/// The same reads, with names that say which sample they are from, as a sequencer's do, and
+/// which read of the pair they are, as some programs write.
+fn named(source: &str, mate: u8) -> Vec<String> {
+    let mut lines = reads(source, mate);
+    for name in lines.iter_mut().step_by(4) {
+        *name = format!("@{source}:{}/{mate}", &name[1..]);
+    }
+    lines
 }
 
 /// A samplesheet that gives the reads in every way that the pipeline takes them. Files are
@@ -60,8 +89,23 @@ fn samplesheet(dir: &Path) -> PathBuf {
     row("treated_2", "treated_2", &[1, 2], "auto");
     row("two_lanes", "control_1", &[1, 2], "auto");
     row("two_lanes", "control_2", &[1, 2], "auto");
-    row("single_end", "treated_1", &[1], "auto");
     row("swapped", "treated_2", &[2, 1], "auto");
+    // The reads are reverse-stranded, so the other way round they are forward, and half of
+    // each is unstranded.
+    row("forward", "treated_1", &[2, 1], "forward");
+    row("unstranded", "control_1", &[1, 2], "unstranded");
+    row("unstranded", "control_2", &[2, 1], "unstranded");
+    row("single_auto", "treated_1", &[1], "auto");
+    row("single_reverse", "treated_1", &[1], "reverse");
+    row("single_forward", "treated_1", &[2], "forward");
+    row("single_unstranded", "control_1", &[1], "unstranded");
+    row("single_unstranded", "control_2", &[2], "unstranded");
+    for mate in [1, 2] {
+        write_reads(
+            &dir.join(format!("control_1_control_1_{mate}.fastq.gz")),
+            &named("control_1", mate),
+        );
+    }
     let sheet = dir.join("samples.csv");
     std::fs::write(&sheet, rows.join("\n") + "\n").unwrap();
     sheet
@@ -131,8 +175,13 @@ fn the_rnaseq_pipeline_counts_the_reads_that_each_gene_was_given() {
         ("treated_2", &["treated_2"], 95.0),
         ("two_lanes", &["control_1", "control_2"], 95.0),
         ("swapped", &["treated_2"], 95.0),
+        ("forward", &["treated_1"], 95.0),
+        ("unstranded", &["control_1", "control_2"], 90.0),
         // One read of each pair says less about where it came from.
-        ("single_end", &["treated_1"], 90.0),
+        ("single_auto", &["treated_1"], 90.0),
+        ("single_reverse", &["treated_1"], 90.0),
+        ("single_forward", &["treated_1"], 90.0),
+        ("single_unstranded", &["control_1", "control_2"], 85.0),
     ] {
         let made = |gene: &str| -> f64 { made_from.iter().map(|s| number(&truth, gene, s)).sum() };
         let total: f64 = counts.keys().map(|g| number(&counts, g, sample)).sum();
@@ -172,19 +221,64 @@ fn the_rnaseq_pipeline_counts_the_reads_that_each_gene_was_given() {
 
     // Which strand the reads are from is worked out, and shown for each sample.
     let samples = table(&output("merge_counts", "samples"));
+    assert_eq!(samples.len(), 12);
+    let tpm = table(&output("merge_counts", "tpm"));
     for (sample, row) in &samples {
-        let expected = if sample == "swapped" {
-            "forward"
-        } else {
-            "reverse"
+        let expected = match sample.as_str() {
+            "swapped" | "forward" | "single_forward" => "forward",
+            "unstranded" | "single_unstranded" => "unstranded",
+            _ => "reverse",
         };
         assert_eq!(row["strandedness"], expected, "{sample}");
+        let percent: f64 = row["counted_percent"].parse().unwrap();
+        assert!((99.5..=100.0).contains(&percent), "{sample}: {percent}%");
+        // TPM is how many of each million transcripts are the gene's.
+        let total: f64 = tpm.keys().map(|g| number(&tpm, g, sample)).sum();
+        assert!(
+            (total - 1e6).abs() < 100.0,
+            "{sample}: TPM adds up to {total}"
+        );
     }
-    assert_eq!(samples.len(), 7);
 
     // The report has every tool's checks.
     let report = output("multiqc", "report");
     for tool in ["FastQC", "Trim Galore", "Salmon"] {
         assert!(report.contains(tool), "the report has nothing from {tool}");
+    }
+
+    // Two files that don't belong together stop their sample. Their reads would be counted
+    // as pairs, and nothing else would show that the counts are wrong.
+    let mut rows = vec!["sample,fastq_1,fastq_2,strandedness".to_owned()];
+    let mut bad = |sample: &str, first: &[String], second: &[String]| {
+        write_reads(&dir.path().join(format!("{sample}_1.fastq.gz")), first);
+        write_reads(&dir.path().join(format!("{sample}_2.fastq.gz")), second);
+        rows.push(format!(
+            "{sample},{sample}_1.fastq.gz,{sample}_2.fastq.gz,auto"
+        ));
+    };
+    let (first, second) = (named("control_1", 1), named("control_1", 2));
+    bad("other_sample", &first, &named("control_2", 2));
+    bad("read_lost", &first[..first.len() - 4], &second[4..]);
+    bad("shorter", &first, &second[..second.len() - 4]);
+    let sheet = dir.path().join("bad.csv");
+    std::fs::write(&sheet, rows.join("\n") + "\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_elrio"))
+        .args(["--store", "store", "--db", &db, "run", "rnaseq", "--json"])
+        .args(["--reuse-from", r["number"].as_str().unwrap()])
+        .args(["--samplesheet", &at(sheet)])
+        .args(["--genome", &at(repo("test-data/rnaseq/genome.fa.gz"))])
+        .args(["--gtf", &at(repo("test-data/rnaseq/genes.gtf.gz"))])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    for sample in ["other_sample", "read_lost", "shorter"] {
+        let failure = &r["steps"][format!("trim[{sample}]")]["failure"];
+        let said = failure["reason"]["last_error"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("don't belong together"),
+            "{sample}: {failure}"
+        );
     }
 }

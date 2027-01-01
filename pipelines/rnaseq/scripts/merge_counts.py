@@ -49,7 +49,7 @@ genes = sorted(set().union(*samples.values()))
 # When salmon can't tell which gene a transcript belongs to, it only warns, and
 # lists the transcript as if it were a gene.
 if strangers := [g for g in genes if g not in names]:
-    sys.exit(f"{len(strangers)} of {len(genes)} rows aren't genes of the annotation, such as {strangers[0]}")
+    sys.exit(f"ERROR: {len(strangers)} of {len(genes)} rows aren't genes of the annotation, such as {strangers[0]}")
 
 for column, out in enumerate((counts_out, tpm_out)):
     with open(out, "w") as f:
