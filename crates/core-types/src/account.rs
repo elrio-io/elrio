@@ -6,7 +6,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::permissions::Action;
+use crate::permissions::{Action, Place};
 use crate::reuse::Actor;
 
 /// An account's number: unique in the install, given in order from 1 and
@@ -84,9 +84,20 @@ impl Role {
         }
     }
 
-    /// Whether this role may take an action at the starting permissions,
-    /// before any admin changes them.
-    pub fn starting_allows(self, action: Action) -> bool {
+    /// Whether this role may take an action in a place, at the starting
+    /// permissions, before any admin changes them. A role is the same
+    /// everywhere so far, so the place only has to be one the action fits.
+    pub fn allows(self, action: Action, place: &Place) -> bool {
+        action.fits(place) && self.starting_allows(action)
+    }
+
+    /// Whether this role may take an action in any place at all, to say what
+    /// to offer someone. It never decides whether they may.
+    pub fn allows_somewhere(self, action: Action) -> bool {
+        self.starting_allows(action)
+    }
+
+    fn starting_allows(self, action: Action) -> bool {
         match self {
             Self::Admin => true,
             Self::Launch => matches!(
@@ -211,11 +222,65 @@ mod tests {
             Action::FileAnalysis,
             Action::PublishVersion,
             Action::ManageAccounts,
+            Action::ManageProject,
         ] {
             assert!(!Role::Launch.starting_allows(a), "{a}");
             assert_eq!(Role::least_for(a), Role::Admin);
         }
         assert_eq!(Role::least_for(Action::StartRun), Role::Launch);
+    }
+
+    /// What each role may do in each kind of place. A role is the same in
+    /// every project so far: whoever changes that changes this table.
+    #[test]
+    fn a_role_may_do_the_same_in_every_place_that_an_action_fits() {
+        let places = [
+            Place::Server,
+            Place::Project("ATLAS".parse().unwrap()),
+            Place::Project("BEACON".parse().unwrap()),
+            Place::NoProject,
+            Place::Somewhere,
+        ];
+        // The places are in the order above: y fits, - doesn't.
+        let table = [
+            ("start-run", "-yyyy", "launch"),
+            ("reuse-earlier-work", "-yyyy", "launch"),
+            ("rerun-with-more-memory", "-yyyy", "launch"),
+            ("run-draft-on-test-data", "-yyyy", "launch"),
+            ("run-draft-on-real-samples", "-yyyy", "launch"),
+            ("publish-version", "y----", "admin"),
+            ("start-run-unasked", "-yyyy", "admin"),
+            ("add-project", "y----", "admin"),
+            ("title-run", "-yyyy", "launch"),
+            ("file-run", "-yyyy", "admin"),
+            ("add-analysis", "-yyyy", "launch"),
+            ("rename-analysis", "-yyyy", "launch"),
+            ("file-run-in-analysis", "-yyyy", "launch"),
+            ("file-analysis", "-yyyy", "admin"),
+            ("manage-accounts", "y----", "admin"),
+            ("manage-project", "-yy--", "admin"),
+            ("sign-off", "-yyyy", "launch"),
+            ("stop-run", "-yyyy", "launch"),
+            ("clean-up-run", "-yyyy", "launch"),
+        ];
+        assert_eq!(
+            table.map(|(a, ..)| a),
+            Action::ALL.map(Action::name),
+            "every action is in the table"
+        );
+        for (action, fits, least) in table {
+            let action: Action = action.parse().unwrap();
+            let least: Role = least.parse().unwrap();
+            for (place, fits) in places.iter().zip(fits.chars()) {
+                for role in Role::ALL {
+                    assert_eq!(
+                        role.allows(action, place),
+                        fits == 'y' && role >= least,
+                        "{role}: {action} {place}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

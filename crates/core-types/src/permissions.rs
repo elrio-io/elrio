@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{RequestId, RunId};
+use crate::project::ProjectKey;
 use crate::reuse::Actor;
 
 /// Something an agent can ask elrio to do. The list is closed: an action
@@ -47,6 +48,9 @@ pub enum Action {
     FileAnalysis,
     /// Add accounts, remove them, or change their role (ARCHITECTURE.md §19).
     ManageAccounts,
+    /// Change who is in a project, its S3 folders, and when its runs are
+    /// cleaned up by themselves (ARCHITECTURE.md §18).
+    ManageProject,
     /// Sign a run off within its analysis: accept it, reject it, mark it
     /// superseded, or clear its verdict (ARCHITECTURE.md §18).
     SignOff,
@@ -57,7 +61,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 18] = [
+    pub const ALL: [Action; 19] = [
         Self::StartRun,
         Self::ReuseEarlierWork,
         Self::RerunWithMoreMemory,
@@ -73,6 +77,7 @@ impl Action {
         Self::FileRunInAnalysis,
         Self::FileAnalysis,
         Self::ManageAccounts,
+        Self::ManageProject,
         Self::SignOff,
         Self::StopRun,
         Self::CleanUpRun,
@@ -95,6 +100,7 @@ impl Action {
             Self::FileRunInAnalysis => "file-run-in-analysis",
             Self::FileAnalysis => "file-analysis",
             Self::ManageAccounts => "manage-accounts",
+            Self::ManageProject => "manage-project",
             Self::SignOff => "sign-off",
             Self::StopRun => "stop-run",
             Self::CleanUpRun => "clean-up-run",
@@ -123,9 +129,94 @@ impl Action {
                 "File an analysis in a project, move it to another, or take it out"
             }
             Self::ManageAccounts => "Add accounts, remove them, or change their role",
+            Self::ManageProject => {
+                "Change a project's members, S3 folders and when its runs are cleaned up"
+            }
             Self::SignOff => "Sign a run off within its analysis: accept, reject or supersede it",
             Self::StopRun => "Stop a run",
             Self::CleanUpRun => "Clean up a run, which deletes its intermediate files",
+        }
+    }
+}
+
+/// Where an action would take effect. Every check of a permission names it,
+/// so that a role can come to differ between projects (ARCHITECTURE.md
+/// §19). Today a role is the same everywhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// The whole install: its accounts, its catalogue and its projects.
+    Server,
+    Project(ProjectKey),
+    /// Runs and analyses in no project.
+    NoProject,
+    /// At least one project, or none: for getting a run ready before anyone
+    /// has said where it goes, such as browsing S3.
+    Somewhere,
+}
+
+impl Place {
+    /// A run's or an analysis's place.
+    pub fn of(project: Option<&ProjectKey>) -> Self {
+        project.map_or(Self::NoProject, |p| Self::Project(p.clone()))
+    }
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Server => f.write_str("on the server"),
+            Self::Project(p) => write!(f, "in {p}"),
+            Self::NoProject => f.write_str("in no project"),
+            Self::Somewhere => f.write_str("somewhere"),
+        }
+    }
+}
+
+/// One thing that someone wants to do, and where.
+pub type Ask = (Action, Place);
+
+/// Moving a run or an analysis: both the place it leaves and the one it
+/// joins have to agree.
+pub fn moving(action: Action, from: &Place, to: &Place) -> [Ask; 2] {
+    [(action, from.clone()), (action, to.clone())]
+}
+
+/// Starting a run in `into`. `reusing` is where the runs are whose work it
+/// takes, if it takes any: their results end up in the new run's place, so
+/// both have to agree.
+pub fn starting(into: &Place, reusing: Option<Vec<Place>>) -> Vec<Ask> {
+    let mut asks = vec![(Action::StartRun, into.clone())];
+    if let Some(from) = reusing {
+        asks.push((Action::ReuseEarlierWork, into.clone()));
+        asks.extend(from.into_iter().map(|p| (Action::ReuseEarlierWork, p)));
+    }
+    asks
+}
+
+impl Action {
+    /// Whether the action can take effect in such a place. A check that
+    /// names another kind is a mistake in elrio, and is refused.
+    pub fn fits(self, place: &Place) -> bool {
+        match self {
+            Self::PublishVersion | Self::AddProject | Self::ManageAccounts => {
+                matches!(place, Place::Server)
+            }
+            Self::ManageProject => matches!(place, Place::Project(_)),
+            Self::StartRun
+            | Self::ReuseEarlierWork
+            | Self::RerunWithMoreMemory
+            | Self::RunDraftOnTestData
+            | Self::RunDraftOnRealSamples
+            | Self::StartRunUnasked
+            | Self::TitleRun
+            | Self::FileRun
+            | Self::AddAnalysis
+            | Self::RenameAnalysis
+            | Self::FileRunInAnalysis
+            | Self::FileAnalysis
+            | Self::SignOff
+            | Self::StopRun
+            | Self::CleanUpRun => !matches!(place, Place::Server),
         }
     }
 }
@@ -180,6 +271,7 @@ pub fn starting_rule(action: Action) -> Rule {
         Action::RunDraftOnRealSamples
         | Action::StartRunUnasked
         | Action::ManageAccounts
+        | Action::ManageProject
         | Action::SignOff => Rule::Never,
     }
 }
@@ -297,6 +389,7 @@ mod tests {
                 ("file-run-in-analysis", Rule::Allowed),
                 ("file-analysis", Rule::Ask),
                 ("manage-accounts", Rule::Never),
+                ("manage-project", Rule::Never),
                 ("sign-off", Rule::Never),
                 ("stop-run", Rule::Ask),
                 ("clean-up-run", Rule::Ask),

@@ -478,6 +478,11 @@
           "const": "manage-accounts"
         },
         {
+          "description": "Change who is in a project, its S3 folders, and when its runs are\ncleaned up by themselves (ARCHITECTURE.md §18).",
+          "type": "string",
+          "const": "manage-project"
+        },
+        {
           "description": "Sign a run off within its analysis: accept it, reject it, mark it\nsuperseded, or clear its verdict (ARCHITECTURE.md §18).",
           "type": "string",
           "const": "sign-off"

@@ -6,6 +6,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
@@ -169,10 +170,22 @@ impl Sandbox {
             .trim()
             .strip_prefix("elrio serve: listening on http://")
         {
-            Some(addr) => Ok(Server {
-                child,
-                base: format!("http://{addr}"),
-            }),
+            Some(addr) => {
+                let said = Arc::new(Mutex::new(String::new()));
+                let keep = Arc::clone(&said);
+                std::thread::spawn(move || {
+                    for line in stderr.lines().map_while(Result::ok) {
+                        let mut said = keep.lock().unwrap();
+                        said.push_str(&line);
+                        said.push('\n');
+                    }
+                });
+                Ok(Server {
+                    child,
+                    base: format!("http://{addr}"),
+                    said,
+                })
+            }
             None => {
                 let mut rest = String::new();
                 std::io::Read::read_to_string(&mut stderr, &mut rest).unwrap();
@@ -248,6 +261,22 @@ fn free_port() -> u16 {
 struct Server {
     child: Child,
     base: String,
+    /// What it wrote to its terminal since it began to listen.
+    said: Arc<Mutex<String>>,
+}
+
+impl Server {
+    /// The permissions checked since this was last asked, each as the
+    /// actions and where they take effect. Needs `ELRIO_LOG=elrio=debug`.
+    async fn checked(&self) -> Vec<String> {
+        // The log arrives through a pipe, just after the answer does.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let said = std::mem::take(&mut *self.said.lock().unwrap());
+        said.lines()
+            .filter_map(|l| l.split_once("checking permissions asks=\""))
+            .map(|(_, asks)| asks.trim_end_matches('"').to_owned())
+            .collect()
+    }
 }
 
 impl Drop for Server {
@@ -630,6 +659,190 @@ async fn launch_can_start_runs_and_organise_analyses_but_not_change_projects() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// Roles are the same in every project so far, so a check that names the
+/// wrong one gives the right answer today. This is what would notice.
+#[tokio::test]
+async fn every_permission_check_names_the_projects_it_is_about() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    run_in(&sb, Some("ATLAS"));
+    run_in(&sb, Some("ATLAS"));
+    sb.ok(&["projects", "add", "Beacon", "--key", "BEACON"]);
+    sb.ok(&["analyses", "add", "Batch 3", "--project", "ATLAS"]);
+    sb.ok(&["projects", "members", "ATLAS", "add", "sam@example.com"]);
+    let env = [("ELRIO_LOG", "elrio=debug")];
+    let server = sb.serve_with_logins_and(&sign_in, &[], &env);
+    let priya = log_in(&server, "priya@example.com").await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let agent = make_key(&server, &sam, "claude-code").await;
+    server.checked().await;
+    let run = "/api/v1/runs/COUNT-1";
+    for (path, body, asks) in [
+        (
+            format!("{run}/title"),
+            json!({ "title": "A" }),
+            "title-run in ATLAS",
+        ),
+        (
+            "/api/v1/runs/COUNT-2/clean-up".into(),
+            json!({}),
+            "clean-up-run in ATLAS",
+        ),
+        (format!("{run}/stop"), json!({}), "stop-run in ATLAS"),
+        (
+            format!("{run}/project"),
+            json!({ "project": "BEACON" }),
+            "file-run in ATLAS, file-run in BEACON",
+        ),
+        (
+            format!("{run}/project"),
+            json!({}),
+            "file-run in BEACON, file-run in no project",
+        ),
+        (
+            format!("{run}/analysis"),
+            json!({ "analysis": 1 }),
+            "file-run-in-analysis in no project, file-run-in-analysis in ATLAS, \
+             file-run in no project, file-run in ATLAS",
+        ),
+        (
+            format!("{run}/sign-off"),
+            json!({ "verdict": { "type": "accepted" } }),
+            "sign-off in ATLAS",
+        ),
+        (
+            "/api/v1/analyses/1/name".into(),
+            json!({ "name": "Batch 4" }),
+            "rename-analysis in ATLAS",
+        ),
+        (
+            "/api/v1/analyses/1/project".into(),
+            json!({ "project": "BEACON" }),
+            "file-analysis in ATLAS, file-analysis in BEACON",
+        ),
+        (
+            "/api/v1/analyses".into(),
+            json!({ "name": "New", "project": "ATLAS" }),
+            "add-analysis in ATLAS",
+        ),
+        (
+            "/api/v1/projects/ATLAS/members".into(),
+            json!({ "account": 3 }),
+            "manage-project in ATLAS",
+        ),
+        (
+            "/api/v1/projects/ATLAS/members/3/remove".into(),
+            json!({}),
+            "manage-project in ATLAS",
+        ),
+        (
+            "/api/v1/projects/ATLAS/folders".into(),
+            json!({ "folder": "s3://lab/atlas/" }),
+            "manage-project in ATLAS",
+        ),
+        (
+            "/api/v1/projects/ATLAS/folders/remove".into(),
+            json!({ "folder": "s3://lab/atlas/" }),
+            "manage-project in ATLAS",
+        ),
+        (
+            "/api/v1/projects/ATLAS/clean-up".into(),
+            json!({ "after_days": 30 }),
+            "manage-project in ATLAS",
+        ),
+        (
+            "/api/v1/projects".into(),
+            json!({ "name": "Comet" }),
+            "add-project on the server",
+        ),
+        (
+            "/api/v1/accounts/3/role".into(),
+            json!({ "role": "member" }),
+            "manage-accounts on the server",
+        ),
+    ] {
+        let (status, answer) = post(&server, Some(&priya), &path, &body).await;
+        assert!(!status.is_server_error(), "{path}: {status} {answer}");
+        assert_eq!(server.checked().await, [asks], "{path} {body}: {answer}");
+    }
+
+    // COUNT-1 is now in BEACON, through its analysis. An agent's launch names
+    // both projects when it is asked for, and again when it is answered.
+    sb.ok(&["projects", "members", "BEACON", "add", "sam@example.com"]);
+    let launch = json!({
+        "pipeline": "count", "project": "ATLAS", "reuse": { "reuse_from": "COUNT-1" },
+    });
+    let answer = agent_asks(&server, &agent, launch, json!({})).await;
+    let both = "start-run in ATLAS, reuse-earlier-work in ATLAS, reuse-earlier-work in BEACON";
+    assert_eq!(server.checked().await, ["start-run in ATLAS", both]);
+    let no = json!({ "approved": false });
+    let (status, body) = post(&server, Some(&sam), &answer, &no).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(server.checked().await, [both]);
+
+    // So does an agent's request to move a run.
+    let key = make_key(&server, &priya, "claude-code").await;
+    sb.ok(&["runs", "sign-off", "COUNT-1", "--clear"]);
+    server.checked().await;
+    let path = "/api/v1/analyses/1/project";
+    let (status, asked) = agent_post(&server, &key, path, &json!({ "project": "ATLAS" })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{asked}");
+    let request = asked["request"].as_str().unwrap();
+    let answer = format!("/api/v1/requests/{request}/answer");
+    let (status, body) = post(&server, Some(&priya), &answer, &json!({ "approved": true })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let moves = "file-analysis in BEACON, file-analysis in ATLAS";
+    assert_eq!(server.checked().await, [moves, moves]);
+}
+
+/// Looking after a project has a permission of its own, which stays an
+/// admin's, and never an agent's.
+#[tokio::test]
+async fn only_an_admin_looks_after_a_project() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    sb.ok(&["projects", "members", "ATLAS", "add", "sam@example.com"]);
+    let server = sb.serve_with_logins(&sign_in);
+    let priya = log_in(&server, "priya@example.com").await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let agent = make_key(&server, &priya, "claude-code").await;
+    let member = json!({ "account": 3 });
+    let folder = json!({ "folder": "s3://lab/atlas/" });
+    let can = |p: Value| {
+        p["can"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("manage-project"))
+    };
+    assert!(can(get(&server, Some(&priya), "/api/v1/permissions")
+        .await
+        .1));
+    assert!(!can(get(&server, Some(&sam), "/api/v1/permissions")
+        .await
+        .1));
+    for (what, body) in [
+        ("members", &member),
+        ("members/3/remove", &json!({})),
+        ("folders", &folder),
+        ("folders/remove", &folder),
+        ("clean-up", &json!({ "after_days": 30 })),
+    ] {
+        let path = format!("/api/v1/projects/ATLAS/{what}");
+        let (status, answer) = post(&server, Some(&sam), &path, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {answer}");
+        assert_eq!(
+            answer["error"],
+            "Sam Okafor has the role launch: only an admin may change a project's members, S3 folders and when its runs are cleaned up"
+        );
+        let (status, answer) = agent_post(&server, &agent, &path, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {answer}");
+        let error = answer["error"].as_str().unwrap();
+        assert!(error.contains("may never manage-project"), "{error}");
+        let (status, answer) = post(&server, Some(&priya), &path, body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
 }
 
 #[tokio::test]

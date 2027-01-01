@@ -347,7 +347,7 @@ export function Project() {
   // Without logins, everyone sees every project.
   const shown = (Object.keys(TABS) as TabName[]).filter((t) => (t !== "members" || !!permissions.data?.account) && (!none || (t !== "members" && t !== "storage")));
   const tab = shown.find((t) => t === at.get("tab")) ?? "runs";
-  const manage = allowed(permissions.data, "manage-accounts");
+  const manage = allowed(permissions.data, "manage-project");
   return (
     <section className="grid gap-4">
       <PageHeader

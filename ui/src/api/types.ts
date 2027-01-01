@@ -744,6 +744,7 @@ export type Action =
   | "file-run-in-analysis"
   | "file-analysis"
   | "manage-accounts"
+  | "manage-project"
   | "sign-off"
   | "stop-run"
   | "clean-up-run";
