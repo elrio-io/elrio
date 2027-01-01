@@ -36,10 +36,10 @@ elrio pipelines add rnaseq github.com/your-lab/pipelines//rnaseq@rnaseq-v1.0 \
   --version 1.0 --api https://elrio.example.com
 ```
 
-[Our own pipelines](https://github.com/elrio-io/pipelines) are laid out this way, with a folder and a tag for each.
-
 The two slashes come before the folder that the pipeline is in. After the `@` is the tag.
 Your browser opens, and the version is added when you approve it there.
+
+[Our own pipelines](https://github.com/elrio-io/pipelines) are laid out this way, with a folder and a tag for each.
 
 For a private repository, the server [needs a
 key](../deploy/aws/README.md#a-private-repository).
