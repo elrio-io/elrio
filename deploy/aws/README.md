@@ -121,7 +121,8 @@ After you agree, it takes about 20 minutes. At the end it says `is up at` and th
 The admin gets an email from AWS, called "Your elrio login", with a first password. Open the
 web address, sign in with it, and choose a password of your own. If you chose
 `--allow-from anywhere`, AWS also shows a code to scan with an authenticator app, such as
-Google Authenticator or 1Password, and asks for a code from it at each sign-in.
+Google Authenticator or 1Password, and asks for a code from it at each later sign-in. It
+may let you in once before you have set that up.
 
 Then connect your terminal:
 

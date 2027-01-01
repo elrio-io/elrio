@@ -3267,10 +3267,19 @@ may do is not built (issue 97).
     needs the ALB's Cognito session and gets 401 without; anything else is
     sent to sign in. The user pool then has `MfaConfiguration: ON`, with an
     authenticator app only.
-  - The ingress rules depend on the checks, so the address never opens first.
-    Going back to a list, the checks go before AWS removes the old ingress
-    rules, in the same update: for those minutes only elrio's own login
-    stands.
+  - The ingress rules come after the checks, so the address never opens first.
+    They say so with a `Ref` inside `Fn::If` in their `Metadata`. `DependsOn`
+    would name rules that don't exist with a list, and AWS documents that what
+    depends on a resource with a false condition is not created either.
+  - Going back to a list, the checks and the authenticator app go before AWS
+    removes the old ingress rules, in the same update: for those minutes only
+    elrio's own login stands, with a password.
+  - `elrio cloud allow <address>` also goes from anywhere back to a list, by
+    the AWS rights alone, for an admin who can't pass the sign-in. It refuses a
+    change set that touches another ingress rule, replaces the server machine
+    or any data, or removes anything but the checks. The server isn't
+    restarted, so `elrio login` goes on signing in at Cognito too until the
+    next upgrade, which does no harm.
   - `elrio cloud` refuses a range wider than /8 and `anywhere` beside other
     entries, since the condition would not hold, and a release whose template
     has no condition `Anywhere`.

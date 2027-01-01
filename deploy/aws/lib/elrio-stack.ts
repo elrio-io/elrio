@@ -37,6 +37,9 @@ export const KEPT = ["Store", "Db", "ElrioDbSecret", "Users", "FirstAdmin", "Vpc
 /** What AllowFrom holds when every address may reach the install (crates/cli/src/cloud.rs writes it). */
 export const ANYWHERE = "0.0.0.0/0";
 
+/** The condition for the load balancer's check of sign-ins: open to anywhere, and running. */
+const CHECKING = "Checking";
+
 /**
  * How long a deleted or replaced file can still be got back, in days: a
  * mistake with results that are rarely opened can go unnoticed for weeks.
@@ -762,16 +765,24 @@ export class ElrioStack extends cdk.Stack {
       description: "elrio public address: the listed addresses only",
       allowAllOutbound: false,
     });
-    const checks = cdk.Lazy.list({
-      produce: () => [cdk.Stack.of(this).getLogicalId(https.node.defaultChild as cdk.CfnElement), "AgentsSignIn", "ApiSignIn"],
-    });
+    // The load balancer checks sign-ins before a rule opens it to anywhere.
+    // Said with Ref inside Fn::If and not with DependsOn: AWS documents that
+    // what depends on a resource whose condition is false is not made either,
+    // which with a list would be every rule.
+    const after = (condition: string, id: string) => ({ "Fn::If": [condition, { Ref: id }, ""] });
+    const checks = {
+      Listener: cdk.Lazy.any({
+        produce: () => after(site.serving.logicalId, cdk.Stack.of(this).getLogicalId(https.node.defaultChild as cdk.CfnElement)),
+      }),
+      Agents: after(CHECKING, "AgentsSignIn"),
+      Api: after(CHECKING, "ApiSignIn"),
+    };
     // One rule for each listed address, on each port: https, and http,
     // which only sends people to https.
     const rule = (port: number, description: string) => ({
       Type: "AWS::EC2::SecurityGroupIngress",
       Condition: site.hasAddress.logicalId,
-      // The load balancer checks sign-ins before it is opened to anywhere.
-      DependsOn: checks,
+      Metadata: { After: checks },
       Properties: {
         GroupId: { "Fn::GetAtt": [cdk.Stack.of(this).getLogicalId(lbSg.node.defaultChild as cdk.CfnElement), "GroupId"] },
         CidrIp: { Ref: "Cidr" },
@@ -866,7 +877,7 @@ export class ElrioStack extends cdk.Stack {
       commandLineClient: string;
     },
   ): void {
-    const checking = new cdk.CfnCondition(this, "Checking", {
+    const checking = new cdk.CfnCondition(this, CHECKING, {
       expression: cdk.Fn.conditionAnd(site.serving, site.anywhere),
     });
     const forward = { Type: "forward", Order: 2, TargetGroupArn: serve.targetGroupArn };
