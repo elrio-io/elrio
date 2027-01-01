@@ -2412,6 +2412,7 @@ pub(crate) async fn add_version(
     };
     let refused = |e: String| anyhow::anyhow!("{name} {version} cannot be added: {e}");
     crate::launch::options_for(&target.spec).map_err(|e| refused(e.to_string()))?;
+    engine::sheets::wrong_table(&target.spec).map_or(Ok(()), |e| Err(refused(e)))?;
     check(&target.spec).map_err(refused)?;
     let scratch = cli.store.join("tmp");
     std::fs::create_dir_all(&scratch)?;

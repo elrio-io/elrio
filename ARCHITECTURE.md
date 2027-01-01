@@ -2090,8 +2090,11 @@ columns read) or lists in `accepts`, with `choices` from `accepts`, or else
 when a one-column `lookup` limits it to its map's keys. `TableSpec.prefill`
 (`{column: value}`, optional) gives the value that the form starts each built
 row with, as the column's `prefill`. It must be one of the column's `accepts`,
-so that a misspelling is refused, and like `accepts` it is not part of the
-plan. Without it nothing is filled in, because a wrong guess can give wrong
+and its table must have `from_folder`, so that a misspelling is refused, and
+like `accepts` it is not part of the plan. `sheets::wrong_table` checks both
+when a version is added, because no samplesheet could make such a version start.
+Building the rows again keeps what the person wrote in rows whose files are
+still there. Without it nothing is filled in, because a wrong guess can give wrong
 results without an error. A samplesheet's own empty cell is never filled in. `pair(files, file_columns)` turns an S3 folder's FASTQ files
 (`.fastq`, `.fq`, either gzipped) into rows. A name ends, before its
 extension, in an optional `_001`, then `_R1`/`_R2` or `_1`/`_2`; what is

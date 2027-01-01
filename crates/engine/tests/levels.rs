@@ -233,6 +233,7 @@ async fn a_form_may_start_a_column_with_a_value_the_pipeline_accepts() {
     let plain = env.lock(&env.spec()).unwrap();
     let mut spec = env.spec();
     spec["tables"]["samples"]["accepts"] = json!({ "status": ["0", "1"] });
+    spec["tables"]["samples"]["from_folder"] = json!("fastq");
     spec["tables"]["samples"]["prefill"] = json!({ "status": "1" });
     // Only the form uses it: earlier runs can still be reused.
     assert_eq!(env.lock(&spec).unwrap().plan_hash, plain.plan_hash);

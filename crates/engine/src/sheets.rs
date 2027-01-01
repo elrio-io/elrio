@@ -217,6 +217,14 @@ fn placeholders(s: &str, command: bool) -> Vec<Name> {
     out
 }
 
+/// What is wrong with a table of `spec` whatever its samplesheet, so that no
+/// run could start. Checked when a version is added to the catalogue.
+pub fn wrong_table(spec: &Spec) -> Option<String> {
+    spec.tables.iter().find_map(|(name, table)| {
+        accepts_problem(table).map(|problem| format!("table {name}: {problem}"))
+    })
+}
+
 /// What is wrong with a table's own `accepts` or `prefill`, whatever the
 /// samplesheet.
 pub(crate) fn accepts_problem(table: &TableSpec) -> Option<String> {
@@ -232,6 +240,9 @@ pub(crate) fn accepts_problem(table: &TableSpec) -> Option<String> {
         }
     });
     accepts.or_else(|| {
+        if !table.prefill.is_empty() && table.from_folder.is_none() {
+            return Some("prefill: only a table with from_folder uses it".to_owned());
+        }
         table.prefill.iter().find_map(|(col, value)| {
             if *col == table.key {
                 return Some(format!("prefill: {col} is the key column"));
