@@ -16,7 +16,9 @@ export const TITLE = 'A check failed on main';
 /** The GitHub API, through `gh`. */
 export const github = (path, { method = 'GET', body } = {}) => {
   const args = ['api', '-X', method, path, ...(body ? ['--input', '-'] : [])];
-  return JSON.parse(execFileSync('gh', args, { encoding: 'utf8', input: body && JSON.stringify(body) }) || 'null');
+  // Node.js stops at 1 MiB unless told otherwise, and a comparison with the last release can be longer.
+  const options = { encoding: 'utf8', maxBuffer: 1 << 28, input: body && JSON.stringify(body) };
+  return JSON.parse(execFileSync('gh', args, options) || 'null');
 };
 
 /**

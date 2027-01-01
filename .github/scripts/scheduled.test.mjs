@@ -1,8 +1,11 @@
 // Run: node --test .github/scripts/scheduled.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-import { report, tested, TITLE } from './scheduled.mjs';
+import { github, report, tested, TITLE } from './scheduled.mjs';
 
 /** A GitHub with these runs of one commit, each `[event, result of its proof job]`. */
 const runs = (...list) => (path) => {
@@ -46,4 +49,22 @@ test('a run that passed closes the issue, and one that skipped everything leaves
   assert.deepEqual(sent({ ui: 'success', proof: 'success' }, open).at(-1), ['PATCH', 'repos/o/r/issues/7', { state: 'closed' }]);
   assert.deepEqual(sent({ ui: 'skipped', proof: 'skipped' }, open), []);
   assert.deepEqual(sent({ ui: 'success', proof: 'success' }), []);
+});
+
+// A comparison with the last release carries every changed line, and had grown
+// past the 1 MiB that Node.js reads by default, which stopped the release of 0.4.0.
+test('an answer from GitHub of several megabytes is read whole', () => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-'));
+  const before = process.env.PATH;
+  try {
+    const answer = `process.stdout.write(JSON.stringify({ status: 'ahead', files: 'x'.repeat(8 << 20) }))`;
+    fs.writeFileSync(path.join(bin, 'gh'), `#!/usr/bin/env node\n${answer};\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${before}`;
+    const { status, files } = github('repos/o/r/compare/v0.3.0...abc');
+    assert.equal(status, 'ahead');
+    assert.equal(files.length, 8 << 20);
+  } finally {
+    process.env.PATH = before;
+    fs.rmSync(bin, { recursive: true });
+  }
 });
