@@ -414,7 +414,7 @@ async fn a_files_name_has_the_same_rule_as_a_value() {
     let env = Env::new().await;
     env.write("samples.csv", &sheet(&["a`b"]));
     let mut s = step("{inputs.r}");
-    s["inputs"] = json!({ "r": { "from": "row.reads", "stage_as": "{row.label}.txt" } });
+    s["inputs"] = json!({ "r": { "from": "row.reads", "stage_as": "{row.label}/{i}.txt" } });
     let lock = env.lock(&pipeline(json!({ "s": s })), &json!({})).unwrap();
     let r = env.engine.run(&lock, CancellationToken::new()).await;
     let said = format!("{r:?}");
