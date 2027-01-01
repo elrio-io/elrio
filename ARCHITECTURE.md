@@ -1925,7 +1925,10 @@ someone whose address is not in `AllowFrom` cannot pass it. `allow` therefore
 never asks the server: the `elrio-install` role is the only check, as for a
 repair, and that role could change the firewall anyway. It makes a change set
 from the install's own template with every parameter kept but `AllowFrom`, and
-refuses it if anything but the `AddressHttp…` ingress rules would change.
+refuses it unless it adds and removes exactly the two `AddressHttp…` ingress rules
+of each address that changes. It reads the template at the `Original` stage: in
+the `Processed` one, which AWS gives by default, `Fn::ForEach` has already run for
+the old list.
 CloudFormation looks up an `AWS::SSM::Parameter::Value` parameter again at every
 change, even with `UsePreviousValue`, so a newer Amazon Linux image would replace
 the server machine. So `allow` first writes each such parameter's

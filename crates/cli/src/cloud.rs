@@ -314,16 +314,53 @@ fn same_images(template: &[u8], resolved: &BTreeMap<String, String>) -> Result<V
     Ok(serde_json::to_vec(&t)?)
 }
 
-/// What a change would do besides changing who can reach the address.
-fn beyond_the_list(changes: &[Change]) -> Vec<String> {
-    changes
+/// The names that the setup's `Fn::ForEach` gives one address's two firewall
+/// rules: `&{Cidr}` keeps only its digits.
+fn rules_of(address: &str) -> [String; 2] {
+    let digits: String = address
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    ["AddressHttps", "AddressHttp"].map(|r| format!("{r}{digits}"))
+}
+
+/// How a change that AWS previews differs from the new list: what it would do
+/// besides, and what it would leave undone.
+fn beside_the_list(changes: &[Change], list: &NewList) -> Vec<String> {
+    const RULE: &str = "AWS::EC2::SecurityGroupIngress";
+    let rules = |l: &[String]| -> Vec<String> { l.iter().flat_map(|a| rules_of(a)).collect() };
+    let (add, remove) = (rules(&list.add), rules(&list.remove));
+    let wanted = |c: &Change| {
+        c.kind == RULE
+            && match c.action.as_str() {
+                "Add" => add.contains(&c.id),
+                "Remove" => remove.contains(&c.id),
+                _ => false,
+            }
+    };
+    let mut wrong: Vec<String> = changes
         .iter()
-        .filter(|c| {
-            !(c.kind == "AWS::EC2::SecurityGroupIngress" && c.id.starts_with("AddressHttp"))
-                && c.kind != "AWS::CDK::Metadata"
+        .filter(|c| c.kind != "AWS::CDK::Metadata" && !wanted(c))
+        .map(|c| {
+            format!(
+                "It would also {} {} ({})",
+                c.action.to_lowercase(),
+                c.id,
+                c.kind
+            )
         })
-        .map(|c| format!("{} {} ({})", c.action, c.id, c.kind))
-        .collect()
+        .collect();
+    for (action, rules) in [("Add", add), ("Remove", remove)] {
+        for id in rules {
+            if !changes.iter().any(|c| c.id == id && c.action == action) {
+                wrong.push(format!(
+                    "It would not {} {id} ({RULE})",
+                    action.to_lowercase()
+                ));
+            }
+        }
+    }
+    wrong
 }
 
 /// A parameter for a change to the setup: a new value, or the one it has.
@@ -1503,10 +1540,15 @@ pub async fn allow(a: &AllowArgs) -> Result<ExitCode> {
         None
     };
     let aws = Aws::connect(&a.at).await?;
-    change_the_list(&aws, a, here.as_deref()).await
+    change_the_list(&aws, a, here.as_deref(), || confirmed("changing the list")).await
 }
 
-async fn change_the_list(aws: &Aws, a: &AllowArgs, here: Option<&str>) -> Result<ExitCode> {
+async fn change_the_list(
+    aws: &Aws,
+    a: &AllowArgs,
+    here: Option<&str>,
+    ask: impl FnOnce() -> Result<bool>,
+) -> Result<ExitCode> {
     let name = &a.at.stack;
     let stack = aws
         .stack(name)
@@ -1550,12 +1592,12 @@ async fn change_the_list(aws: &Aws, a: &AllowArgs, here: Option<&str>) -> Result
     let Some(changes) = aws.change_set(name, &template, &params).await? else {
         bail!("AWS says that the new list changes nothing in {name}, so nothing was changed");
     };
-    let more = beyond_the_list(&changes.changes);
-    if !more.is_empty() {
+    let wrong = beside_the_list(&changes.changes, &list);
+    if !wrong.is_empty() {
         aws.drop_change_set(&changes.arn).await;
         bail!(
-            "nothing was changed: AWS would change more than the list of addresses.\n  {}",
-            more.join("\n  ")
+            "nothing was changed: what AWS would do is not the change to the list.\n  {}",
+            wrong.join("\n  ")
         );
     }
     let at = Install {
@@ -1564,11 +1606,7 @@ async fn change_the_list(aws: &Aws, a: &AllowArgs, here: Option<&str>) -> Result
         region: &aws.region,
     };
     eprint!("{}", list.preview(&at, here));
-    let yes = if a.yes {
-        Ok(true)
-    } else {
-        confirmed("changing the list")
-    };
+    let yes = if a.yes { Ok(true) } else { ask() };
     if !matches!(yes, Ok(true)) {
         aws.drop_change_set(&changes.arn).await;
         yes?;
@@ -2082,12 +2120,15 @@ impl Aws {
         }
     }
 
-    /// The install's setup as it is, as AWS was given it.
+    /// The install's setup as it is, as AWS was given it. Unless asked for the
+    /// original, AWS gives the one it made of it, in which `Fn::ForEach` has
+    /// already run for the old list of addresses, so a new list does nothing.
     async fn template(&self, stack: &str) -> Result<Vec<u8>> {
         let out = self
             .cfn()
             .get_template()
             .stack_name(stack)
+            .template_stage(aws_sdk_cloudformation::types::TemplateStage::Original)
             .send()
             .await
             .with_context(|| format!("cannot read the setup of {stack}"))?;
@@ -4404,18 +4445,27 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
                     </Outputs></member></Stacks>"
                 ))
             }
-            "GetTemplate" => says(
-                action,
-                &format!(
-                    "<TemplateBody>{{\"Parameters\":{{\"{IMAGE}\":{{}}}},\"Resources\":{{\"Server\":{{\"ImageId\":{{\"Ref\":\"{IMAGE}\"}}}}}}}}</TemplateBody>"
-                ),
-            ),
+            // As AWS does: the loop has already run, unless the original is asked for.
+            "GetTemplate" => {
+                let rules = if request.contains("TemplateStage=Original") {
+                    "\"Fn::ForEach::AllowedAddresses\":[\"Cidr\",{\"Ref\":\"AllowFrom\"},{}]"
+                } else {
+                    "\"AddressHttps2030113732\":{}"
+                };
+                says(
+                    action,
+                    &format!(
+                        "<TemplateBody>{{\"Parameters\":{{\"{IMAGE}\":{{}}}},\"Resources\":{{{rules},\"Server\":{{\"ImageId\":{{\"Ref\":\"{IMAGE}\"}}}}}}}}</TemplateBody>"
+                    ),
+                )
+            }
             // Anything but this one change to the setup as it is gets no answer.
             "CreateChangeSet"
                 if request.contains("ParameterKey=AllowFrom&")
                     && request.contains("ParameterValue=203.0.113.7%2F32%2C198.51.100.9%2F32")
                     && request.matches("UsePreviousValue=true").count() == 2
-                    && request.contains("ami-now") =>
+                    && request.contains("ami-now")
+                    && request.contains("ForEach") =>
             {
                 says(action, "<Id>arn:change</Id>")
             }
@@ -4429,7 +4479,7 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
         }
     }
 
-    const A_RULE: &str = "<member><ResourceChange><LogicalResourceId>AddressHttps19851100932</LogicalResourceId><ResourceType>AWS::EC2::SecurityGroupIngress</ResourceType><Action>Add</Action></ResourceChange></member>";
+    const ITS_RULES: &str = "<member><ResourceChange><LogicalResourceId>AddressHttps19851100932</LogicalResourceId><ResourceType>AWS::EC2::SecurityGroupIngress</ResourceType><Action>Add</Action></ResourceChange></member><member><ResourceChange><LogicalResourceId>AddressHttp19851100932</LogicalResourceId><ResourceType>AWS::EC2::SecurityGroupIngress</ResourceType><Action>Add</Action></ResourceChange></member>";
 
     fn let_in(addresses: &[&str]) -> AllowArgs {
         AllowArgs {
@@ -4444,6 +4494,10 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
         }
     }
 
+    fn never_asked() -> Result<bool> {
+        panic!("--yes was given")
+    }
+
     fn times(asked: &std::sync::Mutex<Vec<String>>, action: &str) -> usize {
         let asked = asked.lock().unwrap();
         asked.iter().filter(|a| *a == action).count()
@@ -4451,29 +4505,77 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
 
     #[tokio::test]
     async fn a_new_address_is_let_in_without_asking_the_server_that_blocks_it() {
-        let (aws, asked) = fake_aws_request(an_install(A_RULE)).await;
-        change_the_list(&aws, &let_in(&[]), Some("198.51.100.9/32"))
+        let (aws, asked) = fake_aws_request(an_install(ITS_RULES)).await;
+        change_the_list(&aws, &let_in(&[]), Some("198.51.100.9/32"), never_asked)
             .await
             .unwrap();
         assert_eq!(times(&asked, "ExecuteChangeSet"), 1);
         // Already in the list: nothing to change.
-        let (aws, asked) = fake_aws_request(an_install(A_RULE)).await;
-        change_the_list(&aws, &let_in(&["203.0.113.7"]), None)
+        let (aws, asked) = fake_aws_request(an_install(ITS_RULES)).await;
+        change_the_list(&aws, &let_in(&["203.0.113.7"]), None, never_asked)
             .await
             .unwrap();
         assert_eq!(times(&asked, "CreateChangeSet"), 0);
     }
 
     #[tokio::test]
-    async fn letting_an_address_in_never_changes_anything_else() {
-        const AND_THE_SERVER: &str = "<member><ResourceChange><LogicalResourceId>Orchestrator</LogicalResourceId><ResourceType>AWS::EC2::Instance</ResourceType><Action>Modify</Action><Replacement>True</Replacement></ResourceChange></member>";
-        let (aws, asked) = fake_aws_request(an_install(AND_THE_SERVER)).await;
-        let err = change_the_list(&aws, &let_in(&["198.51.100.9"]), None)
+    async fn a_change_that_is_not_the_one_to_the_list_is_never_made() {
+        // Nothing at all: the person would be told that they are let in.
+        let (aws, asked) = fake_aws_request(an_install("")).await;
+        let err = change_the_list(&aws, &let_in(&["198.51.100.9"]), None, never_asked)
             .await
             .unwrap_err()
             .to_string();
         assert!(err.contains("nothing was changed"), "{err}");
-        assert!(err.contains("Orchestrator"), "{err}");
+        assert!(err.contains("not add AddressHttps19851100932"), "{err}");
+        assert_eq!(times(&asked, "ExecuteChangeSet"), 0);
+        assert_eq!(times(&asked, "DeleteChangeSet"), 1);
+
+        let list = NewList::of(
+            "203.0.113.7/32",
+            &["198.51.100.9".to_owned()],
+            &["203.0.113.7".to_owned()],
+        )
+        .unwrap();
+        let rule =
+            |id: &str, action: &str| change(id, "AWS::EC2::SecurityGroupIngress", action, "");
+        let right = || {
+            vec![
+                rule("AddressHttps19851100932", "Add"),
+                rule("AddressHttp19851100932", "Add"),
+                rule("AddressHttps2030113732", "Remove"),
+                rule("AddressHttp2030113732", "Remove"),
+            ]
+        };
+        assert!(beside_the_list(&right(), &list).is_empty());
+        for other in [
+            change("Orchestrator", SERVER, "Modify", "True"),
+            rule("ServeSgfromElrioAddressSg", "Add"),
+            // Someone else's address, and this one's rule taken away.
+            rule("AddressHttps19202432", "Add"),
+            rule("AddressHttps19851100932", "Remove"),
+        ] {
+            let mut changes = right();
+            changes.push(other);
+            assert_eq!(beside_the_list(&changes, &list).len(), 1, "{changes:?}");
+        }
+        for left_out in 0..4 {
+            let mut changes = right();
+            changes.remove(left_out);
+            assert_eq!(beside_the_list(&changes, &list).len(), 1, "{changes:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_list_of_addresses_never_changes_without_a_yes() {
+        let (aws, asked) = fake_aws_request(an_install(ITS_RULES)).await;
+        let unasked = AllowArgs {
+            yes: false,
+            ..let_in(&["198.51.100.9"])
+        };
+        change_the_list(&aws, &unasked, None, || Ok(false))
+            .await
+            .unwrap();
         assert_eq!(times(&asked, "ExecuteChangeSet"), 0);
         assert_eq!(times(&asked, "DeleteChangeSet"), 1);
     }
