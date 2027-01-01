@@ -1640,12 +1640,24 @@ async fn take_down(
     given_api: Option<String>,
     ask: impl FnOnce() -> Result<bool>,
 ) -> Result<ExitCode> {
-    let stack = aws
-        .stack(&d.at.stack)
-        .await?
-        .ok_or_else(|| anyhow!("there is no install named {} in {}", d.at.stack, aws.region))?;
+    check_name(&d.at.stack)?;
+    let read = async || {
+        aws.stack(&d.at.stack)
+            .await?
+            .ok_or_else(|| anyhow!("there is no install named {} in {}", d.at.stack, aws.region))
+    };
+    let mut stack = read().await?;
+    // An earlier `down` was stopped, and AWS carried on without it.
+    if !stack.running() && stack.status.ends_with("_IN_PROGRESS") {
+        eprintln!("AWS is still taking it down.");
+        aws.wait(&d.at.stack, Instant::now()).await?;
+        stack = read().await?;
+    }
     // An elrio up to 0.4.0 could set it to down and leave the machines there.
     if !stack.running() && !stack.outputs.contains_key("OrchestratorId") {
+        let ends = aws.ends(&d.at.stack, true).await?;
+        let left = ends.into_iter().filter(|(_, (_, gone))| !gone);
+        nothing_left(left.map(|(id, (what, _))| (id, what)), &aws.region)?;
         eprintln!(
             "The install {} is already down; its data is kept. elrio cloud up --stack {} brings it back.",
             d.at.stack, d.at.stack
@@ -1718,29 +1730,34 @@ async fn take_down(
     }
     eprintln!("Taking down the machines.");
     aws.execute(&d.at.stack, &changes.arn).await?;
-    let removed = aws.removed(&d.at.stack).await.with_context(|| {
+    let ends = aws.ends(&d.at.stack, false).await.with_context(|| {
         format!(
-            "cannot see whether the machines of {} are gone: look in the EC2 console in {}",
+            "cannot see whether the machines of {} are gone: run elrio cloud down again, or look in the EC2 console in {}",
             d.at.stack, aws.region
         )
     })?;
-    let left: Vec<String> = machines
+    let left = machines
         .into_iter()
-        .filter(|(id, _)| !removed.contains(id))
-        .map(|(id, what)| format!("{what} ({id})"))
-        .collect();
-    if !left.is_empty() {
-        bail!(
-            "AWS did not say that it ended {}, so it may still run and cost money. Look for it in the EC2 console in {}, and end it there. The install's data is kept",
-            left.join(" and "),
-            aws.region
-        );
-    }
+        .filter(|(id, _)| !ends.get(id).is_some_and(|(_, gone)| *gone));
+    nothing_left(left, &aws.region)?;
     eprintln!(
         "The install {} is down; its data is kept. elrio cloud up --stack {} --region {} brings it back.",
         d.at.stack, d.at.stack, aws.region
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// An error that names the machines, by ID and in words, that AWS did not say
+/// it ended.
+fn nothing_left(left: impl Iterator<Item = (String, String)>, region: &str) -> Result<()> {
+    let left: Vec<String> = left.map(|(id, what)| format!("{what} ({id})")).collect();
+    if !left.is_empty() {
+        bail!(
+            "AWS did not say that it ended {}, so it may still run and cost money. Look for it in the EC2 console in {region}, and end it there; if it is gone already, the install is down. Its data is kept",
+            left.join(" and ")
+        );
+    }
+    Ok(())
 }
 
 /// Refuses to take an install down while its runs are going.
@@ -1766,7 +1783,7 @@ async fn no_runs_to_end(api: &str) -> Result<()> {
     Ok(())
 }
 
-const LEAVES_THE_SERVER: &str = "nothing was changed: AWS says that this change would leave the server machine running. Look at the stack in the CloudFormation console";
+const LEAVES_THE_SERVER: &str = "nothing was changed: AWS says that this change would leave the server machine running. elrio cloud upgrade gives AWS the whole setup again: run it, then try again";
 
 /// The machines that cost money for as long as they are there, and that a
 /// change takes away: each one's ID, and what it is in words. An error if the
@@ -2276,12 +2293,14 @@ impl Aws {
         changed
     }
 
-    /// The IDs of what the latest change to the setup removed. CloudFormation
-    /// gives up on a part that it can't delete after three tries: it takes the
-    /// part out of the setup and still says `UPDATE_COMPLETE`. So only the
-    /// event of its end shows that it is gone.
-    async fn removed(&self, stack: &str) -> Result<std::collections::BTreeSet<String>> {
-        let mut removed = std::collections::BTreeSet::new();
+    /// The machines that cost money and that AWS began to delete: each one's ID,
+    /// what it is in words, and whether it is gone. CloudFormation gives up on
+    /// a part that it can't delete after three tries: it takes the part out of
+    /// the setup and still says `UPDATE_COMPLETE`. So only the event of its end
+    /// shows that it is gone. Looks at the latest change to the setup, or at
+    /// every one that AWS still remembers.
+    async fn ends(&self, stack: &str, every: bool) -> Result<BTreeMap<String, (String, bool)>> {
+        let mut ends = BTreeMap::new();
         let mut token = None;
         loop {
             let page = self
@@ -2290,21 +2309,28 @@ impl Aws {
                 .stack_name(stack)
                 .set_next_token(token)
                 .send()
-                .await?;
-            // The newest come first.
+                .await
+                .with_context(|| format!("cannot read what AWS did to {stack}"))?;
+            // The newest come first, so the first one of a machine counts.
             for e in page.stack_events() {
                 let id = e.logical_resource_id().unwrap_or_default();
+                let what = match e.resource_type() {
+                    Some(SERVER) => "the server machine",
+                    Some(LOAD_BALANCER) => "the public address's load balancer",
+                    _ => "",
+                };
                 match e.resource_status().map(|s| s.as_str()) {
-                    Some("UPDATE_IN_PROGRESS") if id == stack => return Ok(removed),
-                    Some("DELETE_COMPLETE") => {
-                        removed.insert(id.to_owned());
+                    Some("UPDATE_IN_PROGRESS") if id == stack && !every => return Ok(ends),
+                    Some(s) if !what.is_empty() && s.starts_with("DELETE_") => {
+                        ends.entry(id.to_owned())
+                            .or_insert_with(|| (what.to_owned(), s == "DELETE_COMPLETE"));
                     }
                     _ => {}
                 }
             }
             token = page.next_token().map(str::to_owned);
             if token.is_none() {
-                return Ok(removed);
+                return Ok(ends);
             }
         }
     }
@@ -4678,6 +4704,12 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
         ends: [&'static str; 2],
         /// From which question on the server says that a run is going.
         run_from: usize,
+        /// An earlier `down` already changed the setup.
+        changed: bool,
+        /// How often AWS says that it is still at a change.
+        busy: usize,
+        /// The list of addresses changed since.
+        later: bool,
     }
 
     const GOES: &str = "<member><ResourceChange><LogicalResourceId>Orchestrator1</LogicalResourceId><PhysicalResourceId>i-1</PhysicalResourceId><ResourceType>AWS::EC2::Instance</ResourceType><Action>Remove</Action></ResourceChange></member><member><ResourceChange><LogicalResourceId>AddressLb</LogicalResourceId><ResourceType>AWS::ElasticLoadBalancingV2::LoadBalancer</ResourceType><Action>Remove</Action></ResourceChange></member>";
@@ -4687,21 +4719,18 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
         changes: GOES,
         ends: ["DELETE_COMPLETE"; 2],
         run_from: usize::MAX,
+        changed: false,
+        busy: 0,
+        later: false,
     };
 
     /// As AWS documents it: the template it keeps has the settings' old values
     /// written into it, so a new `Running` does nothing unless the change
     /// comes with the original. Also the server's own answers.
-    async fn take_it_down(
-        at: Running,
-        yes: bool,
-    ) -> (
-        Result<ExitCode>,
-        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    ) {
+    async fn running_install(at: Running) -> (Aws, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::cell::Cell;
-        let (changed, previewed, lists) = (Cell::new(false), Cell::new(""), Cell::new(0));
-        let (aws, asked) = fake_aws_request(move |action, _, request| {
+        let (changed, previewed, lists) = (Cell::new(at.changed), Cell::new(""), Cell::new(0));
+        let (aws, asked) = fake_aws_request(move |action, n, request| {
             let event = |id: &str, kind: &str, status: &str| {
                 format!("<member><EventId>{id}{status}</EventId><LogicalResourceId>{id}</LogicalResourceId><ResourceType>{kind}</ResourceType><ResourceStatus>{status}</ResourceStatus><Timestamp>2026-01-02T00:00:00Z</Timestamp></member>")
             };
@@ -4722,16 +4751,18 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
                 "SendCommand" => Some("{\"Command\":{\"CommandId\":\"c\"}}".to_owned()),
                 "GetCommandInvocation" => Some("{\"Status\":\"Success\"}".to_owned()),
                 "DescribeStacks" => says(action, &format!(
-                    "<Stacks><member><StackName>Elrio</StackName><CreationTime>2026-01-01T00:00:00Z</CreationTime><StackStatus>UPDATE_COMPLETE</StackStatus>
+                    "<Stacks><member><StackName>Elrio</StackName><CreationTime>2026-01-01T00:00:00Z</CreationTime><StackStatus>{}</StackStatus>
                     <Parameters>
                     <member><ParameterKey>MaxWorkers</ParameterKey><ParameterValue>8</ParameterValue></member>
                     <member><ParameterKey>Running</ParameterKey><ParameterValue>{}</ParameterValue></member>
                     </Parameters>
                     <Outputs>
                     <member><OutputKey>BucketName</OutputKey><OutputValue>b</OutputValue></member>
-                    <member><OutputKey>OrchestratorId</OutputKey><OutputValue>i-1</OutputValue></member>
+                    {}
                     </Outputs></member></Stacks>",
+                    if n <= at.busy { "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS" } else { "UPDATE_COMPLETE" },
                     if changed.get() { "false" } else { at.running },
+                    if changed.get() { "" } else { "<member><OutputKey>OrchestratorId</OutputKey><OutputValue>i-1</OutputValue></member>" },
                 )),
                 "GetTemplate" => {
                     let running = if request.contains("TemplateStage=Original") {
@@ -4783,7 +4814,12 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
                         ];
                         (page.concat(), "")
                     } else {
-                        (event("AddressLb", LOAD_BALANCER, at.ends[0]), "<NextToken>t</NextToken>")
+                        let later = if at.later {
+                            event("Elrio", "AWS::CloudFormation::Stack", "UPDATE_IN_PROGRESS")
+                        } else {
+                            String::new()
+                        };
+                        (later + &event("AddressLb", LOAD_BALANCER, at.ends[0]), "<NextToken>t</NextToken>")
                     };
                     says(action, &format!("<StackEvents>{page}</StackEvents>{token}"))
                 }
@@ -4791,14 +4827,28 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
             }
         })
         .await;
+        (aws, asked)
+    }
+
+    async fn run_down(aws: &Aws, yes: bool) -> Result<ExitCode> {
         let api = aws.conf.endpoint_url().unwrap().to_owned();
         let down = DownArgs {
             at: let_in(&[]).at,
             api: None,
             yes,
         };
-        let done = take_down(&aws, &down, Some(api), || Ok(false)).await;
-        (done, asked)
+        take_down(aws, &down, Some(api), || Ok(false)).await
+    }
+
+    async fn take_it_down(
+        at: Running,
+        yes: bool,
+    ) -> (
+        Result<ExitCode>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let (aws, asked) = running_install(at).await;
+        (run_down(&aws, yes).await, asked)
     }
 
     #[tokio::test]
@@ -4819,11 +4869,56 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
             (["DELETE_COMPLETE", "DELETE_FAILED"], "the server machine"),
             (["DELETE_FAILED", "DELETE_COMPLETE"], "load balancer"),
         ] {
-            let (done, _) = take_it_down(Running { ends, ..UP }, true).await;
-            let err = done.unwrap_err().to_string();
+            let (aws, asked) = running_install(Running { ends, ..UP }).await;
+            // Asked again, it still doesn't say that the install is down.
+            for _ in 0..2 {
+                let err = run_down(&aws, true).await.unwrap_err().to_string();
+                assert!(err.contains(left), "{err}");
+                assert!(err.contains("may still run"), "{err}");
+            }
+            assert_eq!(times(&asked, "ExecuteChangeSet"), 1);
+            // Also after another change to the setup, such as to the list.
+            let later = Running {
+                ends,
+                changed: true,
+                later: true,
+                ..UP
+            };
+            let err = take_it_down(later, true).await.0.unwrap_err().to_string();
             assert!(err.contains(left), "{err}");
-            assert!(err.contains("may still run"), "{err}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_install_that_is_down_is_said_to_be_once_aws_is_done() {
+        let (aws, asked) = running_install(UP).await;
+        run_down(&aws, true).await.unwrap();
+        run_down(&aws, true).await.unwrap();
+        assert_eq!(times(&asked, "CreateChangeSet"), 1);
+        // An earlier `down` was stopped while AWS still deletes.
+        let busy = Running {
+            changed: true,
+            busy: 3,
+            ..UP
+        };
+        let (done, asked) = take_it_down(busy, true).await;
+        done.unwrap();
+        assert!(times(&asked, "DescribeStacks") > 3);
+        assert_eq!(times(&asked, "CreateChangeSet"), 0);
+    }
+
+    #[tokio::test]
+    async fn taking_down_needs_the_installs_name() {
+        let (aws, asked) = running_install(UP).await;
+        let mut down = DownArgs {
+            at: let_in(&[]).at,
+            api: None,
+            yes: true,
+        };
+        down.at.stack = "arn:aws:cloudformation:eu-west-1:1:stack/Elrio/1".to_owned();
+        let err = take_down(&aws, &down, None, || Ok(false)).await;
+        assert!(err.unwrap_err().to_string().contains("install's name"));
+        assert!(asked.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

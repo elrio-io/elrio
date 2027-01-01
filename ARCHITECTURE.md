@@ -1703,7 +1703,8 @@ The change set is made first, and refused unless it removes the
 `AWS::EC2::Instance` and nothing in `KEPT`. `down` says that the install is
 down only once the stack's events show `DELETE_COMPLETE` for the instance and
 the load balancer, because CloudFormation reports `UPDATE_COMPLETE` even for a
-resource that it gave up deleting. `up` records `InstallEvent::Up` once the server answers.
+resource that it gave up deleting. Run again on an install that is down, it
+waits for a change in progress and reads the same events. `up` records `InstallEvent::Up` once the server answers.
 Both endpoints accept only an admin person, and only the version the server
 runs. The run row is written
 before `RunStarted` is appended, so no reader sees a started run that was
