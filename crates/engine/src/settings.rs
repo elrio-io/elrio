@@ -515,11 +515,17 @@ fn fill_step(spec: &Spec, step: &mut SpecStep, settings: &Values) -> Result<(), 
         .flat_map(|c| c.params.keys())
         .chain(step.params.keys());
     let taken: BTreeSet<Name> = params.cloned().collect();
+    let cases = step.variants.iter().flat_map(|v| v.cases.values());
+    let script = cases
+        .flat_map(|c| &c.command)
+        .chain(&step.command)
+        .any(|c| matches!(c, CommandTemplate::Script(_)));
     fill_in(
         &mut step.params,
         &mut step.inputs,
         &mut step.outputs,
         &values,
+        script,
     )?;
     let cases = step.variants.iter_mut().flat_map(|v| v.cases.values_mut());
     let mut commands: Vec<&mut CommandTemplate> = step.command.iter_mut().collect();
@@ -529,12 +535,16 @@ fn fill_step(spec: &Spec, step: &mut SpecStep, settings: &Values) -> Result<(), 
             &mut case.inputs,
             &mut case.outputs,
             &values,
+            script,
         )?;
         commands.extend(&mut case.command);
     }
     for command in commands {
         let value = |inner: &str| Ok(value(&values, inner).cloned());
         let named = values::lift(command, &taken, value)?;
+        for (_, v) in named.values() {
+            values::no_code(script, &v.render())?;
+        }
         // The same in every command, so each is there once.
         step.params
             .extend(named.into_iter().map(|(n, (_, v))| (n, v)));
@@ -555,10 +565,15 @@ fn fill_in(
     inputs: &mut BTreeMap<Name, StepInput>,
     outputs: &mut BTreeMap<Name, OutputDecl>,
     settings: &Values,
+    script: bool,
 ) -> Result<(), String> {
     let filled = |s: &str| {
         let value = |inner: &str| Ok(value(settings, inner).map(ParamValue::render));
-        replace(s, false, value)
+        let text = replace(s, false, value)?;
+        if text != s {
+            values::no_code(script, &text)?;
+        }
+        Ok::<_, String>(text)
     };
     // `{settings.a}-{row.b}` with an empty `a` starts with a dash.
     let text = |s: &str| {
@@ -573,7 +588,10 @@ fn fill_in(
             ParamValue::Str(s) => {
                 *p = match whole(s).and_then(|inner| value(settings, inner)) {
                     // The value itself, so that a number stays one.
-                    Some(v) => v.clone(),
+                    Some(v) => {
+                        values::no_code(script, &v.render())?;
+                        v.clone()
+                    }
                     None => ParamValue::Str(text(s)?),
                 };
             }

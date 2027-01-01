@@ -1241,14 +1241,24 @@ pub(crate) fn expand(
         out.variants = None;
     }
 
-    let sub = |s: &str| substitute(s, key, row).map_err(invalid);
     let mut command = out
         .command
         .take()
         .ok_or_else(|| invalid("has no command (and no variant supplied one)".into()))?;
+    let script = matches!(command, CommandTemplate::Script(_));
+    let sub = |s: &str| {
+        let text = substitute(s, key, row).map_err(invalid)?;
+        if text != s {
+            values::no_code(script, &text).map_err(invalid)?;
+        }
+        Ok::<_, ResolveError>(text)
+    };
     let taken = out.params.keys().cloned().collect();
     let value = |inner: &str| values::in_row(inner, key, |col| row_value(row, col));
     let lifted = values::lift(&mut command, &taken, value).map_err(invalid)?;
+    for (_, text) in lifted.values() {
+        values::no_code(script, text).map_err(invalid)?;
+    }
     let mut chosen: BTreeSet<Name> = lifted.keys().cloned().collect();
     for (name, v) in &mut out.params {
         match v {

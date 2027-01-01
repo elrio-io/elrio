@@ -143,17 +143,24 @@ denies `unsafe`, so SIGPIPE is not reset.
   is a list, an input with several files, a setting of type `options`).
   `engine::values::lift` first makes every `{settings.x}`, `{row.x}` and
   `{key}` of a command a param, such as `row_label`, so there is one way in.
-  `core_types::script` then reads the script's quotes, `$(...)`, `$((...))` and
-  `<<`, and writes `"${elrio_params_row_label}"` or what that place needs.
-  `Rendered::Script.values` assigns those variables before the script. If the
-  scan reads a place wrongly, a value may be split into words, but the shell
-  still doesn't run it. A value of only letters, digits and `_-./,:+@%` is
-  written out, which means the same and keeps long lists of files short.
+  `core_types::script` then reads the script's quotes, `$(...)`, `[[ ... ]]`,
+  `$((...))` and `<<`, and writes `"${elrio_params_row_label}"` or what that
+  place needs. `Rendered::Script.values` assigns those variables before the
+  script. A value of only letters, digits and `_-./,:+@%` is written out, which
+  means the same and keeps long lists of files short, except in the lines after
+  `<<END`, which a value `END` would end.
 - **Where text can't be an argument, the pipeline is refused when it is added**
-  (`values::wrong_place`): in single quotes, where it is mostly code for a
-  program such as awk, in `$((...))`, and after `<<'END'`. Numbers, choices,
-  keys, columns with `accepts` and the pipeline's own text are allowed there.
-  A placeholder right after `$` or `\` is refused too.
+  (`Place::refuses`, `values::wrong_place`): in single quotes, where it is mostly
+  code for a program such as awk, in `[[ ... ]]`, `((...))` and `${...}`, and after
+  `<<'END'`. So it is in a script that the shell may read otherwise than the scan
+  does, such as one with a `case` inside `$(...)`, and a construct that the scan
+  doesn't know belongs there. Numbers, choices, keys, columns with `accepts` and
+  the pipeline's own text are allowed if they are plain. A placeholder right
+  after `$` or `\` is refused too.
+- **A script gets no `$(`, `${` or backtick from outside the pipeline**
+  (`template::no_code`), because bash reads even a variable as code where a
+  script counts with it, as in `(( n > 5 ))`, and reading the script can't show
+  every such place. The names of files are checked when the task starts.
 - **A value can't add an option.** Programs such as `tar` have options that
   name a command to run. So `values::no_option` refuses a word that starts with
   `-` because of a value from outside the pipeline, unless a digit or `.`

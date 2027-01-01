@@ -4,9 +4,11 @@
 //! A value is never part of a script. The script names a shell variable that
 //! holds it, in quotes, so the value is one argument whatever it contains.
 //! How to name it depends on what stands around it, so [`parts`] reads a
-//! script as far as quotes, `$(...)`, `$((...))` and `<<` go. Should it read
-//! one wrongly, a value may be split into words or its variable's name may
-//! stand for it, but the shell still doesn't run what is in it.
+//! script as far as quotes, `$(...)`, `[[ ... ]]`, `$((...))` and `<<` go. In
+//! a script that it may read otherwise than the shell does, only plain values
+//! are written. Should it read one wrongly all the same, a value may be split
+//! into words or its variable's name may stand for it, but the shell still
+//! doesn't run what is in it.
 
 use std::collections::VecDeque;
 
@@ -24,9 +26,36 @@ pub enum Place {
     Single,
     /// The lines after `<<END`, or a comment.
     Lines,
-    /// `$((…))`, or the lines after `<<'END'`, where a value can only be
-    /// written out.
+    /// `[[ … ]]`, and whether it is between double quotes there. Bash reads
+    /// the sides of `-gt` and the like as code.
+    Test(bool),
+    /// `((…))`, `${…}`, or the lines after `<<'END'`, where a value can only
+    /// be written out.
     Fixed,
+    /// A script that the shell may read otherwise than the scan does, and
+    /// why. A value can only be written out.
+    Unread(&'static str),
+}
+
+impl Place {
+    /// What to say about text in this place, if it can't be there.
+    pub fn refuses(self) -> Option<String> {
+        Some(match self {
+            Self::Word | Self::Quoted | Self::Lines => return None,
+            Self::Single => {
+                "can't be in single quotes, where a program such as awk would read it as code"
+                    .into()
+            }
+            Self::Test(_) => {
+                "can't be in [[ … ]], where bash can read it as code; use [ … ]".into()
+            }
+            Self::Fixed => {
+                "can't be in ((…)) or ${…}, after <<'…', or after a $(…) in the lines after <<"
+                    .into()
+            }
+            Self::Unread(why) => format!("can't be in this script, because {why}"),
+        })
+    }
 }
 
 /// A part of a script.
@@ -40,6 +69,9 @@ pub enum Part {
     /// Between words, and in comments and the lines after `<<`.
     Gap(char),
     Value(Namespace, Name, Place),
+    /// Before a line after `<<` that has a value: what ends these lines, and
+    /// whether tabs before it count as well. It is not in the script.
+    Line(String, bool),
 }
 
 /// What the scan is inside of. A shell nests them.
@@ -50,8 +82,14 @@ enum In {
     Single,
     /// `$'…'`, where a backslash escapes.
     Dollar,
-    /// `$((…))`, with the brackets that are open.
+    /// `((…))` or `$((…))`, with the brackets that are open.
     Sum(usize),
+    /// `$[…]`, an old way to write `$((…))`, likewise.
+    Square(usize),
+    /// `${…}`.
+    Brace,
+    /// `[[ … ]]`.
+    Test,
 }
 
 #[derive(PartialEq)]
@@ -67,6 +105,8 @@ struct Lines {
     /// `<<-`, which drops the tabs that lines start with.
     tabs: bool,
     place: Place,
+    /// How much was open there.
+    depth: usize,
 }
 
 enum Item {
@@ -77,7 +117,17 @@ enum Item {
 struct Scan {
     items: VecDeque<Item>,
     out: Vec<Part>,
+    /// Why the shell may read the script otherwise.
+    unread: Option<&'static str>,
 }
+
+const BACKTICKS: &str = "elrio can't be sure where its `…` ends; write $(…) instead";
+const HEREDOC: &str = "elrio can't be sure where the lines after << end";
+const CASE: &str = "elrio can't be sure where a $(…) or (…) with a `case` in it ends; \
+                    put the `case` outside of it";
+const QUOTE: &str =
+    "it has a ' in a ${…} between double quotes, which shells read in different ways";
+const OPEN: &str = "it has a quote or bracket that nothing closes, as far as elrio can read it";
 
 impl Scan {
     fn peek(&self, at: usize) -> Option<char> {
@@ -117,7 +167,7 @@ impl Scan {
     }
 
     /// Reads `<<END` and returns what its lines end with.
-    fn lines(&mut self) -> Result<Option<Lines>, TemplateError> {
+    fn lines(&mut self, depth: usize) -> Result<Option<Lines>, TemplateError> {
         self.take(2, Part::Gap);
         let tabs = self.peek(0) == Some('-');
         if tabs {
@@ -156,7 +206,12 @@ impl Scan {
                 None => break,
             }
         }
-        Ok((!end.is_empty()).then_some(Lines { end, tabs, place }))
+        Ok((!end.is_empty()).then_some(Lines {
+            end,
+            tabs,
+            place,
+            depth,
+        }))
     }
 
     /// The rest of the line.
@@ -174,9 +229,28 @@ impl Scan {
         }
     }
 
+    /// Whether a `$` that was just read starts something that the shell works
+    /// out, other than `${name}`.
+    fn is_code(&self) -> bool {
+        let mut at = 1;
+        while self
+            .peek(at)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            at += 1;
+        }
+        match self.peek(0) {
+            Some('{') => self.peek(at) != Some('}'),
+            c => matches!(c, Some('(' | '[')),
+        }
+    }
+
     /// The lines after a `<<END`, its last one included.
     fn body(&mut self, lines: &Lines) -> Result<(), TemplateError> {
+        // After a `$(…)`, whose quotes and words the scan doesn't read here.
+        let mut code = false;
         while !self.items.is_empty() {
+            let start = self.out.len();
             let mut line = Some(String::new());
             let mut dollar = false;
             let mut escaped = false;
@@ -185,9 +259,15 @@ impl Scan {
                     Item::Char(c) => {
                         self.out.push(Part::Gap(c));
                         if c == '\n' {
+                            // The shell joins the two lines first.
+                            if escaped && lines.place == Place::Lines {
+                                self.unread = Some(HEREDOC);
+                            }
                             break;
                         }
-                        dollar = c == '$' && !escaped;
+                        // `$$` is the number of the shell's process.
+                        dollar = c == '$' && !escaped && !dollar;
+                        code |= (dollar && self.is_code()) || (c == '`' && !escaped);
                         escaped = c == '\\' && !escaped;
                         if let Some(line) = &mut line {
                             line.push(c);
@@ -200,30 +280,56 @@ impl Scan {
                         if lines.place == Place::Lines && escaped {
                             return Err(misplaced(ns, &name, "can't follow a backslash"));
                         }
-                        self.out.push(Part::Value(ns, name, lines.place));
+                        let place = if code { Place::Fixed } else { lines.place };
+                        self.out.push(Part::Value(ns, name, place));
                         (dollar, escaped, line) = (false, false, None);
                     }
                 }
             }
-            let ends = line.is_some_and(|l| {
-                let l = if lines.tabs {
-                    l.trim_start_matches('\t')
-                } else {
-                    &l
-                };
-                l == lines.end
-            });
-            if ends {
-                break;
+            match line {
+                None => {
+                    let line = Part::Line(lines.end.clone(), lines.tabs);
+                    self.out.insert(start, line);
+                }
+                Some(l) if ends(&l, &lines.end, lines.tabs) => return Ok(()),
+                Some(_) => {}
             }
         }
+        self.unread = Some(HEREDOC);
         Ok(())
     }
 }
 
+/// Whether a line is the one that ends the lines after `<<`.
+fn ends(line: &str, end: &str, tabs: bool) -> bool {
+    let line = match tabs {
+        true => line.trim_start_matches('\t'),
+        false => line,
+    };
+    line == end
+}
+
+/// Where a value stands that is directly in the last of `inside`.
+fn place(inside: &[In]) -> Option<Place> {
+    let mut out = inside.iter().rev();
+    let fixed = |i: Option<&In>| matches!(i, Some(In::Sum(_) | In::Square(_) | In::Brace));
+    Some(match out.next() {
+        None | Some(In::Commands(_)) => Place::Word,
+        Some(In::Test) => Place::Test(false),
+        Some(In::Sum(_) | In::Square(_) | In::Brace) => Place::Fixed,
+        Some(In::Dollar) => return None,
+        Some(quotes @ (In::Single | In::Double)) => match (out.next(), quotes) {
+            (i, _) if fixed(i) => Place::Fixed,
+            (_, In::Single) => Place::Single,
+            (Some(In::Test), _) => Place::Test(true),
+            _ => Place::Quoted,
+        },
+    })
+}
+
 /// Whether a character stands between words.
 fn is_gap(c: char) -> bool {
-    c.is_ascii_whitespace() || ";|&()<>".contains(c)
+    " \t\n".contains(c) || ";|&()<>".contains(c)
 }
 
 fn misplaced(ns: Namespace, name: &Name, why: &str) -> TemplateError {
@@ -246,6 +352,7 @@ pub fn parts(script: &str) -> Result<Vec<Part>, TemplateError> {
     let mut s = Scan {
         items,
         out: Vec::new(),
+        unread: None,
     };
     let mut inside = vec![In::Commands(End::Never)];
     let mut coming: Vec<Lines> = Vec::new();
@@ -255,13 +362,11 @@ pub fn parts(script: &str) -> Result<Vec<Part>, TemplateError> {
         let now = inside.last().unwrap_or(&In::Commands(End::Never));
         let c = match item {
             Item::Value(ns, name) => {
-                let place = match now {
-                    _ if dollar => return Err(after_dollar(*ns, name)),
-                    In::Commands(_) => Place::Word,
-                    In::Double => Place::Quoted,
-                    In::Single => Place::Single,
-                    In::Sum(_) => Place::Fixed,
-                    In::Dollar => return Err(misplaced(*ns, name, "can't be in $'…'")),
+                if dollar {
+                    return Err(after_dollar(*ns, name));
+                }
+                let Some(place) = place(&inside) else {
+                    return Err(misplaced(*ns, name, "can't be in $'…'"));
                 };
                 let value = Part::Value(*ns, name.clone(), place);
                 s.items.pop_front();
@@ -271,6 +376,20 @@ pub fn parts(script: &str) -> Result<Vec<Part>, TemplateError> {
             Item::Char(c) => *c,
         };
         let after_dollar = std::mem::replace(&mut dollar, false);
+        let backtick = |i: &In| matches!(i, In::Commands(End::Backtick));
+        let backtick = inside.iter().rposition(backtick);
+        let starts_word = matches!(s.out.last(), None | Some(Part::Gap(_)));
+        // These end a `…` or change what is in it, whatever is around them.
+        if backtick.is_some()
+            && (c == '`' && matches!(now, In::Single | In::Dollar)
+                || c == '\\' && matches!(s.peek(1), Some('$' | '`' | '\\' | '"')))
+        {
+            s.unread = Some(BACKTICKS);
+        }
+        let commands = matches!(now, In::Commands(_));
+        if c == '\n' && coming.iter().any(|l| !commands || l.depth != inside.len()) {
+            s.unread = Some(HEREDOC);
+        }
         // What opens in commands, between double quotes and in a sum alike.
         if !matches!(now, In::Single | In::Dollar) {
             match c {
@@ -278,9 +397,24 @@ pub fn parts(script: &str) -> Result<Vec<Part>, TemplateError> {
                     s.escape()?;
                     continue;
                 }
+                // The number of the shell's process.
+                '$' if s.starts("$$") => {
+                    s.take(2, Part::Char);
+                    continue;
+                }
                 '$' if s.starts("$((") => {
                     s.take(3, Part::Char);
                     inside.push(In::Sum(0));
+                    continue;
+                }
+                '$' if s.starts("$[") => {
+                    s.take(2, Part::Char);
+                    inside.push(In::Square(0));
+                    continue;
+                }
+                '$' if s.starts("${") => {
+                    s.take(2, Part::Char);
+                    inside.push(In::Brace);
                     continue;
                 }
                 '$' if s.starts("$(") => {
@@ -295,9 +429,13 @@ pub fn parts(script: &str) -> Result<Vec<Part>, TemplateError> {
                 }
                 '`' => {
                     s.take(1, Part::Gap);
-                    let open = |i: &In| matches!(i, In::Commands(End::Backtick));
-                    match inside.iter().rposition(open) {
-                        Some(at) => inside.truncate(at),
+                    match backtick {
+                        Some(at) => {
+                            if at + 1 != inside.len() {
+                                s.unread = Some(BACKTICKS);
+                            }
+                            inside.truncate(at);
+                        }
                         None => inside.push(In::Commands(End::Backtick)),
                     }
                     continue;
@@ -310,7 +448,12 @@ pub fn parts(script: &str) -> Result<Vec<Part>, TemplateError> {
                 s.take(1, Part::Mark);
                 inside.pop();
             }
-            In::Dollar if c == '\\' => s.take(2, Part::Char),
+            In::Dollar if c == '\\' => {
+                if s.peek(1) == Some('\'') {
+                    s.unread = Some("only some shells know a \\' in $'…'");
+                }
+                s.take(2, Part::Char);
+            }
             In::Dollar if c == '\'' => {
                 s.take(1, Part::Mark);
                 inside.pop();
@@ -327,13 +470,50 @@ pub fn parts(script: &str) -> Result<Vec<Part>, TemplateError> {
             In::Sum(open) => {
                 let open = match c {
                     '(' => open + 1,
-                    ')' => open.saturating_sub(1),
+                    ')' if *open == 0 => {
+                        s.unread = Some(OPEN);
+                        0
+                    }
+                    ')' => open - 1,
                     _ => *open,
                 };
                 s.take(1, Part::Char);
                 inside.pop();
                 inside.push(In::Sum(open));
             }
+            In::Square(open) => {
+                let open = match c {
+                    '[' => Some(open + 1),
+                    ']' => open.checked_sub(1),
+                    _ => Some(*open),
+                };
+                s.take(1, Part::Char);
+                inside.pop();
+                inside.extend(open.map(In::Square));
+            }
+            In::Brace if c == '}' => {
+                s.take(1, Part::Char);
+                inside.pop();
+            }
+            In::Test if starts_word && s.starts("]]") && s.peek(2).is_none_or(is_gap) => {
+                s.take(2, Part::Char);
+                inside.pop();
+            }
+            In::Brace | In::Test if matches!(c, '\'' | '"') => {
+                let quoted = matches!(inside.iter().nth_back(1), Some(In::Double));
+                if c == '\'' && quoted {
+                    s.unread = Some(QUOTE);
+                }
+                s.take(1, Part::Mark);
+                inside.push(match c {
+                    '"' => In::Double,
+                    _ if after_dollar => In::Dollar,
+                    _ => In::Single,
+                });
+            }
+            In::Brace => s.take(1, Part::Char),
+            In::Test if is_gap(c) => s.take(1, Part::Gap),
+            In::Test => s.take(1, Part::Char),
             In::Commands(end) => match c {
                 '\'' => {
                     s.take(1, Part::Mark);
@@ -342,6 +522,14 @@ pub fn parts(script: &str) -> Result<Vec<Part>, TemplateError> {
                 '"' => {
                     s.take(1, Part::Mark);
                     inside.push(In::Double);
+                }
+                '(' if s.starts("((") => {
+                    s.take(2, Part::Gap);
+                    inside.push(In::Sum(0));
+                }
+                '[' if starts_word && s.starts("[[") && s.peek(2).is_none_or(is_gap) => {
+                    s.take(2, Part::Char);
+                    inside.push(In::Test);
                 }
                 '(' => {
                     s.take(1, Part::Gap);
@@ -355,7 +543,7 @@ pub fn parts(script: &str) -> Result<Vec<Part>, TemplateError> {
                     }
                 }
                 '<' if s.starts("<<<") => s.take(3, Part::Gap),
-                '<' if s.starts("<<") => coming.extend(s.lines()?),
+                '<' if s.starts("<<") => coming.extend(s.lines(inside.len())?),
                 '\n' => {
                     s.take(1, Part::Gap);
                     for lines in std::mem::take(&mut coming) {
@@ -363,12 +551,34 @@ pub fn parts(script: &str) -> Result<Vec<Part>, TemplateError> {
                     }
                 }
                 // A comment, to the end of the line.
-                '#' if matches!(s.out.last(), None | Some(Part::Gap(_))) => {
+                '#' if starts_word => {
+                    if backtick.is_some() {
+                        s.unread = Some(BACKTICKS);
+                    }
                     s.comment();
                 }
                 c if is_gap(c) => s.take(1, Part::Gap),
-                _ => s.take(1, Part::Char),
+                _ => {
+                    let case = starts_word && s.starts("case") && s.peek(4).is_none_or(is_gap);
+                    if case && *end != End::Never {
+                        s.unread = Some(CASE);
+                    }
+                    s.take(1, Part::Char);
+                }
             },
+        }
+    }
+    if s.unread.is_none() && !coming.is_empty() {
+        s.unread = Some(HEREDOC);
+    }
+    if s.unread.is_none() && inside.len() > 1 {
+        s.unread = Some(OPEN);
+    }
+    if let Some(why) = s.unread {
+        for part in &mut s.out {
+            if let Part::Value(_, _, place) = part {
+                *place = Place::Unread(why);
+            }
         }
     }
     Ok(s.out)
@@ -391,10 +601,22 @@ pub(crate) fn fill(
 ) -> Result<(String, String), TemplateError> {
     let mut out = String::new();
     let mut held: Vec<(String, String)> = Vec::new();
-    for part in parts(script)? {
+    // Where a line after `<<` starts, and what would end them.
+    let mut line: Option<(usize, String, bool)> = None;
+    for part in parts(script)?.into_iter().chain([Part::Gap('\n')]) {
         let (ns, name, place) = match part {
             Part::Char(c) | Part::Mark(c) | Part::Gap(c) => {
+                if c == '\n'
+                    && let Some((start, end, tabs)) = line.take()
+                    && ends(&out[start..], &end, tabs)
+                {
+                    return Err(TemplateError::Ends(end));
+                }
                 out.push(c);
+                continue;
+            }
+            Part::Line(end, tabs) => {
+                line = Some((out.len(), end, tabs));
                 continue;
             }
             Part::Value(ns, name, place) => (ns, name, place),
@@ -402,16 +624,14 @@ pub(crate) fn fill(
         let words = words(ns, &name)?;
         let mut stand = Vec::new();
         for (i, word) in words.iter().enumerate() {
-            if is_plain(word) {
+            // In the lines after `<<END`, a value can be END.
+            if is_plain(word) && place != Place::Lines {
                 stand.push(word.clone());
                 continue;
             }
-            if place == Place::Fixed {
-                return Err(misplaced(
-                    ns,
-                    &name,
-                    &format!("is {word:?}, which can't be used in $((…)) or after <<'…'"),
-                ));
+            if matches!(place, Place::Fixed | Place::Unread(_)) {
+                let why = place.refuses().unwrap_or_default();
+                return Err(misplaced(ns, &name, &format!("is {word:?}, which {why}")));
             }
             let variable = match words.len() {
                 1 => format!("elrio_{ns}_{name}"),
@@ -423,7 +643,7 @@ pub(crate) fn fill(
             }
         }
         match place {
-            Place::Word => out.push_str(
+            Place::Word | Place::Test(false) => out.push_str(
                 &stand
                     .iter()
                     .map(|w| format!("\"{w}\""))
@@ -436,6 +656,8 @@ pub(crate) fn fill(
             _ => out.push_str(&stand.join(" ")),
         }
     }
+    // The end of the last line, which was added above.
+    out.pop();
     let held = held.iter().map(|(v, word)| format!("{v}='{word}'; "));
     Ok((held.collect(), out))
 }

@@ -410,8 +410,8 @@ fn options_are_words_of_their_own() {
     let list = |l: &[&str]| ParamValue::List(l.iter().map(|s| (*s).to_owned()).collect());
     assert_eq!(params(""), list(&[]));
     assert_eq!(
-        params("--gzip  --name 'a b' -n\"5'\" $(id)"),
-        list(&["--gzip", "--name", "a b", "-n5'", "$(id)"])
+        params("--gzip  --name 'a b' -n\"5'\" *"),
+        list(&["--gzip", "--name", "a b", "-n5'", "*"])
     );
     let err = plan(&spec, json!({ "extra": "--a 'b" }), &[]).unwrap_err();
     assert!(err.contains("extra has a ' that nothing closes"), "{err}");

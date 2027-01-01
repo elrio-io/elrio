@@ -34,8 +34,8 @@ means:
   identity. Old runs and their files stay as they are.
 - A param that holds several options as one text, such as `"--gzip --fastqc"`, no longer works. Write
   them in the command, or as a list: `["--gzip", "--fastqc"]`.
-- elrio refuses a pipeline that has text from a samplesheet in single quotes, and says how to
-  write it.
+- elrio refuses a pipeline that has text from a samplesheet in single quotes, `[[ … ]]` or another
+  place where it could be read as code, and says how to write it.
 
 **Update the `elrio-install` role when an admin has time.** This upgrade works without it, but a
 later one may need the role's new permission. Someone with admin rights runs [step 1 of the AWS

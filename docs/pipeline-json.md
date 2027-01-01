@@ -165,12 +165,18 @@ they are in the samplesheet, and the command needs no quotes.
   as a list. An empty text is still an argument, and an empty list is none.
 - **A value can't start with `-` and a letter** if it comes from a samplesheet or a setting,
   because the program could take it as an option. `--label={row.label}` is fine with any value.
-- **In single quotes, only some values work:** numbers, yes and no, a choice, `{key}`, a column with
-  `accepts`, and what `pipeline.json` says itself. Code for a program such as awk is usually in
-  single quotes, and awk would run any other text as code. Give it to awk as an argument:
-  `awk -v label={row.label} '{{ print label, $1 }}'`.
-- **In double quotes that are code for another program,** as in `python -c "…"`, elrio can't protect
-  you: that program reads the value as code. Give it as an argument there too.
+- **In some places, only some values work:** numbers, yes and no, a choice, `{key}`, a column with
+  `accepts`, and what `pipeline.json` says itself. These places are single quotes, `[[ … ]]`,
+  `((…))`, `${{…}}` and the lines after `<<'END'`. Other text could be read as code there, so elrio
+  refuses the pipeline when you add it, and says what to change. To compare text, write
+  `[ {row.label} = control ]`. To use it in awk, put it in a variable:
+  `LABEL={row.label} awk '{{ print ENVIRON["LABEL"], $1 }}'`.
+- **elrio can't protect code that you write for another program** in double quotes or after `<<END`,
+  as in `python -c "…"`, `python - <<END` or `eval "…"`. That program reads the value as code. Give it
+  as an argument there too: `python script.py {row.label}`.
+- **In a script, text from outside the pipeline can't have `$(`, `${` or a backtick,** because bash
+  runs these where a script counts with a value. elrio says so before the run starts.
+  In a command written as a list, they are fine.
 
 ### Inputs of a step
 

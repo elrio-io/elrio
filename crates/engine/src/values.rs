@@ -12,7 +12,7 @@ use core_types::spec::{
     CommandTemplate, OutputDecl, ParamValue, SettingType, Spec, SpecStep, StepInput, TableRef,
     VariantCase,
 };
-use core_types::template::{Namespace, Segment, TemplateError, parse};
+use core_types::template::{self, Namespace, Segment, TemplateError, parse};
 use core_types::{Key, Name};
 
 use crate::resolve::replace;
@@ -53,6 +53,15 @@ pub(crate) fn split(text: &str) -> Result<Vec<String>, String> {
     }
     out.extend(word);
     Ok(out)
+}
+
+/// Refuses text from outside the pipeline that a script can't be given
+/// ([`core_types::template::no_code`]).
+pub(crate) fn no_code(script: bool, text: &str) -> Result<(), String> {
+    match script {
+        true => template::no_code(text).map_err(|e| e.to_string()),
+        false => Ok(()),
+    }
 }
 
 /// The texts of a command.
@@ -114,6 +123,7 @@ pub(crate) fn no_option(
     params: &BTreeMap<Name, ParamValue>,
     chosen: &BTreeSet<Name>,
 ) -> Result<(), String> {
+    let is_script = matches!(command, CommandTemplate::Script(_));
     let scripts: Vec<Vec<Part>> = match command {
         CommandTemplate::Script(s) => vec![parts(s).map_err(|e| e.to_string())?],
         CommandTemplate::Argv(words) => {
@@ -136,9 +146,14 @@ pub(crate) fn no_option(
         // Whether a value has started in this word, and whether one is why
         // it starts as it does.
         let (mut value, mut outside) = (false, false);
+        // Values with nothing in between, which can be code only together.
+        let mut joined = String::new();
         for part in script.iter().chain(&[Part::Gap(' ')]) {
+            if !matches!(part, Part::Value(..) | Part::Mark(_)) {
+                joined.clear();
+            }
             let text = match part {
-                Part::Mark(_) => continue,
+                Part::Mark(_) | Part::Line(..) => continue,
                 Part::Gap(_) | Part::Value(_, _, Place::Lines) => {
                     if outside && is_option(&word) {
                         return Err(option_message(&word));
@@ -152,16 +167,39 @@ pub(crate) fn no_option(
                     c.to_string()
                 }
                 Part::Value(ns, name, _) => {
-                    let text = match params.get(name).filter(|_| *ns == Namespace::Params) {
-                        // Each item is a word of its own, which the pipeline
-                        // or a setting of options says.
-                        Some(ParamValue::List(_)) | None => "x".to_owned(),
-                        Some(v) => v.render(),
+                    value |= *ns != Namespace::Inputs;
+                    let words = match (ns, params.get(name)) {
+                        (Namespace::Params, Some(v)) => v.words(),
+                        // An optional one that isn't there is nothing.
+                        (Namespace::Inputs, _) => vec![String::new()],
+                        _ => vec!["x".to_owned()],
                     };
-                    // A value that is a dash, and what comes after it.
-                    let part = chosen.contains(name) || !is_option(&text);
-                    outside |= word.is_empty() && !text.is_empty() && part;
-                    value = true;
+                    if *ns == Namespace::Params {
+                        let first = joined.is_empty();
+                        joined.push_str(&words.join(" "));
+                        // Each on its own was checked before.
+                        no_code(is_script && !first, &joined)?;
+                    }
+                    let last = words.len().saturating_sub(1);
+                    let mut text = String::new();
+                    for (i, w) in words.into_iter().enumerate() {
+                        // A value that is a dash, and what comes after it.
+                        // Each item of a list is its own word, which the
+                        // pipeline or a setting of options says.
+                        let list = matches!(params.get(name), Some(ParamValue::List(_)));
+                        let from = (chosen.contains(name) && !list) || !is_option(&w);
+                        outside |= word.is_empty() && !w.is_empty() && from;
+                        if i < last {
+                            word.push_str(&w);
+                            if outside && is_option(&word) {
+                                return Err(option_message(&word));
+                            }
+                            word.clear();
+                            outside = false;
+                        } else {
+                            text = w;
+                        }
+                    }
                     text
                 }
             };
@@ -328,13 +366,12 @@ fn check(
         if of == Holds::Known {
             let own = params.get(&name).filter(|_| ns == Namespace::Params);
             if let Some(ParamValue::Str(text)) = own
-                && place == Place::Fixed
+                && matches!(place, Place::Fixed | Place::Unread(_))
                 && !text.contains('{')
                 && !is_plain(text)
             {
-                return Err(format!(
-                    "{{params.{name}}} is {text:?}, so it can't be in $((…)) or after <<'…'"
-                ));
+                let why = place.refuses().unwrap_or_default();
+                return Err(format!("{{params.{name}}} is {text:?}, so it {why}"));
             }
             continue;
         }
@@ -343,18 +380,16 @@ fn check(
             _ => "any text",
         };
         let name = said(ns, &name);
-        match place {
-            Place::Single => {
-                return Err(format!(
-                    "{{{name}}} can hold {what}, so it can't be in single quotes, where a program such as awk would read it as code. Give it to the program as an argument, such as `awk -v x={{{name}}} '… x …'`"
-                ));
-            }
-            Place::Fixed => {
-                return Err(format!(
-                    "{{{name}}} can hold {what}, so it can't be in $((…)) or after <<'…'"
-                ));
-            }
-            _ => {}
+        if let Some(why) = place.refuses() {
+            let hint = match place {
+                Place::Single => {
+                    format!(
+                        ". awk can read it from a variable: `X={{{name}}} awk '… ENVIRON[\"X\"] …'`"
+                    )
+                }
+                _ => String::new(),
+            };
+            return Err(format!("{{{name}}} can hold {what}, so it {why}{hint}"));
         }
     }
     Ok(())

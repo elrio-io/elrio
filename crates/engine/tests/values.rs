@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 /// What people call samples and variants, and what a shell would do with it
 /// as part of a script.
-const TEXTS: [&str; 12] = [
+const TEXTS: [&str; 13] = [
     "day 3",
     "#3",
     "c.76A>T",
@@ -27,9 +27,10 @@ const TEXTS: [&str; 12] = [
     "5'UTR",
     "Control (24 h)",
     "R&D; \"b\" | c",
-    "$(echo no)",
-    "`echo no`",
+    "a  *  b; echo no",
     "$HOME {key} \\",
+    "C:\\new",
+    "END",
     "",
     "-0.5",
 ];
@@ -140,8 +141,16 @@ async fn a_samplesheets_text_is_one_argument_whatever_it_contains() {
         "command": { "argv": ["sh", "-c", "printf '<%s>' \"$2\" > \"$1\"", "sh", "{outputs.out}", "{row.label}"] },
         "outputs": { "out": { "path": "out.txt" } }
     });
+    let mut lines = step("x");
+    lines["command"]["script"] =
+        json!("cat <<END > {outputs.out}\n{row.label}\n{key} \"{row.label}\"\nEND\n");
+    let mut awk = step("x");
+    awk["command"]["script"] = json!(
+        "echo x | LABEL={row.label} awk '{{ print $1, ENVIRON[\"LABEL\"] }}' > {outputs.out}"
+    );
     let spec = pipeline(json!({
         "row": step("--l {row.label} \"a {row.label}\" --min 20"),
+        "lines": lines, "awk": awk,
         "param": param, "made": made, "later": later, "named": named, "argv": argv
     }));
     let r = env.run(&spec, &json!({})).await;
@@ -149,6 +158,8 @@ async fn a_samplesheets_text_is_one_argument_whatever_it_contains() {
         let got = |step: &str| env.output(&r, &format!("{step}[S{i}]"));
         assert_eq!(got("row"), format!("<--l><{t}><a {t}><--min><20>"));
         assert_eq!(got("param"), format!("<--l={t}><--min><20>"));
+        assert_eq!(got("lines"), format!("{t}\nS{i} \"{t}\"\n"));
+        assert_eq!(got("awk"), format!("x {t}\n"));
         assert_eq!(got("later"), format!("<{t}><S{i}>"));
         assert_eq!(got("argv"), format!("<{t}>"));
         assert_eq!(got("named"), format!("<in/reads S{i}/0'b.txt><reads>"));
@@ -169,11 +180,11 @@ async fn a_list_and_options_are_an_argument_for_each_word() {
     });
     let r = env.run(&spec, &json!({})).await;
     assert_eq!(env.output(&r, "s[S0]"), "<chr 1><c.76A>T><5'UTR><x4>");
-    let chosen = json!({ "extra": "--gzip --name 'a b' $(id)", "label": "" });
+    let chosen = json!({ "extra": "--gzip --name 'a b' *", "label": "" });
     let r = env.run(&spec, &chosen).await;
     assert_eq!(
         env.output(&r, "s[S0]"),
-        "<chr 1><c.76A>T><--gzip><--name><a b><$(id)><><x4>"
+        "<chr 1><c.76A>T><--gzip><--name><a b><*><><x4>"
     );
 }
 
@@ -194,6 +205,8 @@ async fn a_samplesheets_text_cannot_be_an_option() {
         ("", "{row.label}-Ix", json!({})),
         ("-", "{row.label}{key}", json!({})),
         ("x", "{params.p}-{row.label}", json!({ "p": "" })),
+        ("--exec=x", "{params.p}{row.label}", json!({ "p": [] })),
+        ("Ix", "{params.p}{row.label}", json!({ "p": ["a", "-"] })),
     ] {
         let why = refused(label, args, params).unwrap_or_default();
         assert!(
@@ -246,7 +259,7 @@ fn text_is_refused_where_it_cannot_be_an_argument() {
         (
             "$(( {row.label} ))",
             json!({}),
-            "{row.label} can hold any text, so it can't be in $((…))",
+            "{row.label} can hold any text, so it can't be in ((…))",
         ),
         (
             "<<'E'\n{row.label}\nE\n",
@@ -269,6 +282,38 @@ fn text_is_refused_where_it_cannot_be_an_argument() {
             json!({ "p": "-a {settings.extra}" }),
             "{settings.extra} holds options",
         ),
+        ("[[ {row.label} -gt 5 ]]", json!({}), "can't be in [[ … ]]"),
+        (
+            "$([[ \"{row.label}\" == a ]])",
+            json!({}),
+            "can't be in [[ … ]]",
+        ),
+        ("; (( {row.label} > 5 ))", json!({}), "can't be in ((…))"),
+        ("$[ {row.label} ]", json!({}), "can't be in ((…))"),
+        (
+            "${{v:-{row.label}}}",
+            json!({}),
+            "can't be in ((…)) or ${…}",
+        ),
+        ("\"${{v:-\"{row.label}\"}}\"", json!({}), "or ${…}"),
+        (
+            "<<END\n$(echo {row.label})\nEND\n",
+            json!({}),
+            "after a $(…) in the lines after <<",
+        ),
+        (
+            "\"$(case x in x) echo {row.label};; esac)\"",
+            json!({}),
+            "put the `case` outside of it",
+        ),
+        ("`echo \\\\ {row.label}`", json!({}), "write $(…) instead"),
+        ("\"${{v%'a'}}\" {row.label}", json!({}), "a ' in a ${…}"),
+        (
+            "<<END \"\n\" {row.label}\nEND\n",
+            json!({}),
+            "lines after << end",
+        ),
+        ("{row.label} \"", json!({}), "nothing closes"),
     ] {
         let got = wrong(args, params);
         assert!(got.contains(why), "{args}: {got:?}");
@@ -282,7 +327,81 @@ fn text_is_refused_where_it_cannot_be_an_argument() {
         ("$(( {settings.size} + {params.n} ))", json!({ "n": 3 })),
         ("{params.p}", json!({ "p": "{settings.extra}" })),
         ("\"$(echo {row.label})\"", json!({})),
+        ("; [ {row.label} = a ]", json!({})),
+        ("[[ {key} == a && {settings.size} -gt 5 ]]", json!({})),
+        ("\"${{v:-a}}\" {row.label} `echo {row.label}`", json!({})),
+        ("<<END\n${{v}} $v {row.label}\nEND\n", json!({})),
+        (
+            "; case {row.label} in a) echo {row.label};; esac",
+            json!({}),
+        ),
     ] {
         assert_eq!(wrong(args, params), "", "{args}");
     }
+}
+
+#[tokio::test]
+async fn some_marks_are_refused_in_a_script_but_not_in_a_list_of_arguments() {
+    let env = Env::new().await;
+    let lock = |label: &str, s: Value| {
+        env.write("samples.csv", &sheet(&[label]));
+        env.lock(&pipeline(json!({ "s": s })), &json!({})).err()
+    };
+    for label in ["$(x)", "${x}", "`x`"] {
+        let mut param = step("{params.p}");
+        param["params"] = json!({ "p": "a {row.label}" });
+        let mut list = step("{params.p}");
+        list["params"] = json!({ "p": ["{row.label}"] });
+        for s in [step("{row.label}"), param, list] {
+            let why = lock(label, s).unwrap_or_default();
+            assert!(why.contains("has $(, ${ or a backtick"), "{why:?}");
+        }
+        let mut argv = step("");
+        argv["command"] = json!({ "argv": ["t", "{row.label}"] });
+        assert_eq!(lock(label, argv), None);
+    }
+    // The pipeline's own text, and regular expressions.
+    let mut own = step("{params.p} {row.label}");
+    own["params"] = json!({ "p": "$(x)" });
+    assert_eq!(lock("[ACGT]+$|^(a)$", own), None);
+    // A value made of two.
+    let mut two = step("{params.p}{row.label}");
+    two["params"] = json!({ "p": "$" });
+    assert!(lock("(x)", two).is_some());
+    let spec = json!({
+        "scheme": 1,
+        "settings": { "t": { "type": "text" }, "o": { "type": "options", "default": "" } },
+        "steps": { "s": {
+            "env": { "process": {} },
+            "params": { "p": "a {settings.t}" },
+            "command": { "script": "echo {params.p} {settings.o} > {outputs.out}" },
+            "outputs": { "out": { "path": "out.txt" } }
+        } }
+    });
+    assert!(env.lock(&spec, &json!({ "t": "$(x)" })).is_err());
+    assert!(
+        env.lock(&spec, &json!({ "t": "x", "o": "--a '`x`'" }))
+            .is_err()
+    );
+    assert!(env.lock(&spec, &json!({ "t": "x", "o": "--a" })).is_ok());
+}
+
+#[tokio::test]
+async fn a_value_that_no_command_can_take_is_refused() {
+    let env = Env::new().await;
+    env.write("samples.csv", &sheet(&["a\0b"]));
+    let why = env.lock(&pipeline(json!({ "s": step("{row.label}") })), &json!({}));
+    assert!(why.unwrap_err().contains("no command can take"));
+}
+
+#[tokio::test]
+async fn a_sample_named_like_the_word_that_ends_the_lines_is_noticed() {
+    let env = Env::new().await;
+    env.write("samples.csv", "sample,reads\nEND,a b.txt\n");
+    let mut s = step("x");
+    s["command"]["script"] = json!("cat <<'END' > {outputs.out}\n{key}\nEND\n");
+    let lock = env.lock(&pipeline(json!({ "s": s })), &json!({})).unwrap();
+    let r = env.engine.run(&lock, CancellationToken::new()).await;
+    let failed = r.is_err() || r.is_ok_and(|r| r.status == RunStatus::Failed);
+    assert!(failed);
 }

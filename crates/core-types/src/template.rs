@@ -50,6 +50,22 @@ pub enum TemplateError {
     Undeclared(String),
     #[error("`{{{0}}}` {1}")]
     Misplaced(String, String),
+    #[error(
+        "a value makes the line {0:?}, which ends the lines after <<; choose another word there"
+    )]
+    Ends(String),
+    #[error("{0:?} has $(, ${{ or a backtick, which bash can run where a script counts with it")]
+    Runs(String),
+}
+
+/// Refuses `$(`, `${` and backticks in a value. Bash reads a variable as code
+/// where a script counts with it, as in `(( n > 5 ))`, and which scripts do so
+/// can't be found by reading them.
+pub fn no_code(value: &str) -> Result<(), TemplateError> {
+    match ["$(", "${", "`"].iter().any(|m| value.contains(m)) {
+        true => Err(TemplateError::Runs(value.to_owned())),
+        false => Ok(()),
+    }
 }
 
 /// Parses one template string.
@@ -186,6 +202,15 @@ pub fn render(cmd: &CommandTemplate, ctx: RenderContext<'_>) -> Result<Rendered,
     let argv = match cmd {
         CommandTemplate::Argv(argv) => argv,
         CommandTemplate::Script(s) => {
+            // File names can come from whoever starts a run. Params are
+            // checked before, because the pipeline's own text may have these.
+            let words = |ns: Namespace, n: &Name| {
+                let words = words(ns, n)?;
+                if ns != Namespace::Params {
+                    words.iter().try_for_each(|w| no_code(w))?;
+                }
+                Ok(words)
+            };
             let (values, script) = crate::script::fill(s, words)?;
             return Ok(Rendered::Script { values, script });
         }
@@ -412,8 +437,8 @@ mod tests {
             ("echo \\{params.x}", "backslash"),
             ("echo $'{params.x}'", "$'"),
             ("cat <<{params.x}", "<<"),
-            ("echo $(( {params.x} ))", "$(("),
-            ("cat <<\\END\n{params.x}\nEND", "$(("),
+            ("echo $(( {params.x} ))", "can't be in ((…))"),
+            ("cat <<\\END\n{params.x}\nEND", "after <<"),
         ] {
             let params = [(n("x"), ParamValue::Str("a b".into()))].into();
             let ctx = RenderContext {
@@ -426,9 +451,10 @@ mod tests {
         }
     }
 
-    /// Even where the scan reads a script wrongly, no shell runs a value.
+    /// Whatever a script looks like, a value is either refused or one argument.
     #[test]
-    fn no_script_runs_a_value() {
+    fn a_value_changes_nothing_else_in_any_script() {
+        use crate::script::{Part, parts};
         use proptest::test_runner::{Config, TestRunner};
         let pieces = [
             "{params.x}",
@@ -463,6 +489,18 @@ mod tests {
             "; fi",
             "{{ ",
             "; }}",
+            "[[ ",
+            " ]]",
+            " -gt 5",
+            "((",
+            "$[",
+            "]",
+            "$(case a in a) ",
+            "cat ",
+            "cat <<E\n",
+            "\nE\n",
+            "printf '<%s>' ",
+            "printf '<%s>' ",
         ];
         let values = [
             "$(: > ran)",
@@ -470,9 +508,13 @@ mod tests {
             "';: > ran;'",
             "\";: > ran;\"",
             "\n: > ran\n",
-            "a[$(: > ran)]",
+            "PATH[$(: > ran)]",
+            "a  *  b",
+            "E",
+            "#3",
         ];
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("file"), "").unwrap();
         let cases = std::env::var("ELRIO_TEST_SCRIPTS").map_or(300, |n| n.parse().unwrap());
         let shell = std::env::var("ELRIO_TEST_SHELL").unwrap_or_else(|_| "/bin/sh".into());
         let mut runner = TestRunner::new(Config {
@@ -482,25 +524,43 @@ mod tests {
         let script = proptest::collection::vec(proptest::sample::select(pieces.to_vec()), 1..12);
         let value = proptest::sample::select(values.to_vec());
         let tried = runner.run(&(script, value), |(script, value)| {
-            let params = [(n("x"), ParamValue::Str(value.into()))].into();
-            let ctx = RenderContext {
-                params: &params,
-                inputs: &BTreeMap::new(),
-                outputs: &BTreeMap::new(),
-            };
-            let cmd = CommandTemplate::Script(script.concat());
+            let script = script.concat();
             // Refused, which is as good.
-            let Ok(Rendered::Script { values, script }) = render(&cmd, ctx) else {
+            let refused = |p: &Part| matches!(p, Part::Value(_, _, p) if p.refuses().is_some());
+            if parts(&script).is_ok_and(|all| all.iter().any(refused)) {
                 return Ok(());
+            }
+            let run = |value: &str| {
+                let params = [(n("x"), ParamValue::Str(value.into()))].into();
+                let ctx = RenderContext {
+                    params: &params,
+                    inputs: &BTreeMap::new(),
+                    outputs: &BTreeMap::new(),
+                };
+                let cmd = CommandTemplate::Script(script.clone());
+                let Ok(Rendered::Script { values, script }) = render(&cmd, ctx) else {
+                    return None;
+                };
+                let out = std::process::Command::new(&shell)
+                    .args(["-c", &format!("{values}{script}")])
+                    .current_dir(dir.path())
+                    .env("PATH", "/usr/bin:/bin")
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .unwrap();
+                Some(String::from_utf8_lossy(&out.stdout).into_owned())
             };
-            let _ = std::process::Command::new(&shell)
-                .args(["-c", &format!("{values}{script}")])
-                .current_dir(dir.path())
-                .env("PATH", "")
-                .output()
-                .unwrap();
+            let got = run(value);
             let ran = std::fs::remove_file(dir.path().join("ran")).is_ok();
             proptest::prop_assert!(!ran, "{}", script);
+            // Apart from the value, the script does what it does with any other.
+            // `$$` is another number each time.
+            if let (Some(got), Some(other)) = (got, run("zq"))
+                && !script.contains("$$")
+                && !value.contains(['>', '\n'])
+            {
+                proptest::prop_assert_eq!(got, other.replace("zq", value), "{}", script);
+            }
             Ok(())
         });
         tried.unwrap();

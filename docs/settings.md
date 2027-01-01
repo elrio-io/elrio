@@ -30,7 +30,7 @@ Add this to `pipeline.json`, above `steps`:
 |---|---|---|
 | `choice` | One of the values that you list | `choices`, such as `["narrow", "broad"]` |
 | `number` | A whole number | `min` and `max`, if you want limits |
-| `text` | Any text on one line, such as `HLA-A*02:01` or `Control (24 h)` | |
+| `text` | Text on one line, such as `HLA-A*02:01` or `Control (24 h)` | |
 | `yes_no` | Yes or no | |
 | `options` | Options for a program, such as `--gzip --name 'a b'` | |
 
