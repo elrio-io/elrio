@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 /// A bucket: its region, the access key it answers, and its files.
 #[derive(Debug, Clone)]
@@ -27,20 +28,31 @@ pub struct S3StandIn {
 impl S3StandIn {
     /// Answers until the test ends.
     pub fn start(buckets: BTreeMap<&'static str, Bucket>) -> Self {
+        Self::start_busy(buckets, 0)
+    }
+
+    /// The first `busy` times it is asked where a bucket is, it says to slow
+    /// down instead, as S3 does now and then.
+    pub fn start_busy(buckets: BTreeMap<&'static str, Bucket>, busy: usize) -> Self {
+        let busy = Arc::new(AtomicUsize::new(busy));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let buckets = Arc::new(buckets);
         std::thread::spawn(move || {
             for socket in listener.incoming().map_while(Result::ok) {
-                let buckets = Arc::clone(&buckets);
-                std::thread::spawn(move || answer(socket, &buckets));
+                let (buckets, busy) = (Arc::clone(&buckets), Arc::clone(&busy));
+                std::thread::spawn(move || answer(socket, &buckets, &busy));
             }
         });
         Self { address }
     }
 }
 
-fn answer(mut socket: TcpStream, buckets: &BTreeMap<&'static str, Bucket>) -> Option<()> {
+fn answer(
+    mut socket: TcpStream,
+    buckets: &BTreeMap<&'static str, Bucket>,
+    busy: &AtomicUsize,
+) -> Option<()> {
     let mut lines = BufReader::new(socket.try_clone().ok()?).lines();
     let first = lines.next()?.ok()?;
     let mut login = None;
@@ -50,6 +62,11 @@ fn answer(mut socket: TcpStream, buckets: &BTreeMap<&'static str, Bucket>) -> Op
             let mut parts = c.split('/').map(str::to_owned);
             login = Some((parts.next()?, parts.nth(1)?));
         }
+    }
+    let one_less = |n: usize| n.checked_sub(1);
+    if login.is_none() && busy.try_update(SeqCst, SeqCst, one_less).is_ok() {
+        let slow = "HTTP/1.1 503 Slow Down\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        return socket.write_all(slow.as_bytes()).ok();
     }
     let mut words = first.split(' ');
     let (method, target) = (words.next()?, words.next()?);

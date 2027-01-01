@@ -4763,13 +4763,19 @@ async fn only_an_admin_sets_a_project_to_clean_up_its_runs() {
 /// The team's buckets: `lab-data`, in another region than elrio, and
 /// `payroll`, which elrio's login may not read.
 fn team_buckets() -> testkit::s3_stand_in::S3StandIn {
+    busy_team_buckets(0)
+}
+
+/// [`team_buckets`], whose S3 is too busy to say where a bucket is the first
+/// `busy` times.
+fn busy_team_buckets(busy: usize) -> testkit::s3_stand_in::S3StandIn {
     use testkit::s3_stand_in::{Bucket, S3StandIn};
     let bucket = |key, files: &[(&'static str, &'static str)]| Bucket {
         region: "eu-west-1",
         key,
         files: files.iter().copied().collect(),
     };
-    S3StandIn::start(
+    S3StandIn::start_busy(
         [
             (
                 "lab-data",
@@ -4785,6 +4791,7 @@ fn team_buckets() -> testkit::s3_stand_in::S3StandIn {
             ("payroll", bucket("SOMEONE", &[("pay.csv", "a\n")])),
         ]
         .into(),
+        busy,
     )
 }
 
@@ -5104,4 +5111,27 @@ async fn on_a_laptop_elrio_uses_the_aws_command_lines_login() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["files"][0]["name"], "header.txt");
+}
+
+#[tokio::test]
+async fn a_bucket_opens_even_if_s3_is_too_busy_at_first_to_say_where_it_is() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = two_projects();
+    sb.ok(&["buckets", "connect", "s3://lab-data/atlas/", "--everyone"]);
+    let look = "/api/v1/folders?location=s3://lab-data/atlas/";
+    // Busy for a moment: nobody notices.
+    let s3 = busy_team_buckets(2);
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let sam = log_in(&server, "sam@example.com").await;
+    let (status, body) = get(&server, Some(&sam), look).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    drop(server);
+    // Busy for longer than elrio waits: the next look finds it.
+    let s3 = busy_team_buckets(5);
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let sam = log_in(&server, "sam@example.com").await;
+    let (status, body) = get(&server, Some(&sam), look).await;
+    assert!(!status.is_success(), "{body}");
+    let (status, body) = get(&server, Some(&sam), look).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

@@ -14,6 +14,7 @@ use object_store::path::Path as ObjPath;
 use object_store::{GetOptions, ObjectStore, ObjectStoreExt};
 use tokio::io::AsyncWriteExt;
 
+use crate::login::Region;
 use crate::{CasError, Result};
 
 /// S3 clients per bucket, configured from the standard `AWS_*` variables.
@@ -171,7 +172,8 @@ impl S3Sources {
         }
         let mut builder = crate::s3::builder(bucket);
         // A bucket answers only in its own region.
-        if let Some(region) = crate::login::region_of(bucket, &crate::s3::client_options()).await {
+        let region = crate::login::region_of(bucket, &crate::s3::client_options()).await;
+        if let Region::Is(region) = &region {
             builder = builder.with_region(region);
         }
         let store: Arc<dyn ObjectStore> = Arc::new(
@@ -179,6 +181,10 @@ impl S3Sources {
                 .build()
                 .map_err(|e| CasError::Config(crate::chain(&e)))?,
         );
+        // It may be for the wrong region, so the next file asks again.
+        if region == Region::NoAnswer {
+            return Ok(store);
+        }
         Ok(clients()?.entry(bucket.to_owned()).or_insert(store).clone())
     }
 

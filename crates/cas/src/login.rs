@@ -91,24 +91,63 @@ impl CredentialProvider for CommandLineLogin {
 /// The regions S3 named, by bucket. A bucket never moves.
 static REGIONS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
+/// How long to wait before asking again where a bucket is.
+const AGAIN_AFTER: [Duration; 3] = [
+    Duration::from_millis(200),
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+];
+
+/// What S3 says of where a bucket is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Region {
+    Is(String),
+    /// It answered without naming one, as some stand-ins for S3 do.
+    NotSaid,
+    /// It did not answer, or not now: ask again next time.
+    NoAnswer,
+}
+
 /// The region `bucket` is in, asked of S3, which says so to anyone, even
-/// when it refuses them the bucket. `None` if it does not say.
-pub(crate) async fn region_of(bucket: &str, options: &ClientOptions) -> Option<String> {
+/// when it refuses them the bucket.
+pub(crate) async fn region_of(bucket: &str, options: &ClientOptions) -> Region {
+    let mut waits = AGAIN_AFTER.into_iter();
+    loop {
+        match ask_region(bucket, options).await {
+            Region::NoAnswer => match waits.next() {
+                Some(wait) => tokio::time::sleep(wait).await,
+                None => return Region::NoAnswer,
+            },
+            said => return said,
+        }
+    }
+}
+
+async fn ask_region(bucket: &str, options: &ClientOptions) -> Region {
     let known = || REGIONS.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(region) = known().get(bucket) {
-        return Some(region.clone());
+        return Region::Is(region.clone());
     }
     let endpoint = ["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL", "AWS_ENDPOINT"]
         .into_iter()
         .find_map(|v| std::env::var(v).ok().filter(|v| !v.is_empty()))
         .unwrap_or_else(|| "https://s3.amazonaws.com".into());
     let request = http::Request::head(format!("{}/{bucket}", endpoint.trim_end_matches('/')))
-        .body(Vec::new().into())
-        .ok()?;
+        .body(Vec::new().into());
+    let (Ok(request), Ok(client)) = (request, ReqwestConnector::default().connect(options)) else {
+        return Region::NotSaid;
+    };
     let request: HttpRequest = request;
-    let client = ReqwestConnector::default().connect(options).ok()?;
-    let answer = client.execute(request).await.ok()?;
-    let region = answer.headers().get(REGION_HEADER)?.to_str().ok()?;
-    known().insert(bucket.to_owned(), region.to_owned());
-    Some(region.to_owned())
+    let Ok(answer) = client.execute(request).await else {
+        return Region::NoAnswer;
+    };
+    let named = answer.headers().get(REGION_HEADER);
+    if let Some(region) = named.and_then(|r| r.to_str().ok()) {
+        known().insert(bucket.to_owned(), region.to_owned());
+        return Region::Is(region.to_owned());
+    }
+    match answer.status() {
+        s if s.is_server_error() || s == http::StatusCode::TOO_MANY_REQUESTS => Region::NoAnswer,
+        _ => Region::NotSaid,
+    }
 }
