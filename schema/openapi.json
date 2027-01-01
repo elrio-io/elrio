@@ -147,6 +147,11 @@
             "type": "string"
           },
           {
+            "const": "manage-project",
+            "description": "Change who is in a project, its S3 folders, and when its runs are\ncleaned up by themselves (ARCHITECTURE.md §18).",
+            "type": "string"
+          },
+          {
             "const": "sign-off",
             "description": "Sign a run off within its analysis: accept it, reject it, mark it\nsuperseded, or clear its verdict (ARCHITECTURE.md §18).",
             "type": "string"
@@ -10877,7 +10882,7 @@
             "description": "The error, in plain words"
           }
         },
-        "summary": "With --allow-launch, for an admin (manage-accounts): cleans up the project's runs this many days after they succeed, or only by hand (§16.9)"
+        "summary": "With --allow-launch, for an admin (manage-project): cleans up the project's runs this many days after they succeed, or only by hand (§16.9)"
       }
     },
     "/api/v1/projects/{key}/folders": {
@@ -11016,7 +11021,7 @@
             "description": "The error, in plain words"
           }
         },
-        "summary": "With --allow-launch, for an admin (manage-accounts): closes an S3 folder to everyone but the project's members and admins. Refused if it overlaps another project's"
+        "summary": "With --allow-launch, for an admin (manage-project): closes an S3 folder to everyone but the project's members and admins. Refused if it overlaps another project's"
       }
     },
     "/api/v1/projects/{key}/folders/remove": {
@@ -11105,7 +11110,7 @@
             "description": "The error, in plain words"
           }
         },
-        "summary": "With --allow-launch, for an admin (manage-accounts): opens a project's S3 folder again to anyone who may start runs"
+        "summary": "With --allow-launch, for an admin (manage-project): opens a project's S3 folder again to anyone who may start runs"
       }
     },
     "/api/v1/projects/{key}/members": {
@@ -11244,7 +11249,7 @@
             "description": "The error, in plain words"
           }
         },
-        "summary": "With --allow-launch, for an admin (manage-accounts): lets an account, by number or email, see the project's runs"
+        "summary": "With --allow-launch, for an admin (manage-project): lets an account, by number or email, see the project's runs"
       }
     },
     "/api/v1/projects/{key}/members/{account}/remove": {
@@ -11332,7 +11337,7 @@
             "description": "The error, in plain words"
           }
         },
-        "summary": "With --allow-launch, for an admin (manage-accounts): stops an account seeing the project's runs"
+        "summary": "With --allow-launch, for an admin (manage-project): stops an account seeing the project's runs"
       }
     },
     "/api/v1/requests": {

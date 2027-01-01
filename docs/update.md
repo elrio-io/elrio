@@ -17,6 +17,10 @@ If you run your own Postgres, elrio stops after an update and asks you to run
 
 ## From 0.4.0 or older to a newer version
 
+**Before you upgrade AWS, update elrio on your own computer.** With 0.4.0 the upgrade itself goes
+through, but the command doesn't understand the newer server's answer. It waits up to 20 minutes,
+says that the server "did not answer", and leaves the upgrade out of the install's history.
+
 **Upgrade AWS soon, because this closes a security hole.** In 0.4.0 and older, a harmful package
 in a pipeline's package list could use the AWS rights of elrio's machines while elrio built the
 pipeline's container. It could then read and change the files and runs of every project.

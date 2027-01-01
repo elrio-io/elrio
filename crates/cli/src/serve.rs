@@ -26,7 +26,7 @@ use core_types::exec::CancellationToken;
 use core_types::ids::RequestId;
 use core_types::ids::{AttemptId, RunId};
 use core_types::logs::Stream;
-use core_types::permissions::{Action, Decision, RequestEvent};
+use core_types::permissions::{Action, Ask, Decision, Place, RequestEvent, moving, starting};
 use core_types::plan::{Lockfile, SourcePin};
 use core_types::reuse::Actor;
 use core_types::spec::OutputKind;
@@ -145,13 +145,25 @@ impl Caller {
     }
 
     /// Refuses a change the person's role may not make, naming the role
-    /// that may.
-    fn may(&self, actions: &[Action]) -> Result<(), Fail> {
+    /// that may. Each action comes with where it would take effect; an
+    /// action that touches two projects is asked about in both.
+    fn may(&self, asks: &[Ask]) -> Result<(), Fail> {
+        let said = || {
+            let each: Vec<String> = asks.iter().map(|(a, p)| format!("{a} {p}")).collect();
+            each.join(", ")
+        };
+        tracing::debug!(asks = said(), "checking permissions");
+        if asks.is_empty() || asks.iter().any(|(a, p)| !a.fits(p)) {
+            return Err(Fail::Internal(format!(
+                "elrio checked a permission in the wrong place: {:?}",
+                said()
+            )));
+        }
         // An agent's key never lifts the rules for agents: what they may
         // never do stays refused, whatever its person's role.
         if let Self::Agent { key, .. } = self
-            && let Some(a) = actions.iter().find(|a| {
-                core_types::permissions::starting_rule(**a) == core_types::permissions::Rule::Never
+            && let Some((a, _)) = asks.iter().find(|(a, _)| {
+                core_types::permissions::starting_rule(*a) == core_types::permissions::Rule::Never
             })
         {
             return Err(Fail::Forbidden(format!(
@@ -164,9 +176,9 @@ impl Caller {
         let Some(p) = self.person() else {
             return Ok(());
         };
-        match actions.iter().find(|a| !p.role.starting_allows(**a)) {
+        match asks.iter().find(|(a, at)| !p.role.allows(*a, at)) {
             None => Ok(()),
-            Some(a) => {
+            Some((a, _)) => {
                 let who = match core_types::account::Role::least_for(*a) {
                     core_types::account::Role::Admin => "an admin".to_owned(),
                     r => format!("someone with the role {r} or admin"),
@@ -181,7 +193,7 @@ impl Caller {
         }
     }
 
-    /// The actions this caller may take now.
+    /// The actions this caller may take now, in one place or another.
     fn can(&self, launching: bool) -> Vec<Action> {
         if !launching {
             return Vec::new();
@@ -190,7 +202,7 @@ impl Caller {
             None => Action::ALL.to_vec(),
             Some(p) => Action::ALL
                 .into_iter()
-                .filter(|a| p.role.starting_allows(*a))
+                .filter(|a| p.role.allows_somewhere(*a))
                 .collect(),
         }
     }
@@ -381,6 +393,13 @@ impl Seeing {
         }
     }
 
+    fn place(&self, p: &Place) -> bool {
+        match p {
+            Place::Project(p) => self.project(Some(p)),
+            Place::Server | Place::NoProject | Place::Somewhere => true,
+        }
+    }
+
     fn keys(&self) -> Option<Vec<core_types::project::ProjectKey>> {
         match self {
             Self::All => None,
@@ -446,7 +465,7 @@ async fn closed_folders(app: &App, seen: &Seeing) -> Result<Vec<String>, Fail> {
 /// S3, as far as the caller may browse it. Browsing is for starting runs,
 /// so it needs the role that may.
 async fn browsable(app: &App, caller: &Caller) -> Result<cas::S3Sources, Fail> {
-    caller.may(&[Action::StartRun])?;
+    caller.may(&[(Action::StartRun, Place::Somewhere)])?;
     let closed = closed_folders(app, &seeing(app, caller).await?).await?;
     Ok(cas::S3Sources::default().without(&closed))
 }
@@ -455,6 +474,13 @@ async fn browsable(app: &App, caller: &Caller) -> Result<cas::S3Sources, Fail> {
 /// not see is not given away.
 async fn visible_run(app: &App, caller: &Caller, s: &str) -> Result<RunId, Fail> {
     run_seen(app, &seeing(app, caller).await?, s).await
+}
+
+/// A run the caller may see, and where it is, to ask what they may do to it.
+async fn visible_run_at(app: &App, caller: &Caller, s: &str) -> Result<(RunId, Place), Fail> {
+    let run = visible_run(app, caller, s).await?;
+    let at = app.engine.log().run_place(run).await?;
+    Ok((run, Place::of(at.project.as_ref())))
 }
 
 async fn run_seen(app: &App, seen: &Seeing, s: &str) -> Result<RunId, Fail> {
@@ -1152,6 +1178,19 @@ async fn project_seen(
     Ok(key)
 }
 
+/// A project that the caller may look after (`manage-project`).
+async fn managed_project(
+    app: &App,
+    caller: &Caller,
+    key: &str,
+) -> Result<core_types::project::ProjectKey, Fail> {
+    let named: core_types::project::ProjectKey = key
+        .parse()
+        .map_err(|_| Fail::NotFound(format!("no project {key}")))?;
+    caller.may(&[(Action::ManageProject, Place::Project(named))])?;
+    project_seen(app, caller, key).await
+}
+
 /// A project's members (§18).
 async fn project_members(
     State(app): State<Shared>,
@@ -1176,8 +1215,7 @@ async fn add_project_member(
     Path(key): Path<String>,
     Json(m): Json<engine::launch::ProjectMember>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::ManageAccounts])?;
-    let key = project_seen(&app, &caller, &key).await?;
+    let key = managed_project(&app, &caller, &key).await?;
     let by = caller.by(None)?;
     let who = find_account(&app, &m.account).await?;
     if who.removed {
@@ -1197,8 +1235,7 @@ async fn remove_project_member(
     Extension(caller): Extension<Caller>,
     Path((key, account)): Path<(String, String)>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::ManageAccounts])?;
-    let key = project_seen(&app, &caller, &key).await?;
+    let key = managed_project(&app, &caller, &key).await?;
     let by = caller.by(None)?;
     let who = find_account(&app, &account).await?;
     app.engine
@@ -1228,8 +1265,7 @@ async fn add_project_folder(
     Path(key): Path<String>,
     Json(f): Json<engine::launch::FolderOfProject>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::ManageAccounts])?;
-    let project = project_seen(&app, &caller, &key).await?;
+    let project = managed_project(&app, &caller, &key).await?;
     let projects = app.engine.log().projects();
     let (folder, _) = projects
         .add_folder(&project, &f.folder, caller.by(None)?)
@@ -1244,8 +1280,7 @@ async fn remove_project_folder(
     Path(key): Path<String>,
     Json(f): Json<engine::launch::FolderOfProject>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::ManageAccounts])?;
-    let project = project_seen(&app, &caller, &key).await?;
+    let project = managed_project(&app, &caller, &key).await?;
     let projects = app.engine.log().projects();
     let (folder, _) = projects
         .remove_folder(&project, &f.folder, caller.by(None)?)
@@ -2197,7 +2232,7 @@ async fn add_pipeline(
     Extension(caller): Extension<Caller>,
     Json(req): Json<engine::launch::AddPipeline>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::PublishVersion])?;
+    caller.may(&[(Action::PublishVersion, Place::Server)])?;
     if !app.allow_catalogue {
         return Err(Fail::Forbidden(
             "adding pipelines is off: start elrio serve with --allow-catalogue to let it fetch new versions"
@@ -2524,7 +2559,7 @@ async fn table_from_folder(
     headers: HeaderMap,
     Query(q): Query<FromFolderQuery>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::StartRun])?;
+    caller.may(&[(Action::StartRun, Place::Somewhere)])?;
     let target = catalogue_target(&app, &q.pipeline).await?;
     let options = crate::launch::options_for(&target.spec)
         .map_err(|e| Fail::Bad(format!("{}: {e}", q.pipeline)))?;
@@ -2926,7 +2961,7 @@ async fn launch_preview(
     check_project(&app, &caller, req.project.as_ref()).await?;
     let filed_in = check_analysis(&app, &caller, req.analysis, req.project.as_ref()).await?;
     // A preview reads files' names and sizes, and starts building images.
-    caller.may(&[Action::StartRun])?;
+    caller.may(&[(Action::StartRun, Place::of(filed_in.as_ref()))])?;
     let by = caller.by(None)?;
     let problems = problems(&app, &req, &by).await?;
     if !problems.is_empty() {
@@ -3056,7 +3091,7 @@ async fn launch(
         kept.request.project = start.project;
         kept.request.analysis = start.analysis;
     }
-    check_analysis(
+    let into = check_analysis(
         &app,
         &caller,
         kept.request.analysis,
@@ -3070,7 +3105,16 @@ async fn launch(
     if kept.request.reuse.is_some() {
         actions.push(Action::ReuseEarlierWork);
     }
-    caller.may(&actions)?;
+    let reusing = if kept.request.reuse.is_some() {
+        let mut from = Vec::new();
+        for run in reused(&kept.request) {
+            from.push(visible_run_at(&app, &caller, run).await?.1);
+        }
+        Some(from)
+    } else {
+        None
+    };
+    caller.may(&starting(&Place::of(into.as_ref()), reusing))?;
     let by = caller.by(start.started_by)?;
     let lock = unchanged(&app, &kept.request, &kept.lock, &by).await?;
     let run_id = RunId::new();
@@ -3436,7 +3480,7 @@ async fn open_directory(
     Extension(caller): Extension<Caller>,
     Json(d): Json<engine::launch::OpenDirectory>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::ManageAccounts])?;
+    caller.may(&[(Action::ManageAccounts, Place::Server)])?;
     let by = caller.by(None)?;
     let domain = app
         .engine
@@ -3455,7 +3499,7 @@ async fn close_directory(
     State(app): State<Shared>,
     Extension(caller): Extension<Caller>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::ManageAccounts])?;
+    caller.may(&[(Action::ManageAccounts, Place::Server)])?;
     let by = caller.by(None)?;
     app.engine.log().accounts().close_directory(by).await?;
     Ok(Json(engine::launch::Directory { domain: None }).into_response())
@@ -3583,7 +3627,7 @@ async fn add_account(
     Extension(caller): Extension<Caller>,
     Json(p): Json<engine::launch::NewAccount>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::ManageAccounts])?;
+    caller.may(&[(Action::ManageAccounts, Place::Server)])?;
     let by = caller.by(None)?;
     let accounts = app.engine.log().accounts();
     let email = p.email.trim().to_lowercase();
@@ -3606,7 +3650,7 @@ async fn account_role(
     Path(account): Path<String>,
     Json(r): Json<engine::launch::AccountRole>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::ManageAccounts])?;
+    caller.may(&[(Action::ManageAccounts, Place::Server)])?;
     let by = caller.by(None)?;
     let person = find_account(&app, &account).await?;
     let accounts = app.engine.log().accounts();
@@ -3621,7 +3665,7 @@ async fn remove_account(
     Extension(caller): Extension<Caller>,
     Path(account): Path<String>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::ManageAccounts])?;
+    caller.may(&[(Action::ManageAccounts, Place::Server)])?;
     let by = caller.by(None)?;
     let person = find_account(&app, &account).await?;
     app.engine
@@ -3647,7 +3691,7 @@ async fn send_invite(
     Extension(caller): Extension<Caller>,
     Path(account): Path<String>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::ManageAccounts])?;
+    caller.may(&[(Action::ManageAccounts, Place::Server)])?;
     let person = find_account(&app, &account).await?;
     let Some(c) = &app.cognito else {
         return Err(Fail::Conflict(format!(
@@ -3885,7 +3929,7 @@ async fn build_images(
     Extension(caller): Extension<Caller>,
     Path((name, version)): Path<(String, String)>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::StartRun])?;
+    caller.may(&[(Action::StartRun, Place::Somewhere)])?;
     let by = caller.by(None)?;
     let (building, built) = start_version_builds(&app, &name, &version, by).await?;
     Ok(Json(engine::launch::ImagesBuilding { building, built }).into_response())
@@ -4002,10 +4046,8 @@ async fn project_of_analysis(
 }
 
 /// Whether a request is the caller's to see (ARCHITECTURE.md §19): their
-/// own agent's, or one that names only projects they see. What it names is
-/// read from what it would do; one that cannot be read that way, such as a
-/// filing already answered, whose words may name a project the run has left
-/// since, is for its own person and admins.
+/// own agent's, or one that names only projects they see. One that
+/// [`request_asks`] cannot read is for its own person and admins.
 async fn request_seen(
     app: &App,
     caller: &Caller,
@@ -4024,31 +4066,47 @@ async fn request_seen(
     if theirs.is_some() && theirs == caller.person().map(|p| p.number) {
         return Ok(true);
     }
+    Ok(request_asks(app, r, held)
+        .await?
+        .is_some_and(|asks| !asks.is_empty() && asks.iter().all(|(_, at)| seen.place(at))))
+}
+
+/// What a request would do and where, read from what it holds. None for one
+/// that cannot be read that way, such as a filing already answered, whose
+/// words may name a project the run has left since.
+async fn request_asks(
+    app: &App,
+    r: &RequestView,
+    held: Option<&serde_json::Value>,
+) -> Result<Option<Vec<Ask>>, Fail> {
     let log = app.engine.log();
     let held = held.and_then(|h| serde_json::from_value::<Held>(h.clone()).ok());
-    let names = match (held.map(|h| h.pending), r.run_id) {
-        (Some(Pending::AddVersion { .. }), _) => Vec::new(),
+    let each = |at: Place| r.actions.iter().map(|a| (*a, at.clone())).collect();
+    let asks: Vec<Ask> = match (held.map(|h| h.pending), r.run_id) {
+        (Some(Pending::AddVersion { .. }), _) => each(Place::Server),
         (
             Some(Pending::Launch {
                 request, run_id, ..
             }),
             _,
         ) => {
-            let mut names = vec![if log.run_events(run_id).await?.is_empty() {
+            let into = if log.run_events(run_id).await?.is_empty() {
                 launched_into(app, &request).await?
             } else {
                 log.run_place(run_id).await?.project
-            }];
+            };
             // Its results would hold those of the runs it reuses.
+            let mut from = Vec::new();
             for run in reused(&request) {
                 let run = match parse_run(app, run).await {
                     Ok(run) => run,
-                    Err(Fail::Bad(_) | Fail::NotFound(_)) => return Ok(false),
+                    Err(Fail::Bad(_) | Fail::NotFound(_)) => return Ok(None),
                     Err(f) => return Err(f),
                 };
-                names.push(log.run_place(run).await?.project);
+                from.push(Place::of(log.run_place(run).await?.project.as_ref()));
             }
-            names
+            let reusing = request.reuse.is_some().then_some(from);
+            starting(&Place::of(into.as_ref()), reusing)
         }
         (Some(Pending::File { run, filing, .. }), _) if r.state == RequestState::Waiting => {
             let to = match filing {
@@ -4056,25 +4114,31 @@ async fn request_seen(
                 engine::eventlog::Filing::Analysis(Some(n)) => project_of_analysis(app, n).await?,
                 engine::eventlog::Filing::Analysis(None) => None,
             };
-            vec![log.run_place(run).await?.project, to]
+            let from = Place::of(log.run_place(run).await?.project.as_ref());
+            let to = Place::of(to.as_ref());
+            r.actions
+                .iter()
+                .flat_map(|a| moving(*a, &from, &to))
+                .collect()
         }
         (Some(Pending::FileAnalysis { number, project }), _)
             if r.state == RequestState::Waiting =>
         {
-            vec![project_of_analysis(app, number).await?, project]
+            let from = Place::of(project_of_analysis(app, number).await?.as_ref());
+            moving(Action::FileAnalysis, &from, &Place::of(project.as_ref())).to_vec()
         }
         (Some(Pending::Stop { run } | Pending::CleanUp { run }), _) => {
-            vec![project_of_run(app, run).await?]
+            each(Place::of(project_of_run(app, run).await?.as_ref()))
         }
         // One the rules allowed at once, about a run: a start, or a title.
         (None, Some(run))
             if r.state == RequestState::Allowed && !log.run_events(run).await?.is_empty() =>
         {
-            vec![log.run_place(run).await?.project]
+            each(Place::of(log.run_place(run).await?.project.as_ref()))
         }
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
-    Ok(names.iter().all(|p| seen.project(p.as_ref())))
+    Ok(Some(asks))
 }
 
 /// Image builds (ARCHITECTURE.md §6.7).
@@ -4157,7 +4221,12 @@ async fn answer(
     // With logins, only a person whose role allows it answers, and the
     // history names them; a prompt in an agent's app does not count.
     if let Caller::Account(p) = &caller {
-        caller.may(&view.actions)?;
+        let asks = request_asks(&app, &view, held.as_ref()).await?;
+        caller.may(&asks.ok_or_else(|| {
+            Fail::Internal(format!(
+                "request {request} cannot be read: what it would do is unclear"
+            ))
+        })?)?;
         a.by = Actor::Account { account: p.number };
     }
     let w: Held = serde_json::from_value(held.ok_or_else(gone)?)
@@ -4273,7 +4342,8 @@ async fn still_may(app: &App, by: &Actor, action: Action, run: RunId) -> Result<
         return Ok(());
     };
     let seen = seeing_as(app, Some(&p)).await?;
-    if p.role.starting_allows(action) && seen.project(project_of_run(app, run).await?.as_ref()) {
+    let at = Place::of(project_of_run(app, run).await?.as_ref());
+    if p.role.allows(action, &at) && seen.place(&at) {
         return Ok(());
     }
     Err(Fail::Forbidden(format!(
@@ -4340,7 +4410,7 @@ async fn new_project(
     Extension(caller): Extension<Caller>,
     Json(p): Json<NewProject>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::AddProject])?;
+    caller.may(&[(Action::AddProject, Place::Server)])?;
     let by = caller.by(p.by)?;
     let projects = app.engine.log().projects();
     if by.is_agent() {
@@ -4383,8 +4453,8 @@ async fn title_run(
     Path(run): Path<String>,
     Json(t): Json<RunTitle>,
 ) -> Result<Response, Fail> {
-    let id = visible_run(&app, &caller, &run).await?;
-    caller.may(&[Action::TitleRun])?;
+    let (id, at) = visible_run_at(&app, &caller, &run).await?;
+    caller.may(&[(Action::TitleRun, at)])?;
     let by = caller.by(t.by)?;
     if by.is_agent() {
         let about = format!("title {run}");
@@ -4408,13 +4478,11 @@ async fn stop_run(
     use engine::eventlog::Stoppable;
     let id = parse_run(&app, &run).await?;
     let missing = || Fail::NotFound(format!("no run {run}"));
-    if !seeing(&app, &caller)
-        .await?
-        .project(project_of_run(&app, id).await?.as_ref())
-    {
+    let at = Place::of(project_of_run(&app, id).await?.as_ref());
+    if !seeing(&app, &caller).await?.place(&at) {
         return Err(missing());
     }
-    caller.may(&[Action::StopRun])?;
+    caller.may(&[(Action::StopRun, at)])?;
     let by = caller.by(s.by)?;
     let log = app.engine.log();
     // Checked before anyone is asked.
@@ -4467,8 +4535,8 @@ async fn clean_up_run(
     Path(run): Path<String>,
     Json(c): Json<engine::launch::CleanUpRun>,
 ) -> Result<Response, Fail> {
-    let id = visible_run(&app, &caller, &run).await?;
-    caller.may(&[Action::CleanUpRun])?;
+    let (id, at) = visible_run_at(&app, &caller, &run).await?;
+    caller.may(&[(Action::CleanUpRun, at)])?;
     let by = caller.by(c.by)?;
     if by.is_agent() {
         // Checked before anyone is asked.
@@ -4553,8 +4621,7 @@ async fn set_project_cleanup(
     Path(key): Path<String>,
     Json(c): Json<engine::launch::ProjectCleanup>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::ManageAccounts])?;
-    let key = project_seen(&app, &caller, &key).await?;
+    let key = managed_project(&app, &caller, &key).await?;
     let projects = app.engine.log().projects();
     projects
         .set_cleanup(&key, c.after_days, caller.by(None)?)
@@ -4588,8 +4655,8 @@ async fn sign_off(
     Path(run): Path<String>,
     Json(so): Json<engine::launch::SignOff>,
 ) -> Result<Response, Fail> {
-    let id = visible_run(&app, &caller, &run).await?;
-    caller.may(&[Action::SignOff])?;
+    let (id, at) = visible_run_at(&app, &caller, &run).await?;
+    caller.may(&[(Action::SignOff, at)])?;
     let by = caller.by(so.by)?;
     if by.is_agent() {
         let about = format!("sign off {run}");
@@ -4676,7 +4743,11 @@ async fn file_run(
     // Checked before anyone is asked: the role first, then the project.
     let now = log.run_place(id).await?;
     if now.project != f.project {
-        caller.may(&[Action::FileRun])?;
+        let (from, to) = (
+            Place::of(now.project.as_ref()),
+            Place::of(f.project.as_ref()),
+        );
+        caller.may(&moving(Action::FileRun, &from, &to))?;
     }
     check_project(&app, &caller, f.project.as_ref()).await?;
     if !by.is_agent() || now.project == f.project || now.analysis.is_some() {
@@ -4756,9 +4827,13 @@ async fn run_analysis(
     };
     let filing = Filing::Analysis(f.analysis);
     if now.analysis != f.analysis {
-        let mut need = vec![Action::FileRunInAnalysis];
-        if to_project != now.project {
-            need.push(Action::FileRun);
+        let (from, to) = (
+            Place::of(now.project.as_ref()),
+            Place::of(to_project.as_ref()),
+        );
+        let mut need = moving(Action::FileRunInAnalysis, &from, &to).to_vec();
+        if from != to {
+            need.extend(moving(Action::FileRun, &from, &to));
         }
         caller.may(&need)?;
     }
@@ -4814,7 +4889,7 @@ async fn new_analysis(
     Extension(caller): Extension<Caller>,
     Json(a): Json<NewAnalysis>,
 ) -> Result<Response, Fail> {
-    caller.may(&[Action::AddAnalysis])?;
+    caller.may(&[(Action::AddAnalysis, Place::of(a.project.as_ref()))])?;
     let by = caller.by(a.by)?;
     check_project(&app, &caller, a.project.as_ref()).await?;
     if by.is_agent() {
@@ -4839,8 +4914,8 @@ async fn rename_analysis(
     Json(a): Json<AnalysisName>,
 ) -> Result<Response, Fail> {
     let n = parse_analysis(&n)?;
-    analysis_seen(&app, &caller, n).await?;
-    caller.may(&[Action::RenameAnalysis])?;
+    let now = analysis_seen(&app, &caller, n).await?;
+    caller.may(&[(Action::RenameAnalysis, Place::of(now.project.as_ref()))])?;
     let by = caller.by(a.by)?;
     if by.is_agent() {
         let about = format!("rename analysis {n}");
@@ -4866,7 +4941,11 @@ async fn file_analysis(
     let n = parse_analysis(&n)?;
     let now = analysis_seen(&app, &caller, n).await?;
     if now.project != f.project {
-        caller.may(&[Action::FileAnalysis])?;
+        let (from, to) = (
+            Place::of(now.project.as_ref()),
+            Place::of(f.project.as_ref()),
+        );
+        caller.may(&moving(Action::FileAnalysis, &from, &to))?;
     }
     check_project(&app, &caller, f.project.as_ref()).await?;
     let by = caller.by(f.by)?;

@@ -2469,7 +2469,7 @@ enum, kebab-case on the wire: `start-run`, `reuse-earlier-work`,
 `rerun-with-more-memory`, `run-draft-on-test-data`,
 `run-draft-on-real-samples`, `publish-version`, `start-run-unasked`,
 `add-project`, `title-run`, `file-run`, `add-analysis`, `rename-analysis`,
-`file-run-in-analysis`, `file-analysis` (§18), `manage-accounts` (§19, `Never`),
+`file-run-in-analysis`, `file-analysis` (§18), `manage-accounts` (§19, `Never`), `manage-project` (§18, `Never`),
 `sign-off` (§18, `Never`), `stop-run` (§15.2, `Ask`), `clean-up-run` (§16.9, `Ask`); parsing any other name fails. `Rule` = `Allowed | Ask | Never`. `starting_rule`
 gives the approved table; there is no way to change it until step 2.
 `decide(&[Action])` is `Refused(action)` if any action is `Never`, else
@@ -2818,7 +2818,7 @@ each other. Nothing else deletes from the store, apart from caches.
   again. At dispatch its files are missing, which is an ordinary
   `ReuseRefused` (§16.5).
 - **By itself.** `ProjectEvent::CleanupSet { key, after_days, by }` sets it for
-  a project (`manage-accounts`). `elrio serve --allow-launch` looks when it
+  a project (`manage-project`). `elrio serve --allow-launch` looks when it
   starts and every hour (`CLEAN_UP_EVERY`) for runs that succeeded that many
   days ago, were filed in the project that many days ago, by themselves or with
   their analysis, and whose project has
@@ -3188,7 +3188,7 @@ changes what a run computes or reuses.
   joined to its event's run) or read it (`SourceMirrored` with that
   `digest`, by an expression index on `payload->>'digest'`); provenance
   lists only producers in runs seen. `POST /api/v1/projects` makes the
-  caller's person its first member. Members (`manage-accounts`): `GET
+  caller's person its first member. Members (`manage-project`): `GET
   /api/v1/projects/{key}/members` (`Account`s, for anyone who sees the
   project), `POST /api/v1/projects/{key}/members` (`ProjectMember {
   account }`, a number or email) and `POST
@@ -3216,7 +3216,7 @@ changes what a run computes or reuses.
   these goes through, needs that person to see the launch's project or
   analysis and the runs in `--resume` and `--reuse-from`. API: `GET` and
   `POST /api/v1/projects/{key}/folders` and `POST …/folders/remove`
-  (`FolderOfProject { folder }`; changes need `manage-accounts`); `elrio
+  (`FolderOfProject { folder }`; changes need `manage-project`); `elrio
   projects folders KEY [add|remove FOLDER]`. The run process itself is not
   bounded: it reads what its lockfile pinned.
 - **Later:** accepted runs of the same pipeline first when choosing a run
@@ -3245,7 +3245,7 @@ may do is not built (issue 97).
   against one issuer); anything else is an issuer URL.
 - **Types** (`core_types::account`). `AccountNumber(u64)`, at least 1,
   given in order and never twice, like analyses. `Role` = `member |
-  launch | admin`. `Role::starting_allows(Action)`: admin every action;
+  launch | admin`. `Role::allows(Action, Place)`, below: admin every action;
   launch `start-run`, `reuse-earlier-work`, `rerun-with-more-memory`,
   `run-draft-on-test-data`, `run-draft-on-real-samples`, `title-run`,
   `add-analysis`, `rename-analysis`, `file-run-in-analysis` and
@@ -3311,6 +3311,25 @@ may do is not built (issue 97).
   still needed for any change. The `Host` and `Origin` checks compare with
   `--address` instead of `localhost`. `GET /folders`, `GET
   /tables/from-folder` and `POST /launches/preview` need `start-run`.
+- **Where an action takes effect** (`core_types::permissions::Place`). Every
+  check is `Caller::may(&[Ask])`, and an `Ask` is an action and its place:
+  `Server`, `Project(key)`, `NoProject`, or `Somewhere`, for getting a run
+  ready before anyone has said where it goes (browsing S3, pairing a folder's
+  files, building a version's images). Two places are named where two are
+  touched: `moving` names the project that a run or an analysis leaves and the
+  one it joins, and `starting` names the project a run goes in and those of the
+  runs it reuses. `request_asks` reads the same from a waiting request when
+  someone answers it, and `still_may` names the run's project again before a
+  stop or a cleanup. `Action::fits` says which places an action can have, and a
+  check that names another is refused with 500. A role is the same in every
+  place so far, so nothing else depends on the place:
+  `a_role_may_do_the_same_in_every_place_that_an_action_fits` holds the table.
+  Since a wrong place would change no answer, `may` also logs what it was asked
+  (`ELRIO_LOG=elrio=debug`), and
+  `every_permission_check_names_the_projects_it_is_about` reads that.
+  `Permissions.can` lists what the caller may do in one place or another.
+  `Permissions` leaves out actions it doesn't know when it is read, so that an
+  older `elrio login` and `elrio cloud upgrade` work with a newer server.
 - **Files a launch may read.** With logins, `Launch.s3_only` is set:
   a launch's inputs and tables, and every file named in a table it gives or
   in one read from S3, must be `s3://` addresses. The pipeline's own files,
@@ -3775,6 +3794,28 @@ Cognito in its own account.
 see every project, because they have to be able to fix anything. A file is
 served only to someone who can see a run that made or read it, because digests
 turn up in logs and messages.
+
+**Every permission check names the project it is about, although a role is the
+same in all of them.** Larger teams will want someone to lead one project and
+only look at another. Adding the project to every check later, with more
+features checking roles, would be harder and easier to get wrong (§19).
+
+**What an admin connects to elrio is connected to projects.** This is the rule
+for a team's own buckets (issue 274) and its data sources (issue 268), and it is
+not built yet. Otherwise everyone who may start runs could read each new bucket.
+
+- An admin names the projects that may use it, one or several, or says that
+  everyone may. Until then nobody can.
+- The project the run goes in must be one of them, and the person must be able
+  to see that project. Checking only the person would let a member of two
+  projects start a run in one on the other's files, which everyone in the first
+  could then open.
+- A run in no project can use only what is connected to everyone.
+- Each change is an event that says who made it.
+
+The S3 folders that projects have now (§18) work differently: a folder that no
+project lists is open to everyone who may start runs, and only the person is
+checked.
 
 **Runs are numbered by pipeline and can be filed at any time.** Teams often see
 afterwards which runs belong together. A number such as `RNASEQ-14` must stay

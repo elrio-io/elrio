@@ -477,6 +477,7 @@ pub struct AnalysisView {
 /// do, and who they are on a server with logins (ARCHITECTURE.md §19).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Permissions {
+    #[serde(deserialize_with = "known")]
     pub actions: Vec<PermissionRule>,
     /// Whether this server lets programs and pages start runs, add projects,
     /// and title and file runs: true with `--allow-launch`.
@@ -485,7 +486,7 @@ pub struct Permissions {
     /// The actions this caller may take: every one with `--allow-launch`
     /// and no logins, their role's with logins, none without
     /// `--allow-launch`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known")]
     pub can: Vec<Action>,
     /// Whether adding an account emails an invite, and an admin can send
     /// it again: true with Cognito (`--cognito-user-pool`).
@@ -666,6 +667,21 @@ pub struct PermissionRule {
     pub what: String,
 }
 
+/// A list from a server that may be newer, without the actions this elrio
+/// doesn't know: `elrio login` and `elrio cloud upgrade` read the answer for
+/// the account and the version, and a new action must not stop them.
+fn known<'de, D, T>(from: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let all = Vec::<serde_json::Value>::deserialize(from)?;
+    Ok(all
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
+}
+
 impl Permissions {
     /// The rules every team has until teams can change them.
     pub fn starting() -> Self {
@@ -732,4 +748,21 @@ pub struct ImagesBuilding {
     pub building: Vec<ImageWait>,
     /// Images built already.
     pub built: Vec<ImageWait>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_newer_servers_actions_are_skipped_and_the_rest_is_read() {
+        let mut p = serde_json::to_value(Permissions::starting()).unwrap();
+        let new = serde_json::json!({ "action": "fly", "rule": "ask", "what": "Fly" });
+        p["actions"].as_array_mut().unwrap().push(new);
+        p["can"] = serde_json::json!(["fly", "start-run"]);
+        let read: Permissions = serde_json::from_value(p).unwrap();
+        assert_eq!(read.actions.len(), Action::ALL.len());
+        assert_eq!(read.can, [Action::StartRun]);
+        assert_eq!(read.version, core_types::VERSION);
+    }
 }

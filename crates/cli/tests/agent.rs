@@ -2834,7 +2834,8 @@ fn the_api_shows_the_rules_and_changes_none() {
             .map(|(_, r)| r.as_str())
             .unwrap_or_else(|| panic!("{name} missing from {rules:?}"))
     };
-    assert_eq!(rules.len(), 18, "{rules:?}");
+    assert_eq!(rules.len(), 19, "{rules:?}");
+    assert_eq!(rule("manage-project"), "never");
     assert_eq!(rule("sign-off"), "never");
     assert_eq!(rule("start-run"), "ask");
     assert_eq!(rule("stop-run"), "ask");
