@@ -409,8 +409,8 @@ enum Command {
         #[arg(long)]
         no_browser: bool,
     },
-    /// Set up, upgrade or take down an install on AWS, through a role made
-    /// for elrio in your AWS account. Its data is never deleted, and runs in
+    /// Set up, upgrade or take down an install on AWS, or change who can
+    /// reach it, through a role made for elrio in your AWS account. Its data is never deleted, and runs in
     /// progress finish on the version they started with.
     Cloud {
         #[command(subcommand)]
@@ -695,6 +695,10 @@ enum CloudAction {
     /// named, or change a setting: it shows what will change and asks
     /// first. Its data is never touched.
     Upgrade(cloud::UpgradeArgs),
+    /// Let the internet address you are at reach the install, such as after
+    /// it changed, or change which addresses may: it goes by your rights in
+    /// AWS, shows what will change and asks first.
+    Allow(cloud::AllowArgs),
     /// Take down the install's machines, for an admin of the install: its
     /// bucket, database and accounts stay, and `up` brings it back.
     Down(cloud::DownArgs),

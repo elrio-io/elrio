@@ -23,7 +23,7 @@
 | `elrio approve` | Answers what agents have asked for |
 | `elrio login` | Signs in your terminal or an agent to a server |
 | `elrio accounts` | Lists, adds and removes the people who can sign in |
-| `elrio cloud` | Sets up, upgrades or takes down elrio on AWS |
+| `elrio cloud` | Sets up, upgrades or takes down elrio on AWS, and changes which internet addresses can reach it |
 | `elrio worker` | Makes this computer run steps for others |
 | `elrio db` | Starts, stops or updates the database |
 | `elrio store` | Shows which database the stored files belong to, copies them to S3, or takes them over if that database was lost |
