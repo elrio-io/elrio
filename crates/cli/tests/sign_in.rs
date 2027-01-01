@@ -5135,3 +5135,82 @@ async fn a_bucket_opens_even_if_s3_is_too_busy_at_first_to_say_where_it_is() {
     let (status, body) = get(&server, Some(&sam), look).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+/// Starts `asked`, which must wait while the analyses are held still, makes
+/// `change`, and lets go.
+async fn changed_meanwhile<T>(
+    log: &engine::eventlog::EventLog,
+    asked: impl Future<Output = T>,
+    change: impl Future<Output = ()>,
+) -> T {
+    let still = log.analyses().hold_still().await.unwrap();
+    let mut asked = std::pin::pin!(asked);
+    let early = tokio::time::timeout(std::time::Duration::from_secs(3), &mut asked).await;
+    assert!(early.is_err(), "it did not wait");
+    change.await;
+    drop(still);
+    asked.await
+}
+
+#[tokio::test]
+async fn an_analysis_cannot_move_away_from_the_files_of_a_run_that_is_starting() {
+    use engine::eventlog::{EventLog, Filing};
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let (sb, s3) = (two_projects(), team_buckets());
+    sb.ok(&[
+        "buckets",
+        "connect",
+        "s3://lab-data/atlas/",
+        "--project",
+        "ATLAS",
+    ]);
+    for name in ["Batch 3", "Batch 4"] {
+        sb.ok(&["analyses", "add", name, "--project", "ATLAS"]);
+    }
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let priya = log_in(&server, "priya@example.com").await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let launch = on("s3://lab-data/atlas/header.txt");
+    let log = EventLog::connect(&sb.db).await.unwrap();
+    let analyses = log.analyses();
+    let beacon = "BEACON".parse().unwrap();
+    let move_to_beacon = |n: u64| {
+        let (analyses, beacon) = (&analyses, &beacon);
+        async move {
+            let n = n.to_string().parse().unwrap();
+            analyses.file(n, Some(beacon), None).await.unwrap();
+        }
+    };
+
+    // The analysis moves once the run's files are checked: it doesn't start.
+    let start = start_in(&server, &sam, &launch, json!({ "analysis": 1 }));
+    let (status, body) = changed_meanwhile(&log, start, move_to_beacon(1)).await;
+    assert!(!status.is_success(), "{body}");
+    assert!(
+        body.to_string().contains("was moved to another project"),
+        "{body}"
+    );
+    assert_eq!(listed(&server, &priya).await, Vec::<String>::new());
+
+    // A run gets into the analysis while someone asks to move it.
+    let (status, body) = start_in(&server, &sam, &launch, json!({ "project": "ATLAS" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run = body["run_id"].as_str().unwrap().parse().unwrap();
+    let to = json!({ "project": "BEACON" });
+    let ask = post(&server, Some(&priya), "/api/v1/analyses/2/project", &to);
+    let put_in = async {
+        let filing = Filing::Analysis(Some("2".parse().unwrap()));
+        log.file_run(run, filing, None).await.unwrap();
+    };
+    let (status, body) = changed_meanwhile(&log, ask, put_in).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // The analysis moves while someone puts a run in it.
+    log.file_run(run, Filing::Analysis(None), None)
+        .await
+        .unwrap();
+    let to = json!({ "analysis": 2 });
+    let ask = post(&server, Some(&priya), "/api/v1/runs/COUNT-1/analysis", &to);
+    let (status, body) = changed_meanwhile(&log, ask, move_to_beacon(2)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}

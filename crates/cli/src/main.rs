@@ -138,6 +138,10 @@ enum Command {
         /// is then in the analysis's project. `elrio analyses` lists them.
         #[arg(long)]
         analysis: Option<core_types::project::AnalysisNumber>,
+        /// The project that the analysis was in when the run's files were
+        /// checked for it, or `-` for none (used by `elrio serve`).
+        #[arg(long, hide = true, requires = "analysis")]
+        checked_for: Option<String>,
         /// A title saying what the run is for, such as "Batch 3, GENCODE 46".
         #[arg(long)]
         title: Option<String>,

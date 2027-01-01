@@ -3251,7 +3251,13 @@ changes what a run computes or reuses.
   just before it starts, and so after an approval. `LaunchPreview.only_projects`
   lists the projects that will do. Moving a run, or an analysis with its runs,
   reads each `RunStarted`'s bindings and refuses a project that its files are
-  not connected to. A bucket not in `--data-buckets`, such as a public one, is
+  not connected to. A run that is starting isn't in its analysis yet, and its
+  images can take minutes to copy, so `Analyses::hold_still`, a lock in the
+  database, covers both sides: a server holds it while it checks and moves an
+  analysis or puts a run in one, and a run holds it from just before
+  `RunStarted` until it is filed. Under it the run refuses to start if its
+  analysis is no longer in the project that its files were checked for
+  (`Start::checked_for`). A bucket not in `--data-buckets`, such as a public one, is
   not bound by this. Both this rule and the one for projects' S3 folders must
   allow a file. `connect-data` is its own action, so that who opens data can
   later differ from who leads a project. The store's own bucket is refused.

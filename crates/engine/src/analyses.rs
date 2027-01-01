@@ -30,6 +30,33 @@ pub struct AnalysisSummary {
     pub runs: u64,
 }
 
+/// One holder at a time within this process, which shares its session and so
+/// its lock.
+static MOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const MOVING_LOCK: &str = "analyses-moving";
+
+/// While this is held, no server moves an analysis to another project, and
+/// no run that was checked for an analysis's project starts in one
+/// (ARCHITECTURE.md §18). Dropping it lets go.
+#[derive(Debug)]
+pub struct Still {
+    client: Db,
+    here: Option<tokio::sync::MutexGuard<'static, ()>>,
+}
+
+impl Drop for Still {
+    fn drop(&mut self) {
+        let (client, here) = (self.client.clone(), self.here.take());
+        tokio::spawn(async move {
+            if let Err(e) = client.unlock(MOVING_LOCK).await {
+                tracing::warn!(error = %e, "could not let go of the analyses");
+            }
+            drop(here);
+        });
+    }
+}
+
 /// Handle to the analyses.
 #[derive(Debug, Clone)]
 pub struct Analyses {
@@ -168,6 +195,26 @@ impl Analyses {
             .await
             .map_err(db)?;
         Ok(true)
+    }
+
+    /// Waits until nothing else moves an analysis or starts a run in one
+    /// that it was checked for, and keeps it so.
+    pub async fn hold_still(&self) -> Result<Still> {
+        let here = MOVING.lock().await;
+        let mut tries = 0;
+        while !self.client.try_lock(MOVING_LOCK).await.map_err(db)? {
+            tries += 1;
+            if tries > 300 {
+                return Err(EventLogError::Refused(
+                    "someone else is moving an analysis or starting a run in one: try again".into(),
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Ok(Still {
+            client: self.client.clone(),
+            here: Some(here),
+        })
     }
 
     /// One analysis, if it exists.

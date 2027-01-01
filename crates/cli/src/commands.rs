@@ -102,6 +102,7 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
             ref approved_by,
             ref project,
             analysis,
+            ref checked_for,
             ref title,
         } => {
             let start = engine::run::Start {
@@ -118,6 +119,11 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
                 approved_by: approved_by.as_deref().map(parse_approver).transpose()?,
                 project: project.clone(),
                 analysis,
+                checked_for: match checked_for.as_deref() {
+                    None => None,
+                    Some("-") => Some(None),
+                    Some(key) => Some(Some(key.parse()?)),
+                },
                 title: title.clone(),
                 held_for: Some(held_for()?),
             };

@@ -3588,6 +3588,9 @@ async fn start_checked(
     // The last check, and the only one of every file, whoever asked.
     let into = launched_into(app, req).await?;
     may_go_in(app, &Seeing::All, files_of(lock), into.as_ref()).await?;
+    // The run starts only after its images are copied, which can take
+    // minutes, and its analysis may move meanwhile.
+    let checked_for = (!app.data_buckets.is_empty()).then_some(into);
     let workers = app.launching.is_some_and(|l| l.workers);
     let started = start_run(
         app,
@@ -3597,6 +3600,7 @@ async fn start_checked(
         run_id,
         started_by,
         approved_by,
+        checked_for,
         workers,
     )
     .await
@@ -4548,6 +4552,7 @@ async fn answer(
             Ok(Json(answer).into_response())
         }
         Pending::File { run, filing, .. } => {
+            let _still = log.analyses().hold_still().await?;
             let to = match &filing {
                 engine::eventlog::Filing::Project(p) => p.clone(),
                 engine::eventlog::Filing::Analysis(Some(n)) => {
@@ -4564,6 +4569,7 @@ async fn answer(
             Ok(Json(answered(Some(run), place.project, place.analysis)).into_response())
         }
         Pending::FileAnalysis { number, project } => {
+            let _still = log.analyses().hold_still().await?;
             may_move_analysis(&app, &seen, number, project.as_ref()).await?;
             history.append(&yes).await?;
             log.analyses()
@@ -5083,6 +5089,8 @@ async fn run_analysis(
     let id = visible_run(&app, &caller, &run).await?;
     let log = app.engine.log();
     let by = caller.by(f.by)?;
+    // So that the project it is checked for is the one it gets.
+    let _still = log.analyses().hold_still().await?;
     let now = log.run_place(id).await?;
     // Checked before anyone is asked.
     let target = match f.analysis {
@@ -5218,6 +5226,8 @@ async fn file_analysis(
     Json(f): Json<AnalysisFiling>,
 ) -> Result<Response, Fail> {
     let n = parse_analysis(&n)?;
+    // So that no run starts in it between the check of its files and the move.
+    let _still = app.engine.log().analyses().hold_still().await?;
     let now = analysis_seen(&app, &caller, n).await?;
     if now.project != f.project {
         let (from, to) = (
@@ -5429,6 +5439,7 @@ async fn start_run(
     run_id: RunId,
     started_by: Option<Actor>,
     approved_by: Option<Actor>,
+    checked_for: Option<Option<core_types::project::ProjectKey>>,
     workers: bool,
 ) -> Result<bool> {
     let dir = launches(app)?;
@@ -5448,6 +5459,10 @@ async fn start_run(
     }
     if let Some(a) = req.analysis {
         c.args(["--analysis", &a.to_string()]);
+        if let Some(project) = &checked_for {
+            let project = project.as_ref().map_or("-", |p| p.as_str());
+            c.args(["--checked-for", project]);
+        }
     }
     if let Some(t) = req
         .title

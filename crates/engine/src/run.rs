@@ -186,6 +186,9 @@ pub struct Start {
     pub project: Option<core_types::project::ProjectKey>,
     /// The analysis to file it in, and so its project; not with `project`.
     pub analysis: Option<core_types::project::AnalysisNumber>,
+    /// The project that the analysis had, if any, when the run's files were
+    /// checked for it. If it is in another by now, the run does not start.
+    pub checked_for: Option<Option<core_types::project::ProjectKey>>,
     /// Its title, if any.
     pub title: Option<String>,
     /// How long it waits to be taken over if its orchestrator goes silent
@@ -1321,6 +1324,21 @@ impl Engine {
         }
         let this = self.in_charge(run_id, 1);
         let inner = &this.inner;
+        // Until the run is in its analysis, where a move finds it.
+        let still = match (start.analysis, &start.checked_for) {
+            (Some(a), Some(project)) => {
+                let analyses = inner.log.analyses();
+                let still = analyses.hold_still().await?;
+                let now = analyses.get(a).await?;
+                if now.is_none_or(|now| now.project != *project) {
+                    return Err(EngineError::EventLog(EventLogError::Refused(format!(
+                        "analysis {a} was moved to another project while this run was starting: start it again"
+                    ))));
+                }
+                Some(still)
+            }
+            _ => None,
+        };
         inner
             .log
             .append(
@@ -1344,6 +1362,7 @@ impl Engine {
             .await?;
         let number = inner.log.number_run(run_id, &code, kind).await?;
         this.file_and_title(run_id, &kept, true, true).await?;
+        drop(still);
         // Before anything else, so the next run records the last one's loss
         // even if it is short (ARCHITECTURE.md §1, invariant 6).
         if let Err(e) = this.record_lost_runs().await {
