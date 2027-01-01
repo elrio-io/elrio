@@ -2388,6 +2388,31 @@ read, several at once, only when a step read a file that no input and no whole
 output explains: on S3 each is a request, and reading all of them took 47
 seconds for a run of 40 folder results.
 
+### 15.4 A run's results as a folder
+
+`elrio export <run> [folder]` (`engine::results`) copies a run's end results
+(§15.3), or with `--all` every output, to ordinary files.
+
+- **Complete or absent.** Everything is written to `<folder>.unfinished-<ULID>`
+  beside its place, hashed on the way and compared with its digest, synced, and
+  then renamed. On an error or Ctrl-C that folder is removed; after a kill or a
+  power cut it stays, under a name that says what it is. Only a run that
+  succeeded can be exported.
+- **Never over anything.** Whatever is already at the place, even an empty
+  folder or a link, is refused.
+- **Copies, never links.** `BlobStore::materialise` hard-links from a local
+  store, so writing to such a file would change the store's blob. Export streams
+  the bytes, and with S3 leaves none of them in this machine's cache.
+- **Places.** `<step>/<key>/<file_name>`, or `<step>/<file_name>` for a step
+  run once. If two outputs of a step have one `file_name`, ignoring case, all of
+  that step's outputs get `<output>/` before it. Steps or samples whose names
+  differ only in case can't be told apart on a Mac's usual disk, and fail there.
+- **A download that breaks off** is tried 3 more times, file by file.
+
+`results::placed` alone decides which files these are, so a rule for which
+files a cleanup keeps (issue 242) must agree with it, or a cleaned-up run could
+no longer be exported.
+
 ## 16. Reuse only when chosen
 
 A run runs every step unless someone names a run to reuse from (§20 has why). Store layout, commit and events

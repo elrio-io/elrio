@@ -240,6 +240,11 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
             let api = api.clone().unwrap_or_else(crate::local::address);
             approve(&api, request.as_deref(), no).await
         }
+        Command::Export {
+            ref run,
+            ref folder,
+            all,
+        } => crate::export::export(&cli, run, folder.as_deref(), all).await,
         Command::Cat { ref blob } => cat(&cli, blob).await,
         Command::Schema { ref out } => schema(out),
         Command::Serve {
@@ -290,7 +295,7 @@ pub async fn dispatch(cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> {
     }
 }
 
-fn print_json(v: &impl serde::Serialize) -> Result<()> {
+pub(crate) fn print_json(v: &impl serde::Serialize) -> Result<()> {
     outln!("{}", serde_json::to_string_pretty(v)?)?;
     Ok(())
 }
@@ -521,7 +526,7 @@ pub(crate) async fn resolve_run(log: &engine::eventlog::EventLog, r: &str) -> Re
 }
 
 /// How text output names a run: its number, or its ID if it has none.
-async fn run_name(log: &engine::eventlog::EventLog, run: RunId) -> Result<String> {
+pub(crate) async fn run_name(log: &engine::eventlog::EventLog, run: RunId) -> Result<String> {
     Ok(log
         .run_number(run)
         .await?

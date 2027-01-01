@@ -23,6 +23,40 @@ The block isn't complete in Firefox, Safari, and versions of Chrome and Edge bef
 There, a report written to do harm could still send out what is in the report itself. It
 can't reach your login or your other files.
 
+## Save all the results as a folder
+
+In a terminal, name the run:
+
+```console
+$ elrio pipelines new toy
+added pipeline toy, code TOY: its runs are TOY-1, TOY-2, …, and its draft runs TOY-DRAFT-1, …
+$ elrio run spec.json
+run TOY-DRAFT-1  plan 9e9b882c…
+  count                committed  executed
+  repeat               committed  executed
+  transform            committed  executed
+Succeeded
+$ elrio export TOY-DRAFT-1
+Saved 1 file (7 bytes) of TOY-DRAFT-1 in …/TOY-DRAFT-1
+$ find TOY-DRAFT-1 -type f
+TOY-DRAFT-1/count/counts.txt
+```
+
+The folder has the run's end results, in a folder for each step. A step that ran once per
+sample has a folder for each sample in it, such as `quant/ctrl_1/quant.sf`. They are
+ordinary copies, so you can change or delete them, and elrio still has its own.
+
+The folder appears once every file is in it and has been checked against its
+[fingerprint](#from-a-terminal). If something goes wrong on the way, there is no folder, so
+one that you find is never half full. If the computer loses power, a folder with
+`unfinished` in its name can stay behind. Delete it.
+
+- To choose the folder, name it: `elrio export RNASEQ-14 ~/batch-3`. It must not exist yet.
+- To save the files between steps too, such as trimmed reads, add `--all`.
+
+A run that failed or was stopped has no complete results, so elrio doesn't save them as a
+folder. Open its page for the files of the steps that finished.
+
 ## Find out how a file was made
 
 Below each file is **Where it came from**: the step and run that made it, the step's
@@ -45,18 +79,10 @@ slightly different counts for 4,066 of 114,672 genes when we ran it again on the
 
 ## From a terminal
 
-`elrio compare` does the same as the page above. Here, the second run changed one setting,
-called `mode`:
+`elrio compare` does the same as the page above. Here, a second run changes one setting of
+the one above, called `mode`:
 
 ```console
-$ elrio pipelines new toy
-added pipeline toy, code TOY: its runs are TOY-1, TOY-2, …, and its draft runs TOY-DRAFT-1, …
-$ elrio run spec.json
-run TOY-DRAFT-1  plan 9e9b882c…
-  count                committed  executed
-  repeat               committed  executed
-  transform            committed  executed
-Succeeded
 $ sed -i.bak 's/"upper"/"lower"/' spec.json
 $ elrio run spec.json
 run TOY-DRAFT-2  plan 56638786…
@@ -78,6 +104,3 @@ With it you can save the file, or ask how it was made:
 elrio cat <fingerprint> > genes.tsv
 elrio provenance <fingerprint> --recursive
 ```
-
-There is no command yet to [save all the results of a run as a
-folder](https://github.com/elrio-io/elrio/issues/106).

@@ -15,6 +15,7 @@ mod cloud;
 mod cognito;
 mod commands;
 mod db;
+mod export;
 mod launch;
 mod live;
 mod local;
@@ -283,6 +284,19 @@ enum Command {
     Projects {
         #[command(subcommand)]
         action: Option<ProjectsAction>,
+    },
+    /// Save a run's end results as a folder: `<step>/<sample>/<file>`. The
+    /// folder appears once every file in it is complete and checked, or not
+    /// at all. Only for a run that succeeded.
+    Export {
+        /// The run, such as RNASEQ-14.
+        run: String,
+        /// The folder to make. Without it, one named after the run, here.
+        folder: Option<PathBuf>,
+        /// Also save the files that steps made for later steps, such as
+        /// trimmed reads.
+        #[arg(long)]
+        all: bool,
     },
     /// Write a blob's bytes to stdout.
     Cat { blob: String },

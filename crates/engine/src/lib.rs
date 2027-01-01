@@ -32,6 +32,7 @@ pub mod provenance;
 pub mod queue;
 pub mod requests;
 pub mod resolve;
+pub mod results;
 pub mod run;
 pub mod run_filter;
 pub mod run_list;

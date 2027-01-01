@@ -11,6 +11,7 @@ page says what works, what we have only tried in tests, and what is missing.
 | Build containers from a list of packages | Works |
 | Reuse results from a run you name, and resume a failed one | Works |
 | Trace a file back to its inputs, and compare two runs | Works |
+| Save a run's results as a folder | Works |
 | Web pages for starting, following and stopping runs | Works |
 | Agents, through Claude Code, Claude Desktop or any other MCP client | Works |
 | Projects, analyses and sign-off | Works |
@@ -47,7 +48,9 @@ merged, with real containers, a real Postgres and an imitation of S3.
 - AWS is the only cloud, and S3 the only remote storage. Other clouds are
   [planned](https://github.com/elrio-io/elrio/issues/71).
 - There is no ready-made program for ARM Linux.
-- Results are downloaded one file at a time.
+- In the browser, results are downloaded one file at a time. `elrio export` saves them all as
+  [a folder](results.md#save-all-the-results-as-a-folder), on a computer that can reach the
+  database and the stored files. It can't ask a shared server for them yet.
 - Old runs are never deleted, so storage keeps growing.
 - `elrio compare` says that two files differ, and not by how much.
 - You can't yet change what a role or an agent is allowed to do.
