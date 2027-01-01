@@ -586,6 +586,11 @@ impl Engine {
         Ok((gone, results.len()))
     }
 
+    /// Whether the store's files are in S3, with only copies here.
+    pub(crate) fn keeps_files_in_s3(&self) -> bool {
+        self.inner.local_cache.is_some()
+    }
+
     /// Live logs and readings of running attempts.
     pub fn live(&self) -> &Live {
         &self.inner.live
@@ -1040,6 +1045,11 @@ impl Engine {
         self.inner.run_blobs(run)
     }
 
+    /// The store, bound to the imported data.
+    pub(crate) fn imports(&self) -> Arc<dyn BlobStore> {
+        self.inner.blobs.scoped(Scope::Imports)
+    }
+
     /// An area of the store that holds `digest`, for reading a file known
     /// only by its fingerprint: a run whose history names it as a result or
     /// an input, then the imported data, then the old shared area.
@@ -1326,6 +1336,7 @@ impl Engine {
                     started_by: start.started_by.clone(),
                     approved_by: start.approved_by,
                     pipeline_version: lock.pipeline_version.clone(),
+                    results: lock.results.clone(),
                 },
             )
             .await?;

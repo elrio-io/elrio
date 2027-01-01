@@ -15,6 +15,16 @@ and updating them fixes it.
 If you run your own Postgres, elrio stops after an update and asks you to run
 `elrio db migrate`. With any other setup it updates the database by itself.
 
+## From 0.4.0 or older to a newer version
+
+**Update every computer and server that shares a database** before anyone [cleans up a
+run](free-space.md), or adds a pipeline that marks an output with `"result": true`. An older
+elrio can't show a run that was cleaned up, or a list with it in, and it can't list or start any
+pipeline once one of them has such a mark.
+
+**On AWS, run `elrio cloud upgrade` before you clean up runs.** It sets how long AWS keeps the
+files that a cleanup deletes: 7 days, and 90 for all others.
+
 ## From 0.3.0 or older to a newer version
 
 **Before you upgrade AWS, update elrio on your own computer.** Then allow 15 extra minutes.

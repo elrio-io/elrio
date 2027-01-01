@@ -296,7 +296,7 @@ pub struct RequestAnswered {
     pub project: Option<core_types::project::ProjectKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<core_types::project::AnalysisNumber>,
-    /// What was answered: `start`, `stop_run`, `file_run`,
+    /// What was answered: `start`, `stop_run`, `clean_up_run`, `file_run`,
     /// `file_run_in_analysis`, `file_analysis` or `add_version`.
     pub kind: String,
     /// The run has not started yet: it waits for its images or an upgrade,
@@ -345,6 +345,36 @@ pub struct RunStopping {
     pub run_id: RunId,
     /// Absent for a run that had not started, which now never does.
     pub number: Option<core_types::project::RunNumber>,
+}
+
+/// Asking for a run's intermediate files to be deleted (ARCHITECTURE.md
+/// §16.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CleanUpRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Actor>,
+}
+
+/// A run that is being cleaned up. Its page and `GET /api/v1/runs/{run}` say
+/// when every file is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunCleaning {
+    pub run_id: RunId,
+    pub number: Option<core_types::project::RunNumber>,
+    /// How many files it deletes, and how big they are together.
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// When a project's runs are cleaned up by themselves (ARCHITECTURE.md
+/// §16.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectCleanup {
+    /// This many days after each succeeds; absent for only by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_days: Option<u32>,
 }
 
 /// A run's verdict within its analysis (ARCHITECTURE.md §18).

@@ -277,6 +277,14 @@ pub struct OutputView {
     /// step read is an end result of the run, once the run has succeeded.
     #[serde(default)]
     pub read_by_a_step: bool,
+    /// Whether it is a result of the run: no step read it, or the pipeline
+    /// marks it as one (ARCHITECTURE.md §16.9). True too before the run has
+    /// succeeded, for what no step has read yet.
+    #[serde(default)]
+    pub result: bool,
+    /// Whether its files were deleted when the run was cleaned up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
 }
 
 /// A file or folder that went into a run from outside it.
@@ -517,6 +525,49 @@ impl StopView {
     }
 }
 
+/// A cleanup of a run (ARCHITECTURE.md §16.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CleanupView {
+    /// Who asked; absent when the project's setting did it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<core_types::reuse::Actor>,
+    /// Who agreed, when an agent asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<core_types::reuse::Actor>,
+    /// The project's setting, when that did it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_days: Option<u32>,
+    /// Milliseconds since the Unix epoch.
+    pub ts_ms: i64,
+    /// Whether every file is gone. Until then the cleanup goes on, or was
+    /// interrupted and will be finished.
+    pub done: bool,
+    /// How many files it deletes, and how big they are together.
+    pub files: u64,
+    pub bytes: u64,
+}
+
+impl CleanupView {
+    /// "cleaned up by agent claude-code, approved by account 2", or "cleaned
+    /// up 30 days after it succeeded, as its project is set".
+    pub fn words(&self) -> String {
+        let done = if self.done {
+            "cleaned up"
+        } else {
+            "being cleaned up"
+        };
+        match (&self.by, &self.approved_by, self.after_days) {
+            (Some(by), Some(a), _) => format!("{done} by {by}, approved by {a}"),
+            (Some(by), None, _) => format!("{done} by {by}"),
+            (None, _, Some(1)) => format!("{done} 1 day after it succeeded, as its project is set"),
+            (None, _, Some(n)) => {
+                format!("{done} {n} days after it succeeded, as its project is set")
+            }
+            (None, _, None) => done.to_owned(),
+        }
+    }
+}
+
 /// A whole run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RunView {
@@ -546,6 +597,15 @@ pub struct RunView {
     /// is stopping until it has ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<StopView>,
+    /// Its cleanup, if its intermediate files were deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup: Option<CleanupView>,
+    /// The outputs whose files that deleted, by task.
+    #[serde(skip)]
+    pub(crate) deleted: BTreeMap<String, BTreeSet<String>>,
+    /// The outputs that its pipeline marks as results, by step.
+    #[serde(skip)]
+    pub(crate) marked: BTreeMap<String, BTreeSet<String>>,
     pub lost: Option<LostRecord>,
     /// Only while it waits to be taken over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -810,6 +870,10 @@ pub struct ApiTypes {
     pub sign_off: crate::launch::SignOff,
     pub stop_run: crate::launch::StopRun,
     pub run_stopping: crate::launch::RunStopping,
+    pub cleanup_preview: crate::cleanup::CleanupPreview,
+    pub clean_up_run: crate::launch::CleanUpRun,
+    pub run_cleaning: crate::launch::RunCleaning,
+    pub project_cleanup: crate::launch::ProjectCleanup,
     pub project_member: crate::launch::ProjectMember,
     pub project_folders: Vec<crate::projects::ProjectFolder>,
     pub folder_of_project: crate::launch::FolderOfProject,
@@ -850,6 +914,9 @@ impl RunFold {
                 status: None,
                 reason: None,
                 stop: None,
+                cleanup: None,
+                deleted: BTreeMap::new(),
+                marked: BTreeMap::new(),
                 lost: None,
                 interrupted: None,
                 taken_over: Vec::new(),
@@ -911,8 +978,10 @@ impl RunFold {
                 approved_by,
                 pipeline_version,
                 samplesheets,
+                results,
                 ..
             } => {
+                v.marked = names(results);
                 v.samplesheets = samplesheets
                     .iter()
                     .map(|(k, l)| (k.to_string(), l.clone()))
@@ -1015,6 +1084,31 @@ impl RunFold {
                     approved_by: approved_by.clone(),
                     ts_ms: e.ts_ms,
                 });
+            }
+            // Someone else's, at the same moment, deletes the same files.
+            Event::RunCleanupStarted {
+                by,
+                approved_by,
+                after_days,
+                outputs,
+                files,
+                bytes,
+            } if v.cleanup.is_none() => {
+                v.deleted = names(outputs);
+                v.cleanup = Some(CleanupView {
+                    by: by.clone(),
+                    approved_by: approved_by.clone(),
+                    after_days: *after_days,
+                    ts_ms: e.ts_ms,
+                    done: false,
+                    files: *files,
+                    bytes: *bytes,
+                });
+            }
+            Event::RunCleanedUp {} => {
+                if let Some(c) = &mut v.cleanup {
+                    c.done = true;
+                }
             }
             Event::StepsPlanned { tasks, .. } => {
                 for (step, tasks) in tasks {
@@ -1289,6 +1383,17 @@ impl RunFold {
     }
 }
 
+/// Outputs by step, as a view names them.
+fn names<S: ToString>(
+    outputs: &BTreeMap<S, BTreeSet<core_types::Name>>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    let named = |(step, outputs): (&S, &BTreeSet<core_types::Name>)| {
+        let outputs = outputs.iter().map(ToString::to_string).collect();
+        (step.to_string(), outputs)
+    };
+    outputs.iter().map(named).collect()
+}
+
 /// How many manifests are read at once.
 pub(crate) const MANIFESTS_AT_ONCE: usize = 32;
 
@@ -1314,55 +1419,43 @@ struct Uses<'a> {
 }
 
 impl<'a> Uses<'a> {
-    /// Whether a step read a file that is no input of the run and no whole
-    /// output: it is in a folder.
-    fn unexplained(&self) -> bool {
-        self.readers.keys().any(|d| self.is_unexplained(d))
+    /// Whether a step read something that the run made, which may have been
+    /// in a folder.
+    fn any(&self) -> bool {
+        self.readers.keys().any(|d| !self.outside.contains(d))
     }
 
-    fn is_unexplained(&self, d: &Digest) -> bool {
-        !self.outside.contains(d) && self.others_made(d).is_empty()
-    }
-
-    /// The outputs with these bytes that a step other than their own read. A
-    /// step that gives back the file it read does not make its own result
-    /// one that a step reads.
-    fn others_made(&self, d: &Digest) -> Vec<Made<'a>> {
-        let (Some(readers), Some(makers)) = (self.readers.get(d), self.makers.get(d)) else {
-            return Vec::new();
-        };
-        makers
-            .iter()
-            .filter(|m| readers.iter().any(|r| *r != m.step))
-            .copied()
-            .collect()
-    }
-
-    /// Counts a folder as the maker of the unexplained files in it.
+    /// Counts a folder as a maker of every file in it that a step read, also
+    /// where a whole output has the same bytes: nothing says which was read.
     fn add_folders<'f>(&mut self, folders: impl Iterator<Item = (Made<'a>, &'f [TreeEntry])>) {
-        let mut found: BTreeMap<Digest, BTreeSet<Made<'a>>> = BTreeMap::new();
         for (made, files) in folders {
-            for f in files {
-                if self.readers.contains_key(&f.digest) && self.is_unexplained(&f.digest) {
-                    found.entry(f.digest).or_default().insert(made);
-                }
+            for f in files
+                .iter()
+                .filter(|f| self.readers.contains_key(&f.digest))
+            {
+                self.makers.entry(f.digest).or_default().insert(made);
             }
-        }
-        for (digest, makers) in found {
-            self.makers.entry(digest).or_default().extend(makers);
         }
     }
 
     fn read(&self) -> BTreeSet<Made<'a>> {
         let mut read = BTreeSet::new();
-        let mut doubtful = Vec::new();
-        for digest in self.readers.keys() {
-            let could_be = self.others_made(digest);
-            let kinds: BTreeSet<_> = could_be.iter().map(|m| (m.group, m.output)).collect();
-            if kinds.len() == 1 && !self.outside.contains(digest) {
-                read.extend(could_be);
-            } else {
-                doubtful.extend(could_be);
+        let mut doubtful = BTreeSet::new();
+        for (digest, readers) in &self.readers {
+            let Some(makers) = self.makers.get(digest) else {
+                continue;
+            };
+            for reader in readers {
+                // Not what the reader made itself: a step that gives back the
+                // file it read does not make its own result one that a step
+                // reads.
+                let could_be = || makers.iter().filter(|m| m.step != *reader).copied();
+                let kinds: BTreeSet<_> = could_be().map(|m| (m.group, m.output)).collect();
+                if kinds.len() == 1 && !self.outside.contains(digest) {
+                    read.extend(could_be());
+                } else {
+                    doubtful.extend(could_be());
+                }
             }
         }
         // The same output of another sample settles it.
@@ -1434,10 +1527,11 @@ pub async fn load_outputs(
         }
     }
     // A step may read one file of a folder, which only the folder's listing
-    // tells. Each comes from S3, so they are read only when a step read a
-    // file that nothing else explains, and once the run has succeeded, when
-    // its page lists its end results.
-    if view.state == RunState::Succeeded && uses.unexplained() {
+    // tells. Each comes from S3, so they are read only once the run has
+    // succeeded, when its page lists its end results. A whole output with the
+    // same bytes as the file that was read is no reason to skip them: it may
+    // be an end result, and a cleanup would delete it.
+    if view.state == RunState::Succeeded && uses.any() {
         let ids: Vec<(usize, Digest)> = folders.iter().map(|(d, _)| *d).enumerate().collect();
         let listed: Vec<(usize, Vec<TreeEntry>)> = futures::stream::iter(ids)
             .map(async |(i, folder)| {
@@ -1461,12 +1555,18 @@ pub async fn load_outputs(
         let Some(m) = s.manifest.and_then(|m| manifests.get(&m)) else {
             continue;
         };
+        let has = |of: Option<&BTreeSet<String>>, name: &str| of.is_some_and(|o| o.contains(name));
+        let marked = view.marked.get(&s.group);
+        let deleted = view.deleted.get(step);
         s.program = Some(Program::of(&m.identity.env_lock.executor, &names));
         s.outputs = m
             .outputs
             .iter()
-            .map(|(name, o)| OutputView {
-                read_by_a_step: read.contains(&(step.clone(), name.to_string())),
+            .map(|(name, o)| (name, o, read.contains(&(step.clone(), name.to_string()))))
+            .map(|(name, o, read_by_a_step)| OutputView {
+                read_by_a_step,
+                result: !read_by_a_step || has(marked, name.as_str()),
+                deleted: has(deleted, name.as_str()),
                 file_name: m
                     .identity
                     .outputs
@@ -1496,7 +1596,7 @@ async fn read_tree(store: &dyn cas::BlobStore, digest: Digest) -> Result<Tree, E
 }
 
 /// Every file and folder in a folder output, at any depth.
-async fn files_in(
+pub(crate) async fn files_in(
     engine: &crate::run::Engine,
     run: RunId,
     folder: Digest,
@@ -1757,21 +1857,36 @@ mod tests {
         assert_eq!(u.read(), BTreeSet::from([one, two]));
     }
 
-    #[test]
-    fn folders_are_listed_only_for_a_file_that_nothing_else_explains() {
-        let folder = made("split", "parts");
-        let mut u = uses(&[(folder, "tree")], &[("join", "tree")]);
-        assert!(!u.unexplained());
-        u.readers.insert(d("part 1"), BTreeSet::from(["count"]));
-        assert!(u.unexplained());
-        let part = TreeEntry {
-            name: "part1".into(),
+    fn entry(file: &str) -> TreeEntry {
+        TreeEntry {
+            name: "file".into(),
             kind: OutputKind::File,
             executable: false,
-            digest: d("part 1"),
+            digest: d(file),
             size: 1,
-        };
-        u.add_folders([(folder, std::slice::from_ref(&part))].into_iter());
+        }
+    }
+
+    #[test]
+    fn a_file_read_out_of_a_folder_makes_the_folder_one_that_a_step_reads() {
+        let folder = made("split", "parts");
+        let mut u = uses(&[(folder, "tree")], &[("count", "part 1")]);
+        assert!(u.any());
+        assert!(u.read().is_empty());
+        u.add_folders([(folder, &[entry("part 1")][..])].into_iter());
         assert_eq!(u.read(), BTreeSet::from([folder]));
+    }
+
+    #[test]
+    fn a_step_that_passes_on_what_it_read_leaves_no_doubt_about_it() {
+        // `collect` puts a copy of the counts in its folder, and `report`
+        // reads the counts too. `collect` can only have read the output.
+        let (counts, folder) = (made("count", "counts"), made("collect", "all"));
+        let mut u = uses(
+            &[(counts, "7"), (folder, "tree")],
+            &[("collect", "7"), ("report", "7")],
+        );
+        u.add_folders([(folder, &[entry("7")][..])].into_iter());
+        assert_eq!(u.read(), BTreeSet::from([counts]));
     }
 }

@@ -1,10 +1,11 @@
 // What a run made: its end results, which are the files that no step of it
-// went on to read, and on their own tab the files between its steps too. The
+// went on to read and those its pipeline marks as results, and on their own tab the files between its steps too. The
 // page has all of a run's files, so it orders and filters them itself.
 import { useState } from "react";
 import { Link } from "react-router";
 import { downloadUrl, fileAddress, runAddress, runKey, stepPath, type RunView, type StepView } from "../api/client";
 import { orderOf, orderWord, PAGE_SIZES, pageOf, sizeOf, useAddress } from "../lib/address";
+import { cx } from "../lib/cx";
 import { bytes } from "../lib/format";
 import { isGoing } from "../lib/run";
 import { Button } from "./ui/Button";
@@ -27,7 +28,7 @@ const made = (tasks: StepView[]): Made[] => tasks.flatMap((task) => task.outputs
 
 /** Before a run's end, a file that no step has read yet may still be read. */
 function endResults(v: RunView, tasks: StepView[]): Made[] {
-  return v.state === "succeeded" ? made(tasks).filter(({ o }) => !o.read_by_a_step) : [];
+  return v.state === "succeeded" ? made(tasks).filter(({ o }) => o.result) : [];
 }
 
 /** `sample_10` comes after `sample_9`. */
@@ -122,7 +123,7 @@ function Files({
           grows: true,
           sort: "up",
           cell: ({ task, o }) => (
-            <Link to={fileAddress(o.digest, { run, step: task.name })} className="font-mono text-link wrap-anywhere">
+            <Link to={fileAddress(o.digest, { run, step: task.name })} className={cx("font-mono wrap-anywhere", o.deleted ? "text-muted" : "text-link")}>
               {nameOf(o)}
               {o.kind === "dir" ? "/" : ""}
             </Link>
@@ -154,10 +155,14 @@ function Files({
           width: 120,
           align: "end",
           cell: ({ o }) =>
-            o.kind === "file" && (
+            o.deleted ? (
+              <span className="text-muted">Deleted</span>
+            ) : (
+              o.kind === "file" && (
               <Button variant="quiet" className="-my-1.5" href={downloadUrl(o.digest, nameOf(o))} download aria-label={`Download ${nameOf(o)}`}>
                 Download
               </Button>
+              )
             ),
         },
       ]}
@@ -226,6 +231,11 @@ export function FilesBetween({ v, tasks }: { v: RunView; tasks: StepView[] }) {
         <p className="text-ink-2">
           {over ? "This run has no end results, because it did not succeed." : "The end results come once the run has succeeded."}
           {all.length > 0 && ` The files that finished steps made are below.`}
+        </p>
+      )}
+      {all.some(({ o }) => o.deleted) && (
+        <p data-field="cleaned-up" className="text-ink-2">
+          This run was cleaned up, so the files between its steps are deleted. Each one's page still says what made it.
         </p>
       )}
       {all.length > 0 && (

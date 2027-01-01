@@ -42,6 +42,13 @@ export const KEPT = ["Store", "Db", "ElrioDbSecret", "Users", "FirstAdmin", "Vpc
 export const OLD_COPIES_DAYS = 90;
 
 /**
+ * The same for a file that cleaning up a run deleted, which elrio tags first.
+ * These are large and someone chose to delete them, so the storage is freed
+ * sooner (ARCHITECTURE.md §16.9).
+ */
+export const CLEANED_UP_DAYS = 7;
+
+/**
  * A fragment of the template that CDK has no construct for: AWS's own
  * `Fn::ForEach`, which makes one resource per item of a list parameter.
  */
@@ -237,6 +244,11 @@ export class ElrioStack extends cdk.Stack {
           // The mark S3 leaves for a deleted file, once its old copies are gone.
           expiredObjectDeleteMarker: true,
         },
+        {
+          // Where two rules overlap, S3 follows the shorter one.
+          tagFilters: { elrio: "cleaned-up" },
+          noncurrentVersionExpiration: cdk.Duration.days(CLEANED_UP_DAYS),
+        },
       ],
     });
 
@@ -283,11 +295,12 @@ export class ElrioStack extends cdk.Stack {
     // Trusted team (ARCHITECTURE.md §14.6): machines read and write the store.
     store.grantReadWrite(role);
     // They may delete a file, which leaves an old copy, but never that copy:
-    // grantReadWrite allows s3:DeleteObject*.
+    // grantReadWrite allows s3:DeleteObject*. Nor may they tag that copy,
+    // because the tag of a cleanup ends it sooner.
     role.addToPolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.DENY,
-        actions: ["s3:DeleteObjectVersion"],
+        actions: ["s3:DeleteObjectVersion", "s3:PutObjectVersionTagging"],
         resources: [store.arnForObjects("*")],
       }),
     );

@@ -883,6 +883,77 @@ impl EventLog {
         Ok(row.get(0))
     }
 
+    /// The runs that may still reuse files from `run`: those in progress, and
+    /// those that are interrupted and may be taken over.
+    pub async fn reusing_from(&self, run: RunId) -> Result<Vec<RunId>> {
+        self.runs_of(
+            "SELECT s.run_id FROM elrio_events s JOIN elrio_runs r ON r.run_id = s.run_id
+             WHERE s.kind = 'run_started' AND s.payload->'reuse'->>'from_run' = $1
+               AND r.last_seen > now() - make_interval(secs => GREATEST($2::float8, r.held_for_s))
+               AND NOT EXISTS (SELECT 1 FROM elrio_events e WHERE e.run_id = s.run_id
+                               AND e.kind IN ('run_finished', 'run_lost'))
+             ORDER BY s.seq",
+            &[&run.to_string(), &crate::run::RUN_LOST_AFTER.as_secs_f64()],
+        )
+        .await
+    }
+
+    /// The runs whose cleanup has not finished.
+    pub async fn unfinished_cleanups(&self) -> Result<Vec<RunId>> {
+        self.runs_of(
+            "SELECT DISTINCT s.run_id FROM elrio_events s
+             WHERE s.kind = 'run_cleanup_started'
+               AND NOT EXISTS (SELECT 1 FROM elrio_events e WHERE e.run_id = s.run_id
+                               AND e.kind = 'run_cleaned_up')
+             ORDER BY s.run_id",
+            &[],
+        )
+        .await
+    }
+
+    /// The runs now in `project` that succeeded before `before_ms`, and were
+    /// not put there since, by themselves or with their analysis, whose
+    /// pipeline marks its results, and that were not cleaned up yet.
+    pub(crate) async fn due_for_cleanup(
+        &self,
+        project: &ProjectKey,
+        before_ms: i64,
+    ) -> Result<Vec<RunId>> {
+        self.runs_of(
+            "SELECT p.run_id FROM elrio_run_places p
+             JOIN elrio_events s ON s.run_id = p.run_id AND s.kind = 'run_started'
+             JOIN elrio_events f ON f.run_id = p.run_id AND f.kind = 'run_finished'
+             WHERE p.project = $1 AND f.payload->>'status' = 'succeeded' AND f.ts_ms <= $2
+               AND s.payload ? 'results'
+               AND NOT EXISTS (SELECT 1 FROM elrio_events e WHERE e.run_id = p.run_id
+                               AND (e.kind = 'run_cleanup_started'
+                                    OR e.kind = 'run_filed' AND e.ts_ms > $2))
+               AND NOT EXISTS (SELECT 1 FROM elrio_analysis_events a WHERE a.ts_ms > $2
+                               AND a.payload->>'type' = 'filed'
+                               AND (a.payload->>'number')::bigint = p.analysis)
+             ORDER BY p.run_id",
+            &[&project.as_str(), &before_ms],
+        )
+        .await
+    }
+
+    async fn runs_of(
+        &self,
+        sql: &'static str,
+        params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+    ) -> Result<Vec<RunId>> {
+        let rows = self.client.query(sql, params).await.map_err(db)?;
+        rows.iter()
+            .map(|r| {
+                let s: String = r.get(0);
+                s.parse().map_err(|_| EventLogError::Corrupt {
+                    seq: -1,
+                    message: format!("bad run id {s}"),
+                })
+            })
+            .collect()
+    }
+
     /// Whether `run` put work on the queue, that is, ran with workers.
     pub async fn run_used_workers(&self, run: RunId) -> Result<bool> {
         let row = self

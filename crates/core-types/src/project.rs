@@ -347,6 +347,15 @@ pub enum ProjectEvent {
         folder: String,
         by: Actor,
     },
+    /// The project's runs are cleaned up this many days after they succeed,
+    /// or not by themselves when `after_days` is absent (ARCHITECTURE.md
+    /// §16.9).
+    CleanupSet {
+        key: ProjectKey,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_days: Option<u32>,
+        by: Actor,
+    },
 }
 
 /// An analysis's number: unique in the install, given in order from 1 and

@@ -260,3 +260,22 @@ test("a_server_that_only_reads_says_how_to_add_an_analysis", async ({ page }) =>
   await expect(page.locator("main")).toContainText("with elrio analyses on the command line");
   await expect(page.getByRole("button", { name: "Add an analysis" })).toHaveCount(0);
 });
+
+test("a_project_is_set_to_clean_up_its_runs_by_themselves", async ({ page }) => {
+  const errors = noBrowserErrors(page);
+  await page.goto("/projects/atlas");
+  await page.getByRole("link", { name: "Storage" }).click();
+  const now = page.locator('[data-field="cleanup-now"]');
+  await expect(now).toContainText("only by hand");
+  const itself = page.getByLabel("Clean up this project's runs by themselves");
+  await itself.check();
+  await page.getByLabel("Days after a run succeeds").fill("45");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(now).toContainText("45 days after they succeed");
+  await page.reload();
+  await expect(page.getByLabel("Days after a run succeeds")).toHaveValue("45");
+  await itself.uncheck();
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(now).toContainText("only by hand");
+  expect(errors).toEqual([]);
+});

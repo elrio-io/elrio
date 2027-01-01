@@ -73,8 +73,9 @@ test("the database cannot be deleted until someone switches its protection off",
   synth().hasResourceProperties("AWS::RDS::DBInstance", { DeletionProtection: true });
 });
 
-test("a deleted or replaced file can be got back for 90 days", () => {
-  type Rule = Record<string, unknown> & { Status: string };
+type Rule = Record<string, unknown> & { Status: string; TagFilters?: unknown; Prefix?: unknown };
+
+function rules(): Rule[] {
   const buckets = Object.values(synth().findResources("AWS::S3::Bucket"));
   assert.equal(buckets.length, 1);
   const props = buckets[0].Properties as {
@@ -82,15 +83,26 @@ test("a deleted or replaced file can be got back for 90 days", () => {
     LifecycleConfiguration: { Rules: Rule[] };
   };
   assert.deepEqual(props.VersioningConfiguration, { Status: "Enabled" });
-  const rules = props.LifecycleConfiguration.Rules.filter((r) => r.Status === "Enabled");
-  const old = rules.filter((r) => r.NoncurrentVersionExpiration);
+  return props.LifecycleConfiguration.Rules.filter((r) => r.Status === "Enabled");
+}
+
+test("a deleted or replaced file can be got back for 90 days", () => {
+  const old = rules().filter((r) => r.NoncurrentVersionExpiration && !r.TagFilters);
   assert.deepEqual(old.map((r) => r.NoncurrentVersionExpiration), [{ NoncurrentDays: 90 }]);
   // No rule ends a file that is in use, or an old copy any sooner.
-  for (const r of rules) {
+  for (const r of rules()) {
     for (const p of ["ExpirationInDays", "ExpirationDate", "NoncurrentVersionExpirationInDays"]) {
       assert.equal(r[p], undefined, p);
     }
   }
+});
+
+test("a file that a cleanup deleted can be got back for 7 days", () => {
+  const sooner = rules().filter((r) => r.TagFilters);
+  assert.equal(sooner.length, 1);
+  // crates/cas/src/s3raw.rs puts this tag on a file before it deletes it.
+  assert.deepEqual(sooner[0].TagFilters, [{ Key: "elrio", Value: "cleaned-up" }]);
+  assert.deepEqual(sooner[0].NoncurrentVersionExpiration, { NoncurrentDays: 7 });
 });
 
 test("the machines cannot delete a file's old copies", () => {
@@ -104,6 +116,8 @@ test("the machines cannot delete a file's old copies", () => {
   const denied = all.filter((s) => s.Effect === "Deny" && [s.Action].flat().includes("s3:DeleteObjectVersion"));
   assert.equal(denied.length, 1);
   assert.deepEqual(denied[0].Resource, { "Fn::Join": ["", [{ "Fn::GetAtt": [store, "Arn"] }, "/*"]] });
+  // Nor give one that is deleted already the tag that ends it sooner.
+  assert.ok([denied[0].Action].flat().includes("s3:PutObjectVersionTagging"));
   // Nor change how long they are kept, or stop keeping them.
   for (const a of all.filter((s) => s.Effect === "Allow").flatMap((s) => [s.Action].flat())) {
     assert.ok(!/^(\*|s3:\*|s3:Put\*|s3:PutBucket.*|s3:PutLifecycle.*)$/.test(a), a);

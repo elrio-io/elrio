@@ -68,6 +68,7 @@ impl Engine {
             .into_iter()
             .map(|r| (r.step.clone(), r))
             .collect();
+        let cleaned = self.cleaned_tasks(from).await?;
         let was_given = requested(&log.run_events(from).await?);
 
         // Inputs whose digest is known before the run: local files, and S3
@@ -155,6 +156,12 @@ impl Engine {
             let task_hash = identity.task_hash()?;
             let allowed = ctx.plan.select.allows(&name);
             match log.run_result(from, task_hash).await? {
+                Some(_) if allowed && cleaned.contains(&name) => push(
+                    false,
+                    Some(format!(
+                        "its files were deleted when run {from} was cleaned up"
+                    )),
+                ),
                 Some(manifest) if allowed && (identity.env_lock.hermetic || ctx.process_ok) => {
                     let m = load_manifest(source.as_ref(), &manifest).await?;
                     if let Some(planner) = planner.as_ref().filter(|p| p.has_tables(&name)) {
