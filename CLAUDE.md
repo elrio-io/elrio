@@ -191,6 +191,7 @@ request, unless a developer asks you to in chat. To review one, comment on it.
 | `docs/pipeline-json.md`, `docs/commands.md` | Every field and every command, to look up |
 | `docs/status.md` | What works, how it was checked, and what is missing |
 | `deploy/aws/README.md` | How to set up elrio on AWS. It is a page of the website too |
+| `docs/look-after-aws.md` | For whoever runs an install on AWS: upgrades, deleted files, taking it down |
 | `docs/site/README.md` | How the website is built and published |
 | `ARCHITECTURE.md`, `ui/STYLE.md`, `schema/` | How it is built, for engineers and agents |
 
@@ -286,6 +287,14 @@ cd ui && pnpm dev                            # the pages with instant reloads; /
 pnpm --filter ui build                       # build ui/dist, which release builds of elrio embed
 pnpm --filter ui gen:types                   # regenerate ui/src/api/types.ts after changing the API's types
 pnpm --filter ui test                        # build, then browser tests against a real elrio serve over toy runs (needs Postgres and LocalStack, below)
+```
+
+The AWS setup (`deploy/aws/`, written with AWS CDK; `ARCHITECTURE.md` §14.7 has
+its rules). The tests need no AWS account:
+
+```sh
+cd deploy/aws && pnpm install && pnpm test
+pnpm run template                            # the template that each release carries
 ```
 
 JavaScript packages are installed with pnpm, never npm (`ARCHITECTURE.md`

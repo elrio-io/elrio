@@ -1,5 +1,5 @@
 # Loads this laptop's settings for the scripts here from deploy/aws/settings.env,
-# if there is one (README.md, The helper scripts): which AWS profile, region
+# if there is one (docs/look-after-aws.md): which AWS profile, region
 # and install. Sourced by the scripts: . "$(dirname "$0")/settings.sh"
 # The file is never committed; copy settings.example.env to start it.
 settings=${ELRIO_SETTINGS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/settings.env}
