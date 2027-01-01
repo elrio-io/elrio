@@ -182,25 +182,37 @@ impl Env {
         events.into_iter().map(|e| e.event).collect()
     }
 
+    /// Where the run's page and the list of runs say that it stands.
     async fn stands(&self, run: RunId) -> RunState {
         let engine = self.engine().await;
-        let view = engine::view::load_run(&engine, run).await.unwrap();
-        let state = view.unwrap().state;
-        // The list of runs asks the database itself.
-        let filter = engine::view::RunFilter {
-            runs: vec![run],
-            states: vec![state],
-            ..Default::default()
+        let read = async || {
+            let view = engine::view::load_run(&engine, run).await.unwrap();
+            view.unwrap().state
         };
-        let counts = engine::view::count_runs(&engine, &filter).await.unwrap();
-        let of_it = match state {
-            RunState::Interrupted => counts.interrupted,
-            RunState::Lost => counts.lost,
-            RunState::Running => counts.running,
-            _ => counts.succeeded + counts.failed + counts.cancelled,
-        };
-        assert_eq!((counts.total, of_it), (1, 1), "{state:?}: {counts:?}");
-        state
+        let mut state = read().await;
+        loop {
+            // The list of runs asks the database itself.
+            let filter = engine::view::RunFilter {
+                runs: vec![run],
+                states: vec![state],
+                ..Default::default()
+            };
+            let counts = engine::view::count_runs(&engine, &filter).await.unwrap();
+            // A takeover may have come between the two questions.
+            let after = read().await;
+            if after != state {
+                state = after;
+                continue;
+            }
+            let of_it = match state {
+                RunState::Interrupted => counts.interrupted,
+                RunState::Lost => counts.lost,
+                RunState::Running => counts.running,
+                _ => counts.succeeded + counts.failed + counts.cancelled,
+            };
+            assert_eq!((counts.total, of_it), (1, 1), "{state:?}: {counts:?}");
+            return state;
+        }
     }
 }
 
