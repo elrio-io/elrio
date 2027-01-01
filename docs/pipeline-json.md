@@ -7,7 +7,8 @@ If your editor supports JSON Schema, point it at
 [spec.schema.json](../schema/spec.schema.json). It then marks mistakes as you type.
 
 Names of inputs, tables, steps, outputs and parameters can have letters, digits and `_`, and
-can't start with a digit.
+can't start with a digit. Use each name once in its list: elrio refuses a file with two steps
+called `trim`, and says which line the second one is on. A step and an input can share a name.
 
 ## The whole file
 

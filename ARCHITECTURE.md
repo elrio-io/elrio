@@ -127,6 +127,10 @@ denies `unsafe`, so SIGPIPE is not reset.
 }
 ```
 
+- **A name used twice in one object is refused** (`engine::repeats`, called by
+  `pipelines::load_spec`), with its place and line. `serde_json` would keep the
+  last one without a word and lose a step. Copies already in the store are read
+  without this check, so that old runs still open.
 - `command` is either `argv` (exec'd directly) or `script` (run as
   `/bin/sh -eu -c`, with `pipefail` when it has a pipe, §6.3).
 - Templates are a small engine-owned language: `{params.X}`, `{inputs.X}` and
