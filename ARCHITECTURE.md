@@ -3107,6 +3107,27 @@ may do is not built (issue 97).
   slot `command-line <address>` (keychain account or `keys.json` key),
   never the address's own slot, so `elrio mcp` never uses it; `--api`
   commands send it (`login::signed_in`).
+- **Looking through a server** (`crates/cli/src/through.rs`). `--api <address>`
+  on any command, or `ELRIO_API` for all of them, sends a command that only
+  looks to that server's API: `runs`, `status`, `watch`, `logs`, `compare`,
+  `provenance`, `cat`, `pipelines`, `builds`, `builds show`, `projects` with
+  `members` and `folders`, `analyses` and `accounts`. It opens no database and
+  no store, and prints what the same command prints beside the database
+  (`every_command_that_looks_says_the_same_through_a_server_without_a_database`),
+  from the same types. `through::does` sorts every command, so a new one
+  must be put in a class to compile. One that changes something, and `run` and
+  `plan`, which read files here, is refused before anything is opened: done here
+  instead, its work would go to another history. A command about this machine
+  (`db`, `store`, `worker`, `serve`) refuses `--api` and ignores `ELRIO_API`.
+  `elrio mcp` and `elrio cloud` read only their own `--api`. `elrio serve`
+  removes `ELRIO_API` from the runs it starts, and `elrio mcp` from the server it
+  starts. `watch` reads the run's stream and, when the
+  connection breaks, opens it again after the last entry it has. A log says how
+  it ends, so one that stops short is an error. `cat` checks the bytes against
+  the fingerprint itself, because they can come straight from S3 by a signed
+  link. A comparison searches at most 32 MiB for signs that a file can never
+  repeat, as on the web, where the one beside the database searches everything.
+  The API sends logs as JSON, so bytes in them that are not UTF-8 are replaced.
 - **Keys end** (`elrio_agent_keys.expires_ms`, `KEY_LIFE_MS` = 30 days
   from `created_ms`; rows from before 2026-12-16 get now + 30 days when the
   schema is applied). `check_key_at` gives `Works`, `Ended` or `Unknown`;
@@ -3330,9 +3351,12 @@ A key that never ends still works after it has been forgotten or stolen, and
 getting another takes one command. On Linux the key is in a file that only its
 owner can read.
 
-**A person's own command line has their full role.** Treating it as an agent
-would have people approve their own commands on the Requests page. Someone who
-steals that key can do what the person can until it ends or is cancelled.
+**A person's own command line only looks at a server.** It sees what the person
+sees, so that nobody needs the database password. An agent on the same computer
+can use the same login, so with the person's full role it could start runs
+and sign them off in the person's name. The cost is that people start runs in the
+browser. Adding a pipeline version is the exception, and waits for the person's
+click there (§19).
 
 **elrio keeps no passwords.** People log in through any OpenID Connect service.
 Storing passwords and resetting them is the riskiest part of logins, and most

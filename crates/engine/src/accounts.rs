@@ -99,6 +99,9 @@ pub fn day(ms: i64) -> String {
 /// What to tell a person whose agent's key has ended or is ending: how to
 /// get another, on the computer the agent runs on.
 pub fn renew_with(address: &str, agent: &str) -> String {
+    if agent == COMMAND_LINE {
+        return format!("run: elrio login {address}");
+    }
     format!("on the computer it runs on, run: elrio login {address} --agent {agent}")
 }
 

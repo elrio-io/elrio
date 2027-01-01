@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use core_types::project::{ProjectEvent, ProjectKey};
 use core_types::reuse::Actor;
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::eventlog::EventLogError;
 use crate::session::{Db, DbError};
@@ -19,7 +19,7 @@ fn db(e: DbError) -> EventLogError {
 }
 
 /// A project, with how many runs are in it now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectView {
     pub key: ProjectKey,
     pub name: String,
@@ -29,7 +29,7 @@ pub struct ProjectView {
 }
 
 /// An S3 folder that only its project's members may browse or launch on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectFolder {
     pub project: ProjectKey,
     /// `s3://<bucket>/<folder>/`.
