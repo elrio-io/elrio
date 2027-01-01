@@ -218,6 +218,16 @@ This removes the server, the workers and the web address. Your files, the histor
 run and people's accounts stay. The database still costs about $12 a month, and the files
 what they did before.
 
+elrio says that the install is down once AWS has ended the server and the load balancer. If it
+can't see that, it names what may still run, so that you can end it in the EC2 console. AWS
+doesn't record an end that you do by hand, so elrio names it again if you repeat the command. If
+you stop the command half-way, AWS carries on, and the same command shows how it ended.
+
+**With elrio 0.4.0 or older,** the server and the load balancer may still run after
+`elrio cloud down`, at about $55 a month, even if it said that the install is down. Update elrio
+on your own computer and run `elrio cloud down` again. We found this in AWS's documentation and
+in tests without AWS.
+
 It refuses while a run is going. `elrio cloud up` brings everything back, on the newest release.
 To stay on the one you had, add `--version` with its number.
 
