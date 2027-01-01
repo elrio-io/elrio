@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -251,6 +252,126 @@ async fn sigterm_finishes_the_current_task_then_exits() {
     c.start_worker("wb", &[]); // picks up `count`, which wa never claimed
     let r: Value = serde_json::from_slice(&run.wait_with_output().unwrap().stdout).unwrap();
     assert_eq!(r["status"], "succeeded", "{r}");
+}
+
+/// Starts a run whose orchestrator is killed (SIGKILL) while a worker holds
+/// `transform`, and makes its silence two minutes long. Returns its id.
+async fn kill_an_orchestrator(c: &Cluster) -> String {
+    testkit::long_running_pg();
+    let mut run = c.spawn_run();
+    c.wait_claimed("transform", "w1").await;
+    run.kill().unwrap();
+    run.wait().unwrap();
+    let aged = testkit::sql(
+        &c.url,
+        "UPDATE elrio_runs SET last_seen = now() - interval '2 minutes' RETURNING run_id",
+    );
+    assert_eq!(aged.len(), 1);
+    aged[0].clone()
+}
+
+fn said(out: &std::process::Output) -> String {
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    text(&out.stdout) + &text(&out.stderr)
+}
+
+/// The run's status as `elrio status --json` has it, checked against a
+/// history in which every step ended once.
+fn finished_once(c: &Cluster, run: &str) {
+    let out = c
+        .cmd("store", &["status", "--run", run, "--json"])
+        .output()
+        .unwrap();
+    let s: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(s["status"], "succeeded", "{s}");
+    assert_eq!(s["taken_over"].as_array().unwrap().len(), 1, "{s}");
+    let once = testkit::sql(
+        &c.url,
+        "SELECT payload->>'step' || ' ' || count(*) FROM elrio_events
+         WHERE kind = 'outputs_committed' GROUP BY payload->>'step' ORDER BY 1",
+    );
+    assert_eq!(once, ["count 1", "repeat 1", "transform 1"]);
+    let runs = testkit::sql(&c.url, "SELECT run_id FROM elrio_runs");
+    assert_eq!(runs, [run], "no second run");
+}
+
+#[tokio::test]
+async fn serve_takes_over_an_interrupted_run_on_its_queue() {
+    let mut c = Cluster::new();
+    c.start_worker("w1", &[]);
+    let gate = testkit::Gate::new(c.dir.path());
+    c.hold_transform(&gate);
+    let run = kill_an_orchestrator(&c).await;
+    gate.open();
+    // The server machine is back.
+    let args = [
+        "serve",
+        "--listen",
+        "127.0.0.1:0",
+        "--allow-launch",
+        "--launch-workers",
+    ];
+    let mut server = c.cmd("store", &args);
+    let server = server.stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    c.workers.push(server.unwrap());
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let ended = "SELECT payload->>'status' FROM elrio_events WHERE kind = 'run_finished'";
+    while testkit::sql(&c.url, ended) != ["succeeded"] {
+        assert!(Instant::now() < deadline, "nobody carried the run on");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    finished_once(&c, &run);
+}
+
+#[tokio::test]
+async fn status_and_watch_say_interrupted_until_a_person_takes_the_run_over() {
+    let mut c = Cluster::new();
+    c.start_worker("w1", &[]);
+    let gate = testkit::Gate::new(c.dir.path());
+    c.hold_transform(&gate);
+    let run = kill_an_orchestrator(&c).await;
+    let status = said(&c.cmd("store", &["status", "--run", &run]).output().unwrap());
+    assert!(
+        status.contains("  interrupted: its orchestrator on "),
+        "{status}"
+    );
+    assert!(
+        status.contains("was last seen 2m ago; waiting 57m more"),
+        "{status}"
+    );
+    assert!(status.contains("`elrio runs take-over TOY-D"), "{status}");
+    let listed = said(&c.cmd("store", &["runs"]).output().unwrap());
+    assert!(listed.contains("interrupted"), "{listed}");
+
+    let mut watch = c.cmd("store", &["watch", &run]);
+    let mut watch = watch.stdout(Stdio::piped()).spawn().unwrap();
+    let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
+    let mut until = |what: &str| {
+        let found = lines.find(|l| l.as_ref().unwrap().starts_with(what));
+        assert!(found.is_some(), "watch never said {what}");
+    };
+    until("interrupted: its orchestrator went silent");
+    let taker = ["runs", "take-over", &run, "--json"];
+    let taker = c.cmd("store", &taker).stdout(Stdio::piped()).spawn();
+    until("running again");
+    // Someone else who tries now is told why not.
+    let second = c.cmd("store", &["runs", "take-over", &run]).output();
+    let second = second.unwrap();
+    assert_eq!(second.status.code(), Some(2), "{}", said(&second));
+    assert!(said(&second).contains("still has an orchestrator"));
+    gate.open();
+    until("Succeeded");
+    assert!(watch.wait().unwrap().success());
+    let out = taker.unwrap().wait_with_output().unwrap();
+    assert!(out.status.success());
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        (&r["run_id"], &r["status"]),
+        (&json!(run), &json!("succeeded"))
+    );
+    assert_eq!(executed(&r), ["count", "repeat", "transform"]);
+    assert_eq!(c.cat(&r["steps"]["count"]["outputs"]["out"]), "6 9 51\n");
+    finished_once(&c, &run);
 }
 
 #[test]

@@ -10,12 +10,15 @@ export function StopRun({
   run,
   name,
   started,
+  interrupted = false,
   onStopped,
   onClose,
 }: {
   run: string;
   name: string;
   started: boolean;
+  /** Its orchestrator is gone, so nobody hears of it yet. */
+  interrupted?: boolean;
   onStopped: () => void;
   /** The question is over, whatever the answer was. */
   onClose: () => void;
@@ -42,6 +45,7 @@ export function StopRun({
           {started
             ? "The steps it is running are cut short, and no more start. What it has finished is kept, so it can be resumed later."
             : "It has not started, and then never does."}
+          {interrupted && " It is interrupted, so it stops once another elrio has taken it over."}
         </p>
         <div className="flex flex-wrap gap-2">
           <Button variant="primary" disabled={busy} onClick={() => void stop()}>

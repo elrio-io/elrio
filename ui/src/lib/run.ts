@@ -107,12 +107,16 @@ export function toneOfAll(steps: StepView[]): Tone {
   return "wait";
 }
 
+/** Whether a run has yet to end: one that waits for another orchestrator to
+ * take it over goes on after that (ARCHITECTURE.md §14.8). */
+export const isGoing = (state: RunView["state"]) => state === "running" || state === "interrupted";
+
 /** "93 done · 3 failed", "96 of 96 done", "not run: quant failed". `total` is
  * how many tasks the step has in all, when that is known, and more of them may
- * start while the run's `state` is running. `waits` is what it waits for
+ * start while the run is going. `waits` is what it waits for
  * until that is known. */
 export function countWords(list: StepView[], total: number | undefined, state: RunView["state"], why?: string, waits?: string): string {
-  const going = state === "running";
+  const going = isGoing(state);
   const n = (t: Tone) => list.filter((s) => toneOf(s.state) === t).length;
   const [ok, bad, run, cut] = [n("ok"), n("bad"), n("run"), n("warn")];
   const queued = list.filter((s) => s.state === "queued").length;

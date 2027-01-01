@@ -98,7 +98,7 @@ export type RunId = string;
 /**
  * Where a run stands.
  */
-export type RunState = ("running" | "succeeded" | "failed" | "cancelled") | "lost";
+export type RunState = ("running" | "succeeded" | "failed" | "cancelled") | "interrupted" | "lost";
 /**
  * Whether a run's results count, within its analysis (ARCHITECTURE.md §18).
  */
@@ -347,6 +347,23 @@ export type Event =
       reason?: RunFailure | null;
       status: RunStatus;
       type: "run_finished";
+    }
+  | {
+      from_host: string;
+      /**
+       * Where the new orchestrator runs, and where the old one did.
+       */
+      host: string;
+      /**
+       * When the old one was last seen, in milliseconds since the Unix
+       * epoch.
+       */
+      last_seen_ms: number;
+      /**
+       * Says who is in charge from here on: one more than before.
+       */
+      token: number;
+      type: "run_taken_over";
     }
   | {
       host: string;
@@ -2610,6 +2627,10 @@ export interface RunView {
    */
   host?: string | null;
   inputs: InputProgress;
+  /**
+   * Only while it waits to be taken over.
+   */
+  interrupted?: InterruptedView | null;
   last_seen_s?: number | null;
   lost?: LostRecord | null;
   /**
@@ -2687,7 +2708,7 @@ export interface RunView {
   /**
    * Where a run stands.
    */
-  state: ("running" | "succeeded" | "failed" | "cancelled") | "lost";
+  state: ("running" | "succeeded" | "failed" | "cancelled") | "interrupted" | "lost";
   /**
    * How it finished, if it did.
    */
@@ -2700,6 +2721,10 @@ export interface RunView {
    * is stopping until it has ended.
    */
   stop?: StopView | null;
+  /**
+   * Each time it was taken over, oldest first.
+   */
+  taken_over?: TakeoverView[];
   /**
    * What it is for, if someone said.
    */
@@ -2773,6 +2798,20 @@ export interface InputRetry {
   attempt: number;
   cause: SourceFailure;
   retry_in_ms: number;
+}
+/**
+ * A run that waits to be taken over (ARCHITECTURE.md §14.8).
+ */
+export interface InterruptedView {
+  /**
+   * Where its orchestrator ran.
+   */
+  host: string;
+  last_seen_ms: number;
+  /**
+   * When it is lost, unless it is taken over by then.
+   */
+  until_ms: number;
 }
 /**
  * A loss the history records.
@@ -2977,6 +3016,18 @@ export interface StopView {
   ts_ms: number;
 }
 /**
+ * One time that another orchestrator took the run over.
+ */
+export interface TakeoverView {
+  from_host: string;
+  host: string;
+  /**
+   * When the one before was last seen.
+   */
+  last_seen_ms: number;
+  ts_ms: number;
+}
+/**
  * The analysis to file a run in, or none when `analysis` is absent
  * (ARCHITECTURE.md §18). It takes the analysis's project; leaving keeps
  * the project it had through it.
@@ -3174,6 +3225,10 @@ export interface Outside {
 export interface RunCounts {
   cancelled: number;
   failed: number;
+  /**
+   * Those that wait to be taken over.
+   */
+  interrupted?: number;
   lost: number;
   /**
    * By the pipeline's name, whatever version is asked for.

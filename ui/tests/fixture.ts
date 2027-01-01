@@ -33,8 +33,9 @@ export interface Fixture {
    * size: 96 samples (8 on two lanes), with 3 failing in `wide_failed`.
    * `plots` made a picture, a table, an HTML report, a folder and bytes.
    * `oldest`, which failed, has 49 old runs after it, so it is never on the
-   * first page of the list. */
-  runs: Record<"oldest" | "lost" | "reclaimed" | "big" | "failed" | "fanout" | "ok" | "plots" | "reused" | "wide_ok" | "wide_failed", string>;
+   * first page of the list. `interrupted` was taken over by orchestrator-2,
+   * which went silent too. */
+  runs: Record<"oldest" | "lost" | "interrupted" | "reclaimed" | "big" | "failed" | "fanout" | "ok" | "plots" | "reused" | "wide_ok" | "wide_failed", string>;
   /** Each of those runs' numbers, such as `TOY-DRAFT-3`; `fanout` is
    * `FANOUT-DRAFT-1`, in analysis 1 ("Batch 3 quantification", in ATLAS)
    * and titled "Batch 3". Runs written straight into the history have none. */

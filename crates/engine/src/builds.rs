@@ -484,7 +484,7 @@ impl Engine {
                 // Not cancellable: a half-built image is useless, and others
                 // may be waiting for it.
                 match dispatcher
-                    .dispatch(Job::Build(spec), CancellationToken::new())
+                    .dispatch(Job::Build(spec), None, CancellationToken::new())
                     .await
                 {
                     Ok(a) => a.outcome,

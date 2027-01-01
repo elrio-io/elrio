@@ -16,7 +16,11 @@ use crate::run::{EngineError, Result};
 use crate::session::DbError;
 
 pub(crate) fn pg(e: impl Into<DbError>) -> EngineError {
-    EngineError::Database(e.into().to_string())
+    let e = e.into();
+    match crate::eventlog::is_replaced(&e) {
+        true => EngineError::EventLog(crate::eventlog::EventLogError::Replaced),
+        false => EngineError::Database(e.to_string()),
+    }
 }
 
 /// Connects to a database this program can use, creating the tables in an

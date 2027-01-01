@@ -408,6 +408,7 @@ struct Screen {
     json: bool,
     tty: bool,
     first: bool,
+    interrupted: bool,
     /// What was shown last.
     steps: BTreeMap<String, StepView>,
     inputs: InputProgress,
@@ -419,12 +420,14 @@ impl Screen {
             json,
             tty: !json && std::io::stdout().is_terminal(),
             first: true,
+            interrupted: false,
             steps: BTreeMap::new(),
             inputs: InputProgress::default(),
         }
     }
 
-    fn show(&mut self, view: &RunView, mut items: Vec<Item>, lost: bool) -> Result<()> {
+    fn show(&mut self, view: &RunView, mut items: Vec<Item>, state: RunState) -> Result<()> {
+        let lost = state == RunState::Lost;
         let steps = step_views(view);
         let first = self.first;
         let status = view.status;
@@ -452,7 +455,7 @@ impl Screen {
             write!(
                 out,
                 "\x1b[H\x1b[2J{}",
-                header(&name, &steps, status, lost, stop.is_some())
+                header(&name, &steps, status, state, stop.is_some())
             )?;
             for line in input_lines(inputs) {
                 writeln!(out, "{line}")?;
@@ -469,11 +472,20 @@ impl Screen {
             out.flush()?;
         } else {
             let mut out = std::io::stdout().lock();
+            let interrupted = state == RunState::Interrupted;
+            if interrupted != self.interrupted {
+                let words = match interrupted {
+                    true => "interrupted: its orchestrator went silent; waiting to be taken over",
+                    false => "running again",
+                };
+                writeln!(out, "{words}")?;
+            }
+            self.interrupted = interrupted;
             if first {
                 write!(
                     out,
                     "{}",
-                    header(&name, &steps, status, lost, stop.is_some())
+                    header(&name, &steps, status, state, stop.is_some())
                 )?;
             }
             if first || *inputs != self.inputs {
@@ -510,8 +522,8 @@ impl Screen {
 }
 
 /// The exit code of `watch`, once the run has ended.
-fn ended(status: Option<RunStatus>, lost: bool) -> Option<ExitCode> {
-    match (status, lost) {
+fn ended(status: Option<RunStatus>, state: RunState) -> Option<ExitCode> {
+    match (status, state == RunState::Lost) {
         (Some(RunStatus::Succeeded), _) => Some(ExitCode::SUCCESS),
         (Some(_), _) => Some(ExitCode::from(1)),
         (None, true) => Some(ExitCode::from(2)),
@@ -584,16 +596,12 @@ pub async fn watch(cli: &Cli, run: Option<&str>) -> Result<ExitCode> {
         if !fold.under_way().is_empty() {
             fold.apply_waiting(&engine.log().waiting_attempts(&[run]).await?);
         }
+        if fold.view().status.is_none() {
+            fold.settle(engine.log().run_last_seen(run).await?);
+        }
         let view = fold.view();
-        // A recorded loss, or else what the liveness table says.
-        let lost = view.status.is_none()
-            && (view.lost.is_some()
-                || match engine.log().run_last_seen(run).await? {
-                    Some((_, age)) => age > engine::run::RUN_LOST_AFTER.as_secs_f64(),
-                    None => true,
-                });
-        screen.show(view, items, lost)?;
-        match ended(view.status, lost) {
+        screen.show(view, items, view.state)?;
+        match ended(view.status, view.state) {
             Some(code) => return Ok(code),
             None => tokio::time::sleep(POLL).await,
         }
@@ -680,7 +688,7 @@ impl Followed<'_> {
     }
 
     /// Shows what has come since, once anything has.
-    fn show(&mut self, screen: &mut Screen, lost: bool) -> Result<()> {
+    fn show(&mut self, screen: &mut Screen, state: RunState) -> Result<()> {
         if self.fold.last_seq() == 0 {
             return Ok(());
         }
@@ -692,7 +700,7 @@ impl Followed<'_> {
             .filter_map(|s| s.current().map(|a| (a.id, a.started_ms)))
             .collect();
         self.fold.apply_waiting(&since);
-        screen.show(self.fold.view(), std::mem::take(&mut self.items), lost)
+        screen.show(self.fold.view(), std::mem::take(&mut self.items), state)
     }
 }
 
@@ -727,6 +735,9 @@ pub async fn watch_through(cli: &Cli, server: &Server, run: Option<&str>) -> Res
         away = false;
         // A new stream says who waits only once somebody does.
         followed.waiting.clear();
+        // The stream does not say that the run's orchestrator went silent.
+        let mut state = state_of(server, &followed.run).await?;
+        let mut look = tokio::time::interval_at(tokio::time::Instant::now() + LOOK, LOOK);
         let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + POLL, POLL);
         loop {
             tokio::select! {
@@ -738,22 +749,28 @@ pub async fn watch_through(cli: &Cli, server: &Server, run: Option<&str>) -> Res
                     }
                     None => break,
                 },
-                _ = tick.tick() => followed.show(&mut screen, false)?,
+                _ = tick.tick() => followed.show(&mut screen, state)?,
+                _ = look.tick() => state = state_of(server, &followed.run).await?,
             }
         }
         // The stream ends with the run, and breaks off with the server.
         let status = followed.fold.view().status;
-        let lost = status.is_none()
-            && server
-                .run_if_there(&followed.run)
-                .await?
-                .is_some_and(|v| v.state == RunState::Lost);
-        followed.show(&mut screen, lost)?;
-        if let Some(code) = ended(status, lost) {
+        let state = state_of(server, &followed.run).await?;
+        followed.show(&mut screen, state)?;
+        if let Some(code) = ended(status, state) {
             return Ok(code);
         }
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// How often a run that is watched through a server is asked where it stands.
+const LOOK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Where a run stands, as far as the server can say now.
+async fn state_of(server: &Server, run: &str) -> Result<RunState> {
+    let there = server.run_if_there(run).await?;
+    Ok(there.map_or(RunState::Running, |v| v.state))
 }
 
 fn reading_item(step: &str, attempt: AttemptId, seq: i32, r: &TimedReading) -> Item {
@@ -774,15 +791,15 @@ fn header(
     run: &str,
     steps: &BTreeMap<String, StepView>,
     status: Option<RunStatus>,
-    lost: bool,
+    state: RunState,
     stopping: bool,
 ) -> String {
     let count = |label: &str| steps.values().filter(|v| v.state.label() == label).count();
-    let state = match (status, lost) {
+    let state = match (status, state) {
         (Some(s), _) => format!("{s:?}"),
-        (None, true) => "lost".into(),
-        (None, false) if stopping => "stopping".into(),
-        (None, false) => "running".into(),
+        (None, RunState::Interrupted) => "interrupted, waiting to be taken over".into(),
+        (None, RunState::Running) if stopping => "stopping".into(),
+        (None, s) => s.name().into(),
     };
     format!(
         "run {run}  {state}  {} running,{} {} committed\n",

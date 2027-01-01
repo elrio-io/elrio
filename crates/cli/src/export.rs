@@ -53,6 +53,7 @@ pub async fn export(
             "{name} {}, and only a run that succeeded has all its results. Its page has the files of the steps that finished",
             match view.state {
                 RunState::Running => "is still running",
+                RunState::Interrupted => "was interrupted, and waits to be taken over",
                 RunState::Failed => "failed",
                 RunState::Cancelled => "was stopped",
                 _ => "did not finish",

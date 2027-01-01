@@ -181,8 +181,20 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<RunFailure>,
     },
-    /// A run whose orchestrator was not seen for `RUN_LOST_AFTER`, recorded
-    /// by the next orchestrator's sweep. Not a state transition.
+    /// Another orchestrator carries on a run whose own one went silent
+    /// (ARCHITECTURE.md §14.8). Not a state transition.
+    RunTakenOver {
+        /// Where the new orchestrator runs, and where the old one did.
+        host: String,
+        from_host: String,
+        /// When the old one was last seen, in milliseconds since the Unix
+        /// epoch.
+        last_seen_ms: i64,
+        /// Says who is in charge from here on: one more than before.
+        token: i64,
+    },
+    /// A run whose orchestrator went silent, and that nobody took over in
+    /// time. Not a state transition.
     RunLost {
         host: String,
         /// When its orchestrator was last seen, in milliseconds since the
@@ -399,6 +411,7 @@ impl Event {
             Self::StepsPlanned { .. } => "steps_planned",
             Self::TaskSkipped { .. } => "task_skipped",
             Self::RunFinished { .. } => "run_finished",
+            Self::RunTakenOver { .. } => "run_taken_over",
             Self::RunLost { .. } => "run_lost",
             Self::RunNumbered { .. } => "run_numbered",
             Self::RunFiled { .. } => "run_filed",
@@ -785,6 +798,12 @@ mod tests {
         };
         let source: SourceId = "words".parse().unwrap();
         for e in [
+            Event::RunTakenOver {
+                host: "new".into(),
+                from_host: "old".into(),
+                last_seen_ms: 1,
+                token: 2,
+            },
             Event::RunLost {
                 host: "orch".into(),
                 last_seen_ms: 1,

@@ -19,9 +19,10 @@ use futures::{StreamExt, TryStreamExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::eventlog::LastSeen;
 use crate::live::LiveReading;
 use crate::planned::PlannedStep;
-use crate::run::{EngineError, RUN_LOST_AFTER};
+use crate::run::EngineError;
 use crate::task::{TaskState, apply, event_step};
 
 /// A step's state, as its label.
@@ -83,6 +84,9 @@ pub enum RunState {
     Succeeded,
     Failed,
     Cancelled,
+    /// Its orchestrator went silent, and it waits for another to take it
+    /// over (ARCHITECTURE.md §14.8).
+    Interrupted,
     /// Its orchestrator stopped without finishing it.
     Lost,
 }
@@ -95,6 +99,7 @@ impl RunState {
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
             Self::Lost => "lost",
         }
     }
@@ -386,6 +391,26 @@ pub struct LostRecord {
     pub last_seen_ms: i64,
 }
 
+/// A run that waits to be taken over (ARCHITECTURE.md §14.8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InterruptedView {
+    /// Where its orchestrator ran.
+    pub host: String,
+    pub last_seen_ms: i64,
+    /// When it is lost, unless it is taken over by then.
+    pub until_ms: i64,
+}
+
+/// One time that another orchestrator took the run over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TakeoverView {
+    pub ts_ms: i64,
+    pub host: String,
+    pub from_host: String,
+    /// When the one before was last seen.
+    pub last_seen_ms: i64,
+}
+
 /// How many steps are in each state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StepCounts {
@@ -582,6 +607,12 @@ pub struct RunView {
     #[serde(skip)]
     pub(crate) marked: BTreeMap<String, BTreeSet<String>>,
     pub lost: Option<LostRecord>,
+    /// Only while it waits to be taken over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted: Option<InterruptedView>,
+    /// Each time it was taken over, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taken_over: Vec<TakeoverView>,
     /// Where its orchestrator runs, and how long ago it was seen, while
     /// unfinished.
     pub host: Option<String>,
@@ -887,6 +918,8 @@ impl RunFold {
                 deleted: BTreeMap::new(),
                 marked: BTreeMap::new(),
                 lost: None,
+                interrupted: None,
+                taken_over: Vec::new(),
                 no_workers: None,
                 host: None,
                 last_seen_s: None,
@@ -1098,6 +1131,17 @@ impl RunFold {
                     p.settle(1);
                 }
             }
+            Event::RunTakenOver {
+                host,
+                from_host,
+                last_seen_ms,
+                ..
+            } => v.taken_over.push(TakeoverView {
+                ts_ms: e.ts_ms,
+                host: host.clone(),
+                from_host: from_host.clone(),
+                last_seen_ms: *last_seen_ms,
+            }),
             Event::RunLost { host, last_seen_ms } => {
                 v.lost = Some(LostRecord {
                     host: host.clone(),
@@ -1307,27 +1351,31 @@ impl RunFold {
     /// Settles an unfinished run's state from its liveness: where its
     /// orchestrator runs and how many seconds ago it was last seen. A run
     /// that is unfinished and has no liveness record is lost.
-    pub fn settle(&mut self, last_seen: Option<(String, f64)>) {
+    pub fn settle(&mut self, last_seen: Option<LastSeen>) {
         let v = &mut self.view;
         if v.status.is_some() {
             return;
         }
-        let lost_after = RUN_LOST_AFTER.as_secs_f64();
-        let alive = v.lost.is_none()
-            && last_seen
-                .as_ref()
-                .is_some_and(|(_, age)| *age <= lost_after);
-        if let Some((host, age)) = last_seen {
-            v.host = Some(host);
-            v.last_seen_s = Some(age);
+        v.interrupted = None;
+        v.state = match &last_seen {
+            Some(seen) if v.lost.is_none() && seen.interrupted() => {
+                let held = i64::try_from(seen.held_for.as_millis()).unwrap_or(i64::MAX);
+                v.interrupted = Some(InterruptedView {
+                    host: seen.host.clone(),
+                    last_seen_ms: seen.last_seen_ms,
+                    until_ms: seen.last_seen_ms.saturating_add(held),
+                });
+                RunState::Interrupted
+            }
+            Some(seen) if v.lost.is_none() && !seen.lost() => RunState::Running,
+            _ => RunState::Lost,
+        };
+        if let Some(seen) = last_seen {
+            v.host = Some(seen.host);
+            v.last_seen_s = Some(seen.ago_s);
         } else if let Some(l) = &v.lost {
             v.host = Some(l.host.clone());
         }
-        v.state = if alive {
-            RunState::Running
-        } else {
-            RunState::Lost
-        };
     }
 
     pub fn into_view(self) -> RunView {
@@ -1635,6 +1683,9 @@ pub struct RunCounts {
     pub succeeded: i64,
     pub failed: i64,
     pub cancelled: i64,
+    /// Those that wait to be taken over.
+    #[serde(default)]
+    pub interrupted: i64,
     pub lost: i64,
     /// By sign-off: `accepted`, `rejected`, `superseded`, or `none`.
     pub sign_offs: BTreeMap<String, i64>,
@@ -1662,6 +1713,7 @@ pub async fn count_runs(
         succeeded: at(RunState::Succeeded),
         failed: at(RunState::Failed),
         cancelled: at(RunState::Cancelled),
+        interrupted: at(RunState::Interrupted),
         lost: at(RunState::Lost),
         sign_offs: tally.sign_offs,
         projects: tally.projects,

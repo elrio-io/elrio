@@ -280,10 +280,7 @@ fn a_fresh_laptop_goes_from_nothing_to_a_working_database() {
     assert!(out.status.success(), "{}", stderr(&out));
     // As an elrio from before numbered migrations left it: elrio's own
     // database is updated without being asked.
-    testkit::sql(
-        &laptop.url(),
-        "DROP TABLE elrio_schema_changes, elrio_version_images",
-    );
+    testkit::sql(&laptop.url(), testkit::BEFORE_MIGRATIONS);
     let out = elrio(&["runs"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let out = elrio(&["db", "migrate"]);

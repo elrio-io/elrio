@@ -58,6 +58,30 @@ If you fixed the pipeline itself and saved it as a new version, name that versio
 In the browser, **Run again** starts from the beginning. To keep the finished steps, use
 the command above, or [ask an AI agent](ai-agent.md) to resume the run.
 
+## The run says "Interrupted"
+
+The machine that was directing the run went silent, usually because it restarted. This
+happens only to runs whose steps run on worker machines, as on AWS. You don't have to do
+anything. When the server is back, it carries on the same run: steps that are running
+finish, and steps that finished are kept.
+
+It takes less than two minutes once the server is back. The top of the run's page then
+says that the run was taken over.
+
+A run waits for an hour. After that it says **Lost**, and you [carry on in a new
+run](#3-carry-on). elrio also stops trying after it has carried on the same run five times in a
+row, because the run itself may be what stops the machine, for example by filling its memory.
+
+If you use worker machines without `elrio serve`, carry on the run yourself, on a computer
+that reaches the same database and storage:
+
+```sh
+elrio runs take-over RNASEQ-14
+```
+
+The run goes on in that terminal. To let runs wait longer than an hour, set
+`ELRIO_TAKE_OVER_WITHIN` to a number of minutes where you start them.
+
 ## The run succeeded, but the result looks wrong
 
 - Check the samplesheet under the run's **Inputs** tab. Two samples in each other's groups

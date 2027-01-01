@@ -192,7 +192,7 @@ const FILTER: &[Param] = &[
         name: "state",
         place: In::Query,
         kind: "string",
-        about: "Only runs that stand here now: running, succeeded, failed, cancelled or lost; given several times, at any of them",
+        about: "Only runs that stand here now: running, succeeded, failed, cancelled, interrupted (its orchestrator went silent, and it waits for another to take it over) or lost; given several times, at any of them",
     },
     Param {
         name: "run",

@@ -147,6 +147,21 @@ fn wait_for_line(
     }
 }
 
+/// Every line left in `rx` once the program that wrote them has exited. It
+/// waits for the thread that reads them, which can be behind on a busy machine.
+fn rest_of(rx: &mpsc::Receiver<(Instant, String)>) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut rest = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left) {
+            Ok((_, line)) => rest.push(line),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return rest,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("the output never ended: {rest:#?}"),
+        }
+    }
+}
+
 fn wait_with_timeout(child: &mut Child, limit: Duration) -> std::process::ExitStatus {
     let deadline = Instant::now() + limit;
     loop {
@@ -234,7 +249,7 @@ fn following_a_steps_log_shows_output_while_the_step_runs() {
     gate.open();
     let status = wait_with_timeout(&mut follow, Duration::from_secs(60));
     assert!(status.success(), "{status:?}");
-    seen.extend(lines.try_iter().map(|(_, l)| l));
+    seen.extend(rest_of(&lines));
     assert_eq!(seen, ["first", "second"]);
     assert!(run.wait().unwrap().success());
 }
@@ -419,7 +434,7 @@ fn watch_ends_when_the_run_ends() {
     let status = wait_with_timeout(&mut watch, Duration::from_secs(30));
     assert_eq!(status.code(), Some(0));
     assert!(run.wait().unwrap().success());
-    let got: Vec<String> = lines.try_iter().map(|(_, l)| l).collect();
+    let got = rest_of(&lines);
     assert_eq!(
         got.last().map(String::as_str),
         Some("Succeeded"),
@@ -532,7 +547,7 @@ fn watch_in_json_continues_live() {
     let status = wait_with_timeout(&mut watch, Duration::from_secs(60));
     assert!(status.success(), "{status:?}");
     assert!(run.wait().unwrap().success());
-    seen.extend(lines.try_iter().map(|(_, l)| l));
+    seen.extend(rest_of(&lines));
     let seqs: Vec<i64> = seen.iter().filter_map(|l| reading_seq(l)).collect();
     let unique: BTreeSet<i64> = seqs.iter().copied().collect();
     assert_eq!(seqs.len(), unique.len(), "no reading twice: {seqs:?}");
@@ -716,7 +731,7 @@ async fn watch_shows_input_copying_and_retries() {
     .unwrap();
     let status = wait_with_timeout(&mut watch, Duration::from_secs(30));
     assert!(status.success(), "{status:?}");
-    got.extend(lines.try_iter().map(|(_, l)| l));
+    got.extend(rest_of(&lines));
     let all = got.join("\n");
     assert!(all.contains("inputs: 1 of 2 copied, 3.0 GiB"), "{all}");
     assert!(

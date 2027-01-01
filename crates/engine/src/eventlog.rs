@@ -55,18 +55,41 @@ pub enum EventLogError {
     /// project that does not exist. The message is for people.
     #[error("{0}")]
     Refused(String),
+    /// Another orchestrator is in charge of the run (ARCHITECTURE.md §14.8).
+    #[error("{REPLACED}")]
+    Replaced,
+}
+
+/// What an orchestrator says that lost its run to another.
+pub const REPLACED: &str = "this elrio is no longer in charge of the run: it was silent for \
+     over a minute, and another elrio took the run over or recorded it as lost";
+
+/// The database's code for a write by an orchestrator that was replaced
+/// (crates/engine/migrations/0003_takeovers.sql).
+const REPLACED_CODE: &str = "TBREP";
+
+/// Whether the database refused a write because another orchestrator is in
+/// charge of the run.
+pub(crate) fn is_replaced(e: &DbError) -> bool {
+    e.code().is_some_and(|c| c.code() == REPLACED_CODE)
 }
 
 pub type Result<T, E = EventLogError> = std::result::Result<T, E>;
 
 fn db(e: DbError) -> EventLogError {
-    EventLogError::Database(e.to_string())
+    match is_replaced(&e) {
+        true => EventLogError::Replaced,
+        false => EventLogError::Database(e.to_string()),
+    }
 }
 
 /// Handle to the event log. Cheap to clone.
 #[derive(Debug, Clone)]
 pub struct EventLog {
     client: Db,
+    /// The run this orchestrator is in charge of, and its number for it
+    /// (ARCHITECTURE.md §14.8), which each write for that run quotes.
+    charge: Option<(RunId, i64)>,
 }
 
 impl EventLog {
@@ -74,7 +97,26 @@ impl EventLog {
     pub async fn connect(url: &str) -> crate::run::Result<Self> {
         Ok(Self {
             client: Db::connect(url).await?,
+            charge: None,
         })
+    }
+
+    /// The same history, written as the orchestrator with this number for
+    /// `run`.
+    pub(crate) fn in_charge(&self, run: RunId, token: i64) -> Self {
+        Self {
+            client: self.client.clone(),
+            charge: Some((run, token)),
+        }
+    }
+
+    /// The number to quote in a write for `run`, if it is ours.
+    pub(crate) fn token(&self, run: RunId) -> Option<i64> {
+        self.charge.filter(|(r, _)| *r == run).map(|(_, t)| t)
+    }
+
+    pub(crate) fn client(&self) -> &Db {
+        &self.client
     }
 
     /// The same history, for work that waits for as long as the database is
@@ -82,6 +124,7 @@ impl EventLog {
     pub fn patient(&self, stop: CancellationToken) -> Self {
         Self {
             client: self.client.patient(stop),
+            charge: self.charge,
         }
     }
 
@@ -201,13 +244,14 @@ impl EventLog {
             all.push(manifest.to_hex());
         }
         let (run, ts_ms) = (run_id.to_string(), now_ms());
+        let token = self.token(run_id);
         // Exactly once, even if the database restarts as it is written.
         let rows = self
             .client
             .once(
                 (
                     "WITH e AS (
-                   INSERT INTO elrio_events (run_id, ts_ms, kind, payload) VALUES ($1, $2, $3, $4) RETURNING seq),
+                   INSERT INTO elrio_events (run_id, ts_ms, kind, payload, token) VALUES ($1, $2, $3, $4, $16) RETURNING seq),
                  p AS (
                    INSERT INTO elrio_blob_producers (blob, task_hash, manifest, seq)
                    SELECT u.d, $5, $6, e.seq FROM e, unnest($7::text[]) AS u(d)),
@@ -237,6 +281,7 @@ impl EventLog {
                         &filed,
                         &project,
                         &analysis,
+                        &token,
                     ],
                 ),
                 (
@@ -522,10 +567,8 @@ impl EventLog {
                 "{name} has already ended, so there is nothing to stop"
             ));
         }
-        let gone = match self.run_last_seen(run).await? {
-            Some((_, age)) => age > crate::run::RUN_LOST_AFTER.as_secs_f64(),
-            None => false,
-        };
+        // An interrupted one stops as soon as another elrio takes it over.
+        let gone = self.run_last_seen(run).await?.is_some_and(|s| s.lost());
         if gone || any(|e| matches!(e, Event::RunLost { .. })) {
             return refused(format!(
                 "{name} was lost: the elrio that ran it is gone, so it starts no more steps"
@@ -710,7 +753,7 @@ impl EventLog {
     }
 
     /// `run`'s number as text, or its run ID if it has none.
-    async fn run_name(&self, run: RunId) -> Result<String> {
+    pub(crate) async fn run_name(&self, run: RunId) -> Result<String> {
         Ok(self
             .run_number(run)
             .await?
@@ -1199,8 +1242,23 @@ impl EventLog {
     }
 
     /// Records that the orchestrator of `run_id` is alive. Not an event:
-    /// liveness is operational state, not provenance.
+    /// liveness is operational state, not provenance. Refused once another
+    /// one is in charge.
     pub async fn run_alive(&self, run_id: RunId, host: &str) -> Result<()> {
+        if let Some(token) = self.token(run_id) {
+            let ours = self
+                .client
+                .execute(
+                    "UPDATE elrio_runs SET last_seen = now() WHERE run_id = $1 AND token = $2",
+                    &[&run_id.to_string(), &token],
+                )
+                .await
+                .map_err(db)?;
+            return match ours {
+                0 => Err(EventLogError::Replaced),
+                _ => Ok(()),
+            };
+        }
         self.client
             .execute(
                 "INSERT INTO elrio_runs (run_id, host, last_seen) VALUES ($1, $2, now())
@@ -1258,19 +1316,20 @@ impl EventLog {
             .collect()
     }
 
-    /// When the orchestrator of `run_id` was last seen: its host and how many
-    /// seconds ago. `None` if it never recorded liveness (older versions).
-    pub async fn run_last_seen(&self, run_id: RunId) -> Result<Option<(String, f64)>> {
+    /// When the orchestrator of `run_id` was last seen. `None` if it never
+    /// recorded liveness (older versions).
+    pub async fn run_last_seen(&self, run_id: RunId) -> Result<Option<LastSeen>> {
         Ok(self.runs_last_seen(&[run_id]).await?.remove(&run_id))
     }
 
     /// [`Self::run_last_seen`] of each of these runs that has one.
-    pub async fn runs_last_seen(&self, runs: &[RunId]) -> Result<BTreeMap<RunId, (String, f64)>> {
+    pub async fn runs_last_seen(&self, runs: &[RunId]) -> Result<BTreeMap<RunId, LastSeen>> {
         let ids: Vec<String> = runs.iter().map(RunId::to_string).collect();
         let rows = self
             .client
             .query(
-                "SELECT run_id, host, extract(epoch FROM now() - last_seen)::float8
+                "SELECT run_id, host, extract(epoch FROM now() - last_seen)::float8, held_for_s,
+                        (extract(epoch FROM last_seen) * 1000)::bigint
                  FROM elrio_runs WHERE run_id = ANY($1)",
                 &[&ids],
             )
@@ -1283,31 +1342,60 @@ impl EventLog {
         rows.iter()
             .map(|r| {
                 let age: f64 = r.get(2);
-                let age = match settled {
+                let ago_s = match settled {
                     true => age,
                     false => age.min(reachable.as_secs_f64()),
                 };
-                Ok((parse_run_id(r.get(0))?, (r.get(1), age)))
+                let held: i64 = r.get(3);
+                let seen = LastSeen {
+                    host: r.get(1),
+                    ago_s,
+                    last_seen_ms: r.get(4),
+                    held_for: std::time::Duration::from_secs(u64::try_from(held).unwrap_or(0)),
+                };
+                Ok((parse_run_id(r.get(0))?, seen))
             })
             .collect()
     }
 
-    /// Runs whose orchestrator was last seen more than `after` ago and that
-    /// started, and have neither `RunFinished` nor `RunLost`: its host and when it was
-    /// last seen, in milliseconds since the Unix epoch. None until the
+    /// Runs that started, have not ended, and whose orchestrator was last
+    /// seen more than `after` ago; for one that waits to be taken over, also
+    /// longer ago than it waits (ARCHITECTURE.md §14.8). None until the
     /// database has been within reach for `after`: before that, silence may
     /// only mean that they could not say anything.
-    pub async fn lost_runs(&self, after: std::time::Duration) -> Result<Vec<(RunId, String, i64)>> {
+    pub async fn lost_runs(&self, after: std::time::Duration) -> Result<Vec<Silent>> {
+        self.silent(
+            "r.last_seen < now() - make_interval(secs => GREATEST($1::float8, r.held_for_s))",
+            after,
+        )
+        .await
+    }
+
+    /// Runs whose orchestrator went silent and that wait to be taken over.
+    pub async fn interrupted_runs(&self) -> Result<Vec<Silent>> {
+        self.silent(
+            "r.last_seen < now() - make_interval(secs => $1::float8)
+             AND r.last_seen >= now() - make_interval(secs => r.held_for_s)",
+            crate::run::RUN_LOST_AFTER,
+        )
+        .await
+    }
+
+    async fn silent(&self, which: &str, after: std::time::Duration) -> Result<Vec<Silent>> {
         let rows = self
             .client
             .query(
-                "SELECT r.run_id, r.host, (extract(epoch FROM r.last_seen) * 1000)::bigint
-                 FROM elrio_runs r
-                 WHERE r.last_seen < now() - make_interval(secs => $1)
-                   AND EXISTS (SELECT 1 FROM elrio_events e WHERE e.run_id = r.run_id
-                               AND e.kind = 'run_started')
-                   AND NOT EXISTS (SELECT 1 FROM elrio_events e WHERE e.run_id = r.run_id
-                                   AND e.kind IN ('run_finished', 'run_lost'))",
+                &format!(
+                    "SELECT r.run_id, r.host, (extract(epoch FROM r.last_seen) * 1000)::bigint,
+                            r.held_for_s, r.queue, r.engine_version
+                     FROM elrio_runs r
+                     WHERE {which} AND r.ended_at IS NULL
+                       AND EXISTS (SELECT 1 FROM elrio_events e WHERE e.run_id = r.run_id
+                                   AND e.kind = 'run_started')
+                       AND NOT EXISTS (SELECT 1 FROM elrio_events e WHERE e.run_id = r.run_id
+                                       AND e.kind IN ('run_finished', 'run_lost'))
+                     ORDER BY r.run_id"
+                ),
                 &[&after.as_secs_f64()],
             )
             .await
@@ -1319,12 +1407,15 @@ impl EventLog {
         }
         rows.iter()
             .map(|r| {
-                let run: String = r.get(0);
-                let run = run.parse().map_err(|_| EventLogError::Corrupt {
-                    seq: -1,
-                    message: format!("bad run id {run}"),
-                })?;
-                Ok((run, r.get(1), r.get(2)))
+                let held: i64 = r.get(3);
+                Ok(Silent {
+                    run: parse_run_id(r.get(0))?,
+                    host: r.get(1),
+                    last_seen_ms: r.get(2),
+                    held: held > 0,
+                    queue: r.get(4),
+                    engine_version: r.get(5),
+                })
             })
             .collect()
     }
@@ -1344,6 +1435,48 @@ impl EventLog {
     }
 }
 
+/// When a run's orchestrator last said that it was there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastSeen {
+    pub host: String,
+    pub ago_s: f64,
+    /// In milliseconds since the Unix epoch.
+    pub last_seen_ms: i64,
+    /// How long the run waits to be taken over once it is silent
+    /// (ARCHITECTURE.md §14.8), counted from when it was last seen; nothing
+    /// if nobody may.
+    pub held_for: std::time::Duration,
+}
+
+impl LastSeen {
+    fn silent(&self) -> bool {
+        self.ago_s > crate::run::RUN_LOST_AFTER.as_secs_f64()
+    }
+
+    /// Its orchestrator is gone, and another may take it over.
+    pub fn interrupted(&self) -> bool {
+        self.silent() && self.ago_s <= self.held_for.as_secs_f64()
+    }
+
+    /// Its orchestrator is gone, and nobody takes it over any more.
+    pub fn lost(&self) -> bool {
+        self.silent() && !self.interrupted()
+    }
+}
+
+/// A run that has not ended and whose orchestrator is silent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Silent {
+    pub run: RunId,
+    pub host: String,
+    /// In milliseconds since the Unix epoch.
+    pub last_seen_ms: i64,
+    /// Whether it waits, or waited, to be taken over.
+    pub held: bool,
+    pub queue: Option<String>,
+    pub engine_version: Option<String>,
+}
+
 /// One step's result in a run (`elrio_run_results`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunResult {
@@ -1354,7 +1487,7 @@ pub struct RunResult {
     pub from_run: Option<RunId>,
 }
 
-fn parse_run_id(s: String) -> Result<RunId> {
+pub(crate) fn parse_run_id(s: String) -> Result<RunId> {
     s.parse().map_err(|_| EventLogError::Corrupt {
         seq: -1,
         message: format!("bad run id {s}"),
@@ -1382,7 +1515,7 @@ fn decode(r: &Row) -> Result<LoggedEvent> {
     })
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))

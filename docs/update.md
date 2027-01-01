@@ -15,26 +15,40 @@ and updating them fixes it.
 If you run your own Postgres, elrio stops after an update and asks you to run
 `elrio db migrate`. With any other setup it updates the database by itself.
 
+## From 0.4.0 or older to a newer version
+
+**Update every computer and server that shares a database** before anyone [cleans up a
+run](free-space.md), or adds a pipeline that marks an output with `"result": true`. An older
+elrio can't show a run that was cleaned up, or a list with it in, and it can't list or start any
+pipeline once one of them has such a mark.
+
+**On AWS, run `elrio cloud upgrade` before you clean up runs.** It sets how long AWS keeps the
+files that a cleanup deletes: 7 days, and 90 for all others.
+
 ## From 0.3.0 or older to a newer version
 
 **Before you upgrade AWS, update elrio on your own computer.** Then allow 15 extra minutes.
 This one upgrade makes the bucket [keep deleted files](look-after-aws.md#get-a-deleted-file-back).
 It waits for the runs that are going, and then for AWS to finish the change. Runs that
-someone starts meanwhile begin when it is done. The upgrade also sets how long AWS keeps the
-files that [cleaning up a run](free-space.md) deletes: 7 days, and 90 for all others.
+someone starts meanwhile begin when it is done.
 
 **Update every computer and server that shares a database** before anyone does one of these,
 because 0.3.0 and older can't read the result:
 
-- Adds a pipeline that has a `description`, a `prefill` or a `result`, or uses `"from": "tables.…"`. The
+- Starts a run on worker machines. If its server machine restarts, a newer elrio [carries the
+  run on](failed-runs.md#the-run-says-interrupted), and the older one can't show that run, or a
+  list with it in. It says ``unknown variant `run_taken_over` ``.
+- Adds a pipeline that has a `description` or a `prefill`, or uses `"from": "tables.…"`. The
   older elrio can't list or start any pipeline.
 - Adds or runs a pipeline that has a step that makes a [table for later
   steps](repeat-a-step.md#for-each-thing-that-an-earlier-step-finds). The older elrio can't
   list or start any pipeline, or show that run.
 - Runs a pipeline with an input that can't be copied. The older elrio can't show that run,
   or a list with it in, and says ``unknown variant `input_failed` ``.
-- [Cleans up a run](free-space.md). The older elrio can't show that run, or a list with it in.
 - Rejects a run without giving a reason. The older elrio can't show its list of runs.
+
+**Runs that are going during the update are lost if their machine restarts,** as before. Only
+runs that the newer elrio started are carried on.
 
 **Check pipelines that list the samplesheet twice,** once under `tables` and once under
 `inputs`. They no longer start with a new samplesheet alone, because the steps that read

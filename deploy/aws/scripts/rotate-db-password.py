@@ -72,7 +72,7 @@ RELEASE = "rm -f /run/elrio/launches-held"
 RUNNING = """\
 set -euo pipefail
 /usr/local/bin/elrio-env /usr/local/bin/elrio --json runs --limit 100000 |
-  python3 -c 'import json,sys; print(" ".join(r.get("number") or r["run_id"] for r in json.load(sys.stdin) if r["state"] == "running"))'
+  python3 -c 'import json,sys; print(" ".join(r.get("number") or r["run_id"] for r in json.load(sys.stdin) if r["state"] in ("running", "interrupted")))'
 """
 
 

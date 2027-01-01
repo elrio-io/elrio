@@ -20,6 +20,7 @@ use core_types::spec::{DecisionRecord, OutputKind, Resources, StepKind};
 use core_types::template::{self, RenderContext};
 use core_types::usage::{Reading, Usage};
 use core_types::{Digest, Name, SourceId, StepId};
+use futures::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
@@ -27,6 +28,7 @@ use crate::dag;
 use crate::eventlog::{EventLog, EventLogError};
 use crate::fit::MemoryBudget;
 use crate::live::{AttemptLogs, Live, SHIP_INTERVAL, Shipper};
+use crate::takeover::{Kept, Stood, UnderWay, Watch};
 use crate::task::{Running, Task, TaskState};
 
 #[derive(Debug, thiserror::Error)]
@@ -88,6 +90,9 @@ pub enum EngineError {
     /// A reuse plan that cannot start (ARCHITECTURE.md §16.5).
     #[error("cannot reuse: {0}")]
     Reuse(String),
+    /// A run that cannot be taken over (ARCHITECTURE.md §14.8).
+    #[error("{0}")]
+    TakeOver(String),
     #[error("task panicked: {0}")]
     Join(String),
     /// A step's results could not be saved on the machine that runs the whole
@@ -121,6 +126,12 @@ impl EngineError {
     /// Whether trying again a little later may work.
     fn may_pass(&self) -> bool {
         matches!(self, Self::Cas(e) if e.may_pass())
+    }
+
+    /// Whether another orchestrator is in charge of the run, so that this
+    /// one must leave it alone (ARCHITECTURE.md §14.8).
+    pub fn is_replaced(&self) -> bool {
+        matches!(self, Self::EventLog(EventLogError::Replaced))
     }
 }
 
@@ -177,6 +188,10 @@ pub struct Start {
     pub analysis: Option<core_types::project::AnalysisNumber>,
     /// Its title, if any.
     pub title: Option<String>,
+    /// How long it waits to be taken over if its orchestrator goes silent
+    /// (ARCHITECTURE.md §14.8): [`crate::takeover::HELD_FOR`] when absent,
+    /// not at all when zero. Only a run with workers waits.
+    pub held_for: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -240,6 +255,10 @@ pub(crate) struct Inner {
     pub(crate) retry_pauses: Vec<std::time::Duration>,
     /// The pipelines of the runs that pages show.
     pub(crate) specs: Arc<crate::planned::Specs>,
+    /// The silent runs seen so far, and how long one must be silent while
+    /// this process looks (ARCHITECTURE.md §14.8).
+    pub(crate) watch: Arc<Watch>,
+    pub(crate) watched_for: std::time::Duration,
 }
 
 /// Pauses before the retries of an input copy that failed with a network
@@ -308,6 +327,29 @@ impl Engine {
                 live: log.live(),
                 log,
                 ..self.inner.clone_parts()
+            }),
+        }
+    }
+
+    /// The same engine, as the orchestrator with this number for `run`
+    /// (ARCHITECTURE.md §14.8).
+    pub(crate) fn in_charge(&self, run: RunId, token: i64) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                log: self.inner.log.in_charge(run, token),
+                ..self.inner.clone_parts()
+            }),
+        }
+    }
+
+    /// Looks at a silent run for this long before it acts on it, instead of
+    /// 20 s. For tests.
+    pub fn with_watched_for(self, watched_for: std::time::Duration) -> Self {
+        let inner = Arc::try_unwrap(self.inner).unwrap_or_else(|arc| (*arc).clone_parts());
+        Self {
+            inner: Arc::new(Inner {
+                watched_for,
+                ..inner
             }),
         }
     }
@@ -468,6 +510,8 @@ impl Engine {
                 sweeping: Arc::default(),
                 retry_pauses: RETRY_PAUSES.to_vec(),
                 specs: Arc::default(),
+                watch: Arc::default(),
+                watched_for: crate::takeover::WATCHED_FOR,
             }),
         })
     }
@@ -552,26 +596,6 @@ impl Engine {
         &self.inner.live
     }
 
-    /// Records every run whose orchestrator died as lost (ARCHITECTURE.md
-    /// §1, invariant 6): those not seen for `RUN_LOST_AFTER` that have no
-    /// final entry. Returns how many it recorded.
-    pub async fn record_lost_runs(&self) -> Result<usize> {
-        let log = &self.inner.log;
-        let lost = log.lost_runs(RUN_LOST_AFTER).await?;
-        for (run, host, last_seen_ms) in &lost {
-            tracing::warn!(%run, %host, "recording a run whose orchestrator was lost");
-            log.append(
-                *run,
-                Event::RunLost {
-                    host: host.clone(),
-                    last_seen_ms: *last_seen_ms,
-                },
-            )
-            .await?;
-        }
-        Ok(lost.len())
-    }
-
     /// Recovers what crashed orchestrators left behind: lost runs, and their
     /// attempts' live rows. Run when a run starts and every minute.
     async fn after_crashes(&self) {
@@ -615,14 +639,13 @@ impl Engine {
         let mut saved = 0;
         for (run, attempts) in by_run {
             let events = log.run_events(run).await?;
-            let finished = events
-                .iter()
-                .any(|e| matches!(e.event, Event::RunFinished { .. }));
-            let lost = match log.run_last_seen(run).await? {
-                Some((_, age)) => age > RUN_LOST_AFTER.as_secs_f64(),
-                None => true,
+            let ended = |e: &core_types::event::LoggedEvent| {
+                matches!(e.event, Event::RunFinished { .. } | Event::RunLost { .. })
             };
-            if !finished && !lost {
+            // A silent run may still be taken over, and is recorded as lost
+            // before this otherwise. One with no row is from long ago.
+            let over = events.iter().any(ended) || log.run_last_seen(run).await?.is_none();
+            if !over {
                 continue;
             }
             for attempt in attempts {
@@ -823,7 +846,13 @@ impl Engine {
     /// Retries a network fault or a lost worker after each of the retry
     /// pauses, recording every retry and a final failure (ARCHITECTURE.md
     /// §14.4).
-    async fn mirror_for_run(&self, spec: IngestSpec) -> Result<Mirrored> {
+    /// The first try is `queued`, if the orchestrator before this one left a
+    /// copy of it on the queue.
+    async fn mirror_for_run(
+        &self,
+        spec: IngestSpec,
+        mut queued: Option<AttemptId>,
+    ) -> Result<Mirrored> {
         if let Some(m) = self.mirrored_already(&spec).await? {
             return Ok(m);
         }
@@ -832,7 +861,7 @@ impl Engine {
         loop {
             // Each try is a fresh ingest job.
             let try_spec = IngestSpec {
-                attempt: AttemptId::new(),
+                attempt: queued.take().unwrap_or_else(AttemptId::new),
                 ..spec.clone()
             };
             let cause = match self.mirror_once(try_spec).await {
@@ -882,6 +911,7 @@ impl Engine {
             return self.mirror_remote(&spec).await;
         };
         let source = spec.source.clone();
+        let token = self.inner.log.token(spec.run_id);
         let failed = |cause| {
             Err(EngineError::SourceCopy {
                 input: source.clone(),
@@ -891,7 +921,7 @@ impl Engine {
         // A cancelled run stops waiting for it (`Dispatcher::give_up`). A
         // worker already copying finishes, which the next run can use.
         match dispatcher
-            .dispatch(Job::Ingest(spec), CancellationToken::new())
+            .dispatch(Job::Ingest(spec), token, CancellationToken::new())
             .await?
             .outcome
         {
@@ -933,7 +963,7 @@ impl Engine {
     /// queued. If that fails, a worker makes a copy nobody needs.
     async fn give_up_dispatched(&self, run: RunId) {
         if let Some(d) = &self.inner.dispatcher
-            && let Err(e) = d.give_up(run).await
+            && let Err(e) = d.give_up(run, self.inner.log.token(run)).await
         {
             tracing::warn!(error = %e, "taking back a stopped run's queued copies failed");
         }
@@ -1098,7 +1128,7 @@ impl Engine {
         }
         // A process-mode task's tools are not in its fingerprint (flag F6), so
         // it is reused only between runs on this machine without workers.
-        let source_host = log.run_last_seen(from).await?.map(|(host, _)| host);
+        let source_host = log.run_last_seen(from).await?.map(|s| s.host);
         let process_ok = source_host.as_deref() == Some(host_name().as_str())
             && !log.run_used_workers(from).await?
             && self.inner.dispatcher.is_none();
@@ -1127,21 +1157,78 @@ impl Engine {
         cancel: CancellationToken,
         start: Start,
     ) -> Result<RunReport> {
-        // A run outlasts a database that is away, unless it is told to stop
-        // (ARCHITECTURE.md §10). Its own failure also cancels its steps, and
-        // still waits to be recorded, so it cancels a token of its own.
+        let (this, _stopping) = self.outlasting(&cancel);
+        this.run_patiently(lock, reuse, cancel, start).await
+    }
+
+    /// This engine for a run, which outlasts a database that is away unless
+    /// `cancel` tells it to stop (ARCHITECTURE.md §10).
+    pub(crate) fn outlasting(&self, cancel: &CancellationToken) -> (Self, AbortOnDrop) {
         let this = self.patient(cancel.clone());
         // Its steps may first wait for the queue's own connection; the time
         // it has left counts from now, not from when they have.
-        let _stopping = AbortOnDrop(tokio::spawn({
+        let stopping = AbortOnDrop(tokio::spawn({
             let (log, cancel) = (this.inner.log.clone(), cancel.clone());
             async move {
                 cancel.cancelled().await;
                 log.told_to_stop();
             }
         }));
-        this.run_patiently(lock, reuse, cancel.child_token(), start)
-            .await
+        (this, stopping)
+    }
+
+    /// The code of a plan's pipeline, and what a run of it counts as. Every
+    /// run is of a pipeline in the catalogue (ARCHITECTURE.md §18).
+    async fn numbering(
+        &self,
+        lock: &Lockfile,
+    ) -> Result<(
+        core_types::project::PipelineCode,
+        core_types::project::RunKind,
+    )> {
+        let Some(pipeline) = &lock.pipeline else {
+            return Err(EngineError::EventLog(EventLogError::Refused(
+                "this plan names no pipeline; every run is of a pipeline in the catalogue".into(),
+            )));
+        };
+        let Some(code) = self.inner.log.catalogue().code_of(pipeline).await? else {
+            return Err(EngineError::EventLog(EventLogError::Refused(format!(
+                "the pipeline {pipeline} is not in the catalogue; add it with \
+                 `elrio pipelines new {pipeline}`"
+            ))));
+        };
+        // A catalogue version is a run; anything else a draft.
+        let version = lock.pipeline_version.as_ref();
+        let kind = match version.and_then(|v| v.version.as_ref()) {
+            Some(_) => core_types::project::RunKind::Run,
+            None => core_types::project::RunKind::Draft,
+        };
+        Ok((code, kind))
+    }
+
+    /// Files a run that has just started, and gives it its title.
+    async fn file_and_title(
+        &self,
+        run_id: RunId,
+        kept: &Kept,
+        file: bool,
+        title: bool,
+    ) -> Result<()> {
+        use crate::eventlog::Filing;
+        let log = &self.inner.log;
+        let filing = match (kept.analysis, &kept.project) {
+            (Some(a), _) => Some(Filing::Analysis(Some(a))),
+            (None, Some(p)) => Some(Filing::Project(Some(p.clone()))),
+            (None, None) => None,
+        };
+        if let Some(filing) = filing.filter(|_| file) {
+            log.file_run(run_id, filing, kept.started_by.clone())
+                .await?;
+        }
+        if let Some(title) = kept.title.as_ref().filter(|_| title) {
+            log.title_run(run_id, Some(title), None).await?;
+        }
+        Ok(())
     }
 
     async fn run_patiently(
@@ -1157,28 +1244,8 @@ impl Engine {
         {
             return Err(EngineError::RunIdUsed(id));
         }
-        // Every run is of a pipeline in the catalogue (ARCHITECTURE.md §18),
-        // and a run in a project that does not exist never starts.
-        let Some(pipeline) = &lock.pipeline else {
-            return Err(EngineError::EventLog(EventLogError::Refused(
-                "this plan names no pipeline; every run is of a pipeline in the catalogue".into(),
-            )));
-        };
-        let Some(code) = inner.log.catalogue().code_of(pipeline).await? else {
-            return Err(EngineError::EventLog(EventLogError::Refused(format!(
-                "the pipeline {pipeline} is not in the catalogue; add it with \
-                 `elrio pipelines new {pipeline}`"
-            ))));
-        };
-        // A catalogue version is a run; anything else a draft.
-        let kind = match lock
-            .pipeline_version
-            .as_ref()
-            .and_then(|v| v.version.as_ref())
-        {
-            Some(_) => core_types::project::RunKind::Run,
-            None => core_types::project::RunKind::Draft,
-        };
+        // A run in a project that does not exist never starts.
+        let (code, kind) = self.numbering(lock).await?;
         if let Some(project) = &start.project
             && !inner.log.projects().exists(project).await?
         {
@@ -1201,15 +1268,9 @@ impl Engine {
                 "it previews a launch whose images are not built yet; it cannot run".into(),
             ));
         }
-        let plan = &lock.plan;
-        let cycle = |c: Vec<StepId>| EngineError::InvalidPlan(format!("cycle: {c:?}"));
-        // Both grow as tables are made (ARCHITECTURE.md §4.5).
-        let mut order = dag::topo_order(&plan.steps).map_err(cycle)?;
-        let mut steps = plan.steps.clone();
-        let planner = crate::made::Planner::new(plan)
-            .map_err(|e| EngineError::InvalidPlan(e.to_string()))?
-            .map(Arc::new);
-        let mut waiting = planner.as_ref().map(|p| p.waiting()).unwrap_or_default();
+        dag::topo_order(&lock.plan.steps).map_err(cycle)?;
+        crate::made::Planner::new(&lock.plan)
+            .map_err(|e| EngineError::InvalidPlan(e.to_string()))?;
         for (name, env) in lock.envs() {
             inner
                 .executor
@@ -1224,6 +1285,12 @@ impl Engine {
             Some(plan) => Some(Arc::new(self.prepare_reuse(lock, plan).await?)),
             None => None,
         };
+        // The run that this one carries on from must not go on by itself.
+        let resumed = reuse.as_ref().filter(|r| r.plan.resume);
+        let resumed = resumed.map(|r| r.plan.from_run);
+        if let Some(from) = resumed {
+            self.may_resume(from).await?;
+        }
         // Copying images takes minutes; a run cancelled meanwhile starts
         // only to be recorded as cancelled.
         tokio::select! {
@@ -1235,12 +1302,25 @@ impl Engine {
         let run_id = start.run_id.unwrap_or_else(RunId::new);
         // Alive before it is started, so that no reader sees a started run
         // that has never been seen alive, which would look lost.
-        inner.log.run_alive(run_id, &host_name()).await?;
+        let kept = Kept::new(lock, &start);
+        let held_for = start.held_for.unwrap_or(crate::takeover::HELD_FOR);
+        let held = inner
+            .dispatcher
+            .as_ref()
+            .and_then(|d| d.queue())
+            .filter(|_| !held_for.is_zero())
+            .map(|queue| (queue.name(), held_for, &kept));
+        inner.log.begin_run(run_id, &host_name(), held).await?;
         if let Some((by, _)) = inner.log.waiting_launches().stopped(run_id).await? {
             return Err(EngineError::EventLog(EventLogError::Refused(format!(
                 "the run was stopped by {by} before it started"
             ))));
         }
+        if let Some(from) = resumed {
+            self.end_wait(from).await?;
+        }
+        let this = self.in_charge(run_id, 1);
+        let inner = &this.inner;
         inner
             .log
             .append(
@@ -1261,34 +1341,78 @@ impl Engine {
             )
             .await?;
         let number = inner.log.number_run(run_id, &code, kind).await?;
-        let filing = match (start.analysis, &start.project) {
-            (Some(a), _) => Some(crate::eventlog::Filing::Analysis(Some(a))),
-            (None, Some(p)) => Some(crate::eventlog::Filing::Project(Some(p.clone()))),
-            (None, None) => None,
-        };
-        if let Some(filing) = filing {
-            inner
-                .log
-                .file_run(run_id, filing, start.started_by.clone())
-                .await?;
-        }
-        if let Some(title) = &start.title {
-            inner.log.title_run(run_id, Some(title), None).await?;
-        }
-        // The run's own area of the store (ARCHITECTURE.md §16.3).
-        let blobs = inner.run_blobs(run_id);
-
-        // Liveness for `elrio status` and the queue, recorded first above,
-        // until this function returns. Every minute it also saves logs that
-        // a crashed orchestrator left in the live tables (ARCHITECTURE.md
-        // §14.3).
+        this.file_and_title(run_id, &kept, true, true).await?;
         // Before anything else, so the next run records the last one's loss
         // even if it is short (ARCHITECTURE.md §1, invariant 6).
-        if let Err(e) = self.record_lost_runs().await {
+        if let Err(e) = this.record_lost_runs().await {
             tracing::warn!(error = %e, "recording lost runs failed");
         }
-        let _alive = AbortOnDrop(tokio::spawn({
-            let this = self.clone();
+        let going = this.report_in(run_id, &cancel);
+        this.orchestrate(lock, (run_id, number), reuse, Stood::default(), going)
+            .await
+    }
+
+    /// Carries on `run`, which this orchestrator has just taken over, from
+    /// where it stood (ARCHITECTURE.md §14.8).
+    pub(crate) async fn carry_on(
+        &self,
+        run: RunId,
+        kept: Kept,
+        reuse: Option<ReusePlan>,
+        stood: Stood,
+        events: &[core_types::event::LoggedEvent],
+        cancel: CancellationToken,
+    ) -> Result<RunReport> {
+        let going = self.report_in(run, &cancel);
+        let log = &self.inner.log;
+        // Before anything is started for a run that is to stop.
+        if log.stop_asked(run).await? {
+            going.cancel.cancel();
+        }
+        // The one before may have gone before it had said all of this.
+        let number = events.iter().find_map(|e| match &e.event {
+            Event::RunNumbered {
+                pipeline,
+                kind,
+                number,
+            } => Some(core_types::project::RunNumber {
+                pipeline: pipeline.clone(),
+                kind: *kind,
+                number: *number,
+            }),
+            _ => None,
+        });
+        let number = match number {
+            Some(number) => number,
+            None => {
+                let (code, kind) = self.numbering(&kept.lock).await?;
+                log.number_run(run, &code, kind).await?
+            }
+        };
+        let none = |is: fn(&Event) -> bool| !events.iter().any(|e| is(&e.event));
+        let file = none(|e| matches!(e, Event::RunFiled { .. }));
+        let title = none(|e| matches!(e, Event::RunTitled { .. }));
+        self.file_and_title(run, &kept, file, title).await?;
+        let process_ok = false; // Only runs with workers are taken over.
+        let reuse = reuse.map(|plan| Arc::new(ReuseCtx { plan, process_ok }));
+        self.orchestrate(&kept.lock, (run, number), reuse, stood, going)
+            .await
+    }
+
+    /// What goes on beside a run's steps, until it is dropped: this
+    /// orchestrator says that it is there, and looks whether the run is to
+    /// stop.
+    fn report_in(&self, run_id: RunId, told: &CancellationToken) -> Going {
+        let inner = &self.inner;
+        // The run's own failure also cancels its steps, and still waits to
+        // be recorded, so it cancels a token of its own.
+        let cancel = told.child_token();
+        let replaced = CancellationToken::new();
+        // Liveness for `elrio status` and the queue. Every minute it also
+        // saves logs that a crashed orchestrator left in the live tables
+        // (ARCHITECTURE.md §14.3).
+        let alive = AbortOnDrop(tokio::spawn({
+            let (this, replaced) = (self.clone(), replaced.clone());
             async move {
                 let host = host_name();
                 if let Err(e) = this.sweep_leftover_logs().await {
@@ -1297,8 +1421,10 @@ impl Engine {
                 let mut last_sweep = std::time::Instant::now();
                 loop {
                     tokio::time::sleep(RUN_HEARTBEAT).await;
-                    if let Err(e) = this.inner.log.run_alive(run_id, &host).await {
-                        tracing::warn!(error = %e, "run liveness update failed");
+                    match this.inner.log.run_alive(run_id, &host).await {
+                        Ok(()) => {}
+                        Err(EventLogError::Replaced) => return replaced.cancel(),
+                        Err(e) => tracing::warn!(error = %e, "run liveness update failed"),
                     }
                     if last_sweep.elapsed() >= SWEEP_INTERVAL {
                         last_sweep = std::time::Instant::now();
@@ -1310,7 +1436,7 @@ impl Engine {
 
         // Someone may ask for it to stop, on its page or through an agent
         // (ARCHITECTURE.md §15.2): then it ends as Ctrl-C ends it.
-        let _stop_asked = AbortOnDrop(tokio::spawn({
+        let stop_asked = AbortOnDrop(tokio::spawn({
             let (log, cancel) = (inner.log.clone(), cancel.clone());
             async move {
                 loop {
@@ -1326,17 +1452,58 @@ impl Engine {
             }
         }));
 
+        // Whoever runs it pressed Ctrl-C, so if this does not get to end it,
+        // nobody is to carry it on.
+        let let_go = AbortOnDrop(tokio::spawn({
+            let (log, told) = (inner.log.clone(), told.clone());
+            async move {
+                told.cancelled().await;
+                if let Err(e) = log.let_go(run_id).await {
+                    tracing::warn!(error = %e, "could not say that the run is to stop");
+                }
+            }
+        }));
+        Going {
+            cancel,
+            replaced,
+            _beside: [alive, stop_asked, let_go],
+        }
+    }
+
+    /// Runs the steps of a run that has started, from where it stood, to its
+    /// end.
+    async fn orchestrate(
+        &self,
+        lock: &Lockfile,
+        (run_id, number): (RunId, core_types::project::RunNumber),
+        reuse: Option<Arc<ReuseCtx>>,
+        stood: Stood,
+        going: Going,
+    ) -> Result<RunReport> {
+        let inner = &self.inner;
+        let cancel = &going.cancel;
+        let plan = &lock.plan;
+        // Both grow as tables are made (ARCHITECTURE.md §4.5).
+        let mut order = dag::topo_order(&plan.steps).map_err(cycle)?;
+        let mut steps = plan.steps.clone();
+        let planner = crate::made::Planner::new(plan)
+            .map_err(|e| EngineError::InvalidPlan(e.to_string()))?
+            .map(Arc::new);
+        let mut waiting = planner.as_ref().map(|p| p.waiting()).unwrap_or_default();
+        // The run's own area of the store (ARCHITECTURE.md §16.3).
+        let blobs = inner.run_blobs(run_id);
+
         // Sources are mirrored alongside the steps, not before them: a step
         // starts as soon as its own sources are in the store.
-        let mut sources: BTreeMap<SourceId, (Digest, u64)> = BTreeMap::new();
-        let mut mirroring: BTreeSet<SourceId> = BTreeSet::new();
-        // These stay in `mirroring`, so that they are not tried again.
-        let mut failed_inputs: BTreeMap<SourceId, SourceFailure> = BTreeMap::new();
+        let mut sources: BTreeMap<SourceId, (Digest, u64)> = stood.sources;
+        // The failed ones stay in `mirroring`, so that they are not tried again.
+        let mut failed_inputs: BTreeMap<SourceId, SourceFailure> = stood.failed_inputs;
+        let mut mirroring: BTreeSet<SourceId> = failed_inputs.keys().cloned().collect();
         let mut done: BTreeMap<StepId, Done> = BTreeMap::new();
         let mut running: BTreeSet<StepId> = BTreeSet::new();
         let mut tasks: JoinSet<Finished> = JoinSet::new();
         // Whether the run stopped waiting for the copy of an input.
-        let mut given_up = false;
+        let mut given_up = !stood.copies.is_empty();
         // Workers count their own machines' memory (ARCHITECTURE.md §14.3).
         let mut memory = match inner.dispatcher {
             None => {
@@ -1349,6 +1516,7 @@ impl Engine {
         };
         let mirror = |id: &SourceId, tasks: &mut JoinSet<Finished>| -> Result<()> {
             let job = self.source_job(lock, id)?;
+            let queued = stood.copies.get(id).copied();
             let (this, id, cancel) = (self.clone(), id.clone(), cancel.clone());
             tasks.spawn(async move {
                 let copy = async {
@@ -1357,7 +1525,8 @@ impl Engine {
                             this.mirror_local_for_run(run_id, &id, &path, digest).await
                         }
                         SourceJob::Remote(spec) => {
-                            this.mirror_for_run(IngestSpec { run_id, ..spec }).await
+                            let spec = IngestSpec { run_id, ..spec };
+                            this.mirror_for_run(spec, queued).await
                         }
                     };
                     // Then the run's own checked copy of it.
@@ -1374,6 +1543,122 @@ impl Engine {
             });
             Ok(())
         };
+        // One step, ready to run or to be waited for.
+        let prepare = async |name: &StepId,
+                             step: &ResolvedStep,
+                             resources: Resources,
+                             sources: &BTreeMap<SourceId, (Digest, u64)>,
+                             done: &BTreeMap<StepId, Done>,
+                             under_way: Option<UnderWay>| {
+            let (identity, input_sizes) = identity_for(
+                inner.executor.as_ref(),
+                blobs.as_ref(),
+                sources,
+                name,
+                step,
+                done,
+            )
+            .await?;
+            Ok::<_, EngineError>(TaskCtx {
+                inner: self.inner.clone(),
+                blobs: blobs.clone(),
+                reuse: reuse.clone(),
+                run_id,
+                name: name.clone(),
+                env: step.env.clone(),
+                kind: step.kind,
+                identity,
+                resources,
+                input_sizes,
+                image_ref: Lockfile::for_task(&lock.image_refs, name).cloned(),
+                planner: planner.clone().filter(|p| p.has_tables(name)),
+                cancel: cancel.clone(),
+                usage: tokio::sync::watch::Sender::new(Reading::default()),
+                nth_try: 1,
+                keep_failed: FAILED_FOLDERS_KEPT,
+                under_way,
+            })
+        };
+        let attend = |ctx: TaskCtx, tasks: &mut JoinSet<Finished>| {
+            tasks.spawn(async move {
+                let name = ctx.name.clone();
+                let result = async {
+                    let task_hash = ctx.identity.task_hash()?;
+                    let d = ctx.run().await?;
+                    Ok(Done {
+                        task_hash: Some(task_hash),
+                        ..d
+                    })
+                };
+                Finished::Step(name, result.await)
+            });
+        };
+        let resources_of = |name: &StepId| -> Resources {
+            Lockfile::for_task(&lock.resources, name)
+                .cloned()
+                .unwrap_or_default()
+        };
+
+        // Where the run stood, if another orchestrator had it before: the
+        // steps that had ended, with what was planned from their tables, and
+        // then those that were under way, which are waited for even if the
+        // run is to stop (ARCHITECTURE.md §14.8).
+        let made = stood.ended.iter().filter_map(|(_, e)| e.state.manifest());
+        let made: BTreeSet<Digest> = made.collect();
+        let manifests: BTreeMap<Digest, OutputManifest> = futures::stream::iter(made)
+            .map(async |m| Ok::<_, EngineError>((m, load_manifest(blobs.as_ref(), &m).await?)))
+            .buffer_unordered(MANIFESTS_AT_ONCE)
+            .try_collect()
+            .await?;
+        for (name, ended) in stood.ended {
+            let manifest = ended.state.manifest().and_then(|m| manifests.get(&m));
+            if let (Some(planner), Some(m)) = (&planner, manifest)
+                && planner.has_tables(&name)
+            {
+                let planned = planner.plan(blobs.as_ref(), &name, m).await?;
+                let planned = planned.map_err(EngineError::NotSaved)?;
+                if !stood.planned.contains(&name) {
+                    inner.log.append(run_id, planned).await?;
+                }
+                if let Some(stretch) = planner.take(&name).await {
+                    add_planned(stretch, &mut order, &mut steps, &mut waiting)?;
+                }
+            }
+            let unplanned = |n: &Name| !steps.contains_key(&name) && n.as_str() == name.as_str();
+            waiting.retain(|n, _| !unplanned(n));
+            let mut decision = ended.decision;
+            if let (None, Some(m), Some(step)) = (&decision, manifest, steps.get(&name))
+                && step.kind == StepKind::Decision
+            {
+                let hash = m.task_hash;
+                decision = Some(
+                    record_decision(&inner.log, blobs.as_ref(), run_id, &name, hash, m).await?,
+                );
+            }
+            let was = Done {
+                failure: ended.failure.map(|reason| Failure {
+                    reason,
+                    scratch: None,
+                    stderr_tail: None,
+                }),
+                task_hash: ended.task_hash,
+                executed: !matches!(ended.state, TaskState::Reused { .. } | TaskState::Skipped),
+                state: ended.state,
+                manifest: manifest.cloned(),
+                decision,
+            };
+            done.insert(name, was);
+        }
+        for (name, under_way) in stood.under_way {
+            let step = steps.get(&name).ok_or_else(|| {
+                EngineError::InvalidPlan(format!("the history starts {name}, which is not in it"))
+            })?;
+            let resources = resources_of(&name);
+            let ctx = prepare(&name, step, resources, &sources, &done, Some(under_way)).await?;
+            running.insert(name);
+            attend(ctx, &mut tasks);
+        }
+
         loop {
             if !cancel.is_cancelled() {
                 for name in &order {
@@ -1408,9 +1693,7 @@ impl Engine {
                     if !needed.iter().all(|id| sources.contains_key(*id)) {
                         continue;
                     }
-                    let resources = Lockfile::for_task(&lock.resources, name)
-                        .cloned()
-                        .unwrap_or_default();
+                    let resources = resources_of(name);
                     if let Some(memory) = &mut memory
                         && !memory.take(
                             name,
@@ -1421,43 +1704,9 @@ impl Engine {
                         // A later step may ask for less.
                         continue;
                     }
-                    let (identity, input_sizes) = identity_for(
-                        inner.executor.as_ref(),
-                        blobs.as_ref(),
-                        &sources,
-                        name,
-                        step,
-                        &done,
-                    )
-                    .await?;
-                    let task_hash = identity.task_hash()?;
-                    let ctx = TaskCtx {
-                        inner: self.inner.clone(),
-                        blobs: blobs.clone(),
-                        reuse: reuse.clone(),
-                        run_id,
-                        name: name.clone(),
-                        env: step.env.clone(),
-                        kind: step.kind,
-                        identity,
-                        resources,
-                        input_sizes,
-                        image_ref: Lockfile::for_task(&lock.image_refs, name).cloned(),
-                        planner: planner.clone().filter(|p| p.has_tables(name)),
-                        cancel: cancel.clone(),
-                        usage: tokio::sync::watch::Sender::new(Reading::default()),
-                        nth_try: 1,
-                        keep_failed: FAILED_FOLDERS_KEPT,
-                    };
+                    let ctx = prepare(name, step, resources, &sources, &done, None).await?;
                     running.insert(name.clone());
-                    let n = name.clone();
-                    tasks.spawn(async move {
-                        let result = ctx.run().await.map(|d| Done {
-                            task_hash: Some(task_hash),
-                            ..d
-                        });
-                        Finished::Step(n, result)
-                    });
+                    attend(ctx, &mut tasks);
                 }
                 // A step that waits for a table that will never be made has
                 // no tasks to name, so the history skips it by its name. It
@@ -1482,7 +1731,14 @@ impl Engine {
                     }
                 }
             }
-            let Some(joined) = tasks.join_next().await else {
+            // Dropping the steps leaves them to whoever is in charge now.
+            let joined = tokio::select! {
+                joined = tasks.join_next() => joined,
+                () = going.replaced.cancelled() => {
+                    return Err(EventLogError::Replaced.into());
+                }
+            };
+            let Some(joined) = joined else {
                 break;
             };
             let finished = joined.map_err(|e| EngineError::Join(e.to_string()))?;
@@ -1526,11 +1782,7 @@ impl Engine {
                                 );
                             }
                         }
-                        let more = dag::order_after(&stretch.steps, |s| steps.contains_key(s))
-                            .map_err(cycle)?;
-                        order.extend(more);
-                        steps.extend(stretch.steps);
-                        waiting.retain(|n, _| !stretch.tasks.contains_key(n));
+                        add_planned(stretch, &mut order, &mut steps, &mut waiting)?;
                     }
                     done.insert(name, d);
                     None
@@ -1545,6 +1797,9 @@ impl Engine {
                 Finished::Step(name, Err(e)) => Some((e, Some(name))),
             };
             if let Some((e, step)) = failed {
+                if e.is_replaced() {
+                    return Err(e);
+                }
                 cancel.cancel();
                 while let Some(ended) = tasks.join_next().await {
                     given_up |= matches!(ended, Ok(Finished::GivenUp));
@@ -1669,8 +1924,38 @@ pub const LOOK_FOR_STOP: std::time::Duration = std::time::Duration::from_secs(1)
 /// How often a running orchestrator saves logs left behind by crashes.
 const SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How many manifests a takeover reads at once.
+const MANIFESTS_AT_ONCE: usize = 16;
+
+fn cycle(c: Vec<StepId>) -> EngineError {
+    EngineError::InvalidPlan(format!("cycle: {c:?}"))
+}
+
+/// Adds steps planned from a table to a run.
+fn add_planned(
+    stretch: crate::made::Stretch,
+    order: &mut Vec<StepId>,
+    steps: &mut BTreeMap<StepId, ResolvedStep>,
+    waiting: &mut BTreeMap<Name, BTreeSet<StepId>>,
+) -> Result<()> {
+    let more = dag::order_after(&stretch.steps, |s| steps.contains_key(s)).map_err(cycle)?;
+    order.extend(more);
+    steps.extend(stretch.steps);
+    waiting.retain(|n, _| !stretch.tasks.contains_key(n));
+    Ok(())
+}
+
+/// What goes on beside a run's steps ([`Engine::report_in`]).
+struct Going {
+    /// Stops the run's steps.
+    cancel: CancellationToken,
+    /// Another orchestrator is in charge (ARCHITECTURE.md §14.8).
+    replaced: CancellationToken,
+    _beside: [AbortOnDrop; 3],
+}
+
 /// Aborts a background task when dropped.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub(crate) struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -1679,7 +1964,7 @@ impl Drop for AbortOnDrop {
 }
 
 /// This machine's name, for liveness records (never hashed).
-fn host_name() -> String {
+pub(crate) fn host_name() -> String {
     nix::unistd::gethostname()
         .ok()
         .and_then(|h| h.into_string().ok())
@@ -1937,6 +2222,8 @@ impl Inner {
             sweeping: self.sweeping.clone(),
             retry_pauses: self.retry_pauses.clone(),
             specs: self.specs.clone(),
+            watch: self.watch.clone(),
+            watched_for: self.watched_for,
         }
     }
 }
@@ -1974,6 +2261,8 @@ pub(crate) struct TaskCtx {
     pub(crate) nth_try: u32,
     /// How many failed steps' folders to leave on this machine.
     pub(crate) keep_failed: usize,
+    /// How far the orchestrator before this one got with it, if it did.
+    pub(crate) under_way: Option<UnderWay>,
 }
 
 /// Why a step's folder is not ready.
@@ -1988,10 +2277,28 @@ impl TaskCtx {
         Ok(())
     }
 
-    async fn run(self) -> Result<Done> {
+    async fn run(mut self) -> Result<Done> {
         let task_hash = self.identity.task_hash()?;
-        let (t, e) = Task::new(self.name.clone()).ready(task_hash);
-        self.emit(e).await?;
+        let before = self.under_way.take();
+        if before.as_ref().is_some_and(|b| b.task_hash != task_hash) {
+            return Err(EngineError::InvalidPlan(
+                "its fingerprint is not the one in the run's history".into(),
+            ));
+        }
+        // Already started: wait for that attempt. It goes on the queue if it
+        // never got there.
+        if let Some((attempt, before)) = before.as_ref().and_then(|b| Some((b.attempt?, b))) {
+            let t = Task::running_already(self.name.clone(), task_hash, attempt);
+            return self.attend(t, task_hash, attempt, before).await;
+        }
+        let t = match before {
+            Some(_) => Task::ready_already(self.name.clone(), task_hash),
+            None => {
+                let (t, e) = Task::new(self.name.clone()).ready(task_hash);
+                self.emit(e).await?;
+                t
+            }
+        };
 
         // Reused only when the run's plan allows it and the named run has a
         // result for exactly this fingerprint (ARCHITECTURE.md §16.5).
@@ -2044,11 +2351,25 @@ impl TaskCtx {
         let attempt = AttemptId::new();
         let (t, e) = t.start(attempt);
         self.emit(e).await?;
+        self.attend(t, task_hash, attempt, &UnderWay::new(task_hash))
+            .await
+    }
+
+    /// Has a started attempt run, here or on a worker, and records how it
+    /// ended, besides what the history holds of it already.
+    async fn attend(
+        &self,
+        t: Task<Running>,
+        task_hash: Digest,
+        attempt: AttemptId,
+        before: &UnderWay,
+    ) -> Result<Done> {
         let attempted = match &self.inner.dispatcher {
             None => Ok(self.attempt(attempt, task_hash).await),
             Some(d) => {
                 d.dispatch(
                     Job::Task(self.task_spec(attempt, task_hash)),
+                    self.inner.log.token(self.run_id),
                     self.cancel.clone(),
                 )
                 .await
@@ -2056,20 +2377,23 @@ impl TaskCtx {
         };
         let attempted = match attempted {
             Ok(a) => a,
+            Err(e) if e.is_replaced() => return Err(e),
             Err(e) => {
                 // elrio's own error still ends the attempt, with its reason
                 // (ARCHITECTURE.md §1, invariant 6); then the run stops.
                 let (_, ended) = t.fail(FailureReason::Engine {
                     message: cas::chain(&e),
                 });
-                if let Err(saving) = self.record_logs(task_hash, attempt, None).await {
+                if let Err(saving) = self.record_logs(task_hash, attempt, None, before).await {
                     tracing::warn!(error = %saving, "saving logs of a failed attempt failed");
                 }
                 self.emit(ended).await?;
                 return Err(e);
             }
         };
-        let done = self.finish(t, task_hash, attempt, attempted).await?;
+        let done = self
+            .finish(t, task_hash, attempt, attempted, before)
+            .await?;
         // Steps that run here would all end the same way, after hours of
         // work, so the run stops. With workers, each may have its own fault.
         match &done.failure {
@@ -2364,7 +2688,7 @@ impl TaskCtx {
             outputs,
         };
         if self.kind == StepKind::Decision
-            && let Err(message) = self.parse_decision(&manifest).await?
+            && let Err(message) = parse_decision(self.blobs.as_ref(), &manifest).await?
         {
             return Ok(Err(FailureReason::Engine { message }));
         }
@@ -2386,6 +2710,7 @@ impl TaskCtx {
         task_hash: Digest,
         attempt: AttemptId,
         attempted: Attempted,
+        before: &UnderWay,
     ) -> Result<Done> {
         let Attempted {
             outcome,
@@ -2396,7 +2721,7 @@ impl TaskCtx {
         // Each machine that went away while running it, then where its logs
         // went, then its usage just before the event that ends the attempt,
         // whichever it is.
-        for h in handbacks {
+        for h in handbacks.into_iter().skip(before.handbacks) {
             self.emit(Event::TaskHandedBack {
                 step: self.name.clone(),
                 task_hash,
@@ -2408,8 +2733,8 @@ impl TaskCtx {
             })
             .await?;
         }
-        self.record_logs(task_hash, attempt, logs).await?;
-        if let Some(usage) = usage {
+        self.record_logs(task_hash, attempt, logs, before).await?;
+        if let Some(usage) = usage.filter(|_| !before.measured) {
             self.emit(Event::AttemptMeasured {
                 step: self.name.clone(),
                 task_hash,
@@ -2476,7 +2801,9 @@ impl TaskCtx {
             }
             AttemptOutcome::Committed { manifest, blobs } => {
                 let (t, e) = t.succeed();
-                self.emit(e).await?;
+                if !before.succeeded {
+                    self.emit(e).await?;
+                }
                 let (t, e) = t.commit(manifest, blobs);
                 (t, e, manifest)
             }
@@ -2508,7 +2835,11 @@ impl TaskCtx {
         task_hash: Digest,
         attempt: AttemptId,
         logs: Option<AttemptLogs>,
+        before: &UnderWay,
     ) -> Result<()> {
+        if before.logged {
+            return self.inner.live.prune(attempt).await;
+        }
         let logs = match logs {
             Some(logs) => Some(logs),
             None => {
@@ -2794,17 +3125,6 @@ impl TaskCtx {
         Ok(Ok((outputs, blobs)))
     }
 
-    /// The outer error is a failure to read it; the inner one the step's.
-    async fn parse_decision(&self, manifest: &OutputManifest) -> Result<Result<String, String>> {
-        let Some(entry) = manifest.outputs.values().next() else {
-            return Ok(Err("decision step has no output".into()));
-        };
-        let bytes = self.blobs.read_verified(&entry.digest).await?;
-        Ok(serde_json::from_slice(&bytes)
-            .map(|record: DecisionRecord| record.value)
-            .map_err(|e| format!("output is not a decision record: {e}")))
-    }
-
     /// For decision steps, reads the recorded value and logs it. A reused
     /// decision step reads the reused record; nothing is decided again.
     async fn record_decision(
@@ -2815,20 +3135,48 @@ impl TaskCtx {
         if self.kind != StepKind::Decision {
             return Ok(None);
         }
-        let value = self.parse_decision(manifest).await?.map_err(|message| {
-            EngineError::InvalidManifest {
-                digest: manifest.task_hash,
-                message,
-            }
-        })?;
-        self.emit(Event::DecisionRecorded {
-            step: self.name.clone(),
-            task_hash: *task_hash,
-            value: value.clone(),
-        })
-        .await?;
-        Ok(Some(value))
+        let (log, blobs) = (&self.inner.log, self.blobs.as_ref());
+        record_decision(log, blobs, self.run_id, &self.name, *task_hash, manifest)
+            .await
+            .map(Some)
     }
+}
+
+/// The outer error is a failure to read it; the inner one the step's.
+async fn parse_decision(
+    blobs: &dyn BlobStore,
+    manifest: &OutputManifest,
+) -> Result<Result<String, String>> {
+    let Some(entry) = manifest.outputs.values().next() else {
+        return Ok(Err("decision step has no output".into()));
+    };
+    let bytes = blobs.read_verified(&entry.digest).await?;
+    Ok(serde_json::from_slice(&bytes)
+        .map(|record: DecisionRecord| record.value)
+        .map_err(|e| format!("output is not a decision record: {e}")))
+}
+
+/// Reads what a decision step decided, and logs it.
+async fn record_decision(
+    log: &EventLog,
+    blobs: &dyn BlobStore,
+    run_id: RunId,
+    step: &StepId,
+    task_hash: Digest,
+    manifest: &OutputManifest,
+) -> Result<String> {
+    let value = parse_decision(blobs, manifest).await?;
+    let value = value.map_err(|message| EngineError::InvalidManifest {
+        digest: manifest.task_hash,
+        message,
+    })?;
+    let event = Event::DecisionRecorded {
+        step: step.clone(),
+        task_hash,
+        value: value.clone(),
+    };
+    log.append(run_id, event).await?;
+    Ok(value)
 }
 
 /// Whether the folder that holds `path` is in `work`, once every link on the
@@ -3080,12 +3428,25 @@ pub struct HandBack {
 /// outcome. Without one, attempts and ingestion run in-process.
 #[async_trait::async_trait]
 pub trait Dispatcher: Send + Sync + std::fmt::Debug {
-    async fn dispatch(&self, job: Job, cancel: CancellationToken) -> Result<Attempted>;
+    /// As the orchestrator with the number `token` for the job's run
+    /// (ARCHITECTURE.md §14.8), if it has one.
+    async fn dispatch(
+        &self,
+        job: Job,
+        token: Option<i64>,
+        cancel: CancellationToken,
+    ) -> Result<Attempted>;
 
     /// Cancels what `run` still has waiting, once nobody waits for it.
-    async fn give_up(&self, run: RunId) -> Result<()> {
-        let _ = run;
+    async fn give_up(&self, run: RunId, token: Option<i64>) -> Result<()> {
+        let _ = (run, token);
         Ok(())
+    }
+
+    /// The queue it sends work to, which another orchestrator can take a run
+    /// over from.
+    fn queue(&self) -> Option<&crate::queue::PgQueue> {
+        None
     }
 }
 

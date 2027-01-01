@@ -59,7 +59,7 @@ import { StepRows, type StepRow } from "../components/ui/StepRows";
 import { Tabs } from "../components/ui/Tabs";
 import { agreedBy, bytes, day, duration, failure, files, pipelineName, runFailure, sourceFailure, toneOf, toneOfVerdict, VERDICT, when, who, type Tone } from "../lib/format";
 import { pipelineAddress, Source } from "../lib/pipeline";
-import { builtSheet, countWords, missedInput, shapeOf, toneOfAll, type RunShape } from "../lib/run";
+import { builtSheet, countWords, isGoing, missedInput, shapeOf, toneOfAll, type RunShape } from "../lib/run";
 
 /** A task's page: one step, for one row or once. */
 const taskPath = (run: string, s: StepView) => `/runs/${run}/steps/${stepPath(s.name)}`;
@@ -182,7 +182,15 @@ function Header({
     value: `${day(v.started_ms)}${by ? `, by ${by}` : ""}${v.approved_by ? `, ${agreedBy(v.approved_by, accounts)}` : ""}`,
   });
   if (v.started_ms != null) went.push({ label: v.ended_ms ? "Took" : "Running for", value: duration((v.ended_ms ?? now) - v.started_ms) });
-  went.push({ label: "Tasks", field: "run-tasks", value: tasksWords(shape, v.state !== "running") });
+  went.push({ label: "Tasks", field: "run-tasks", value: tasksWords(shape, !isGoing(v.state)) });
+  const taken = v.taken_over ?? [];
+  const last = taken[taken.length - 1];
+  if (last)
+    went.push({
+      label: "Taken over",
+      field: "run-taken-over",
+      value: `${day(last.ts_ms)}, on ${last.host}, after ${last.from_host} went silent${taken.length > 1 ? ` (${taken.length} times in all)` : ""}`,
+    });
   // Who stopped it, or asked for that (ARCHITECTURE.md §15).
   if (v.stop) {
     const agreed = agreedBy(v.stop.approved_by, accounts);
@@ -624,7 +632,7 @@ export function Run() {
 
   // Whether a worker machine can start is not in the history. While its
   // stream is away, the page asks instead.
-  useInterval(view.poll, followed ? 30_000 : 2_000, view.data?.state === "running");
+  useInterval(view.poll, followed ? 30_000 : 2_000, view.data !== undefined && isGoing(view.data.state));
 
   const shape = useMemo(() => shapeOf(view.data), [view.data]);
 
@@ -644,7 +652,7 @@ export function Run() {
     );
   const v = view.data;
   const { groups, order, totals, ordered, failed, skipped } = shape;
-  const going = v.state === "running";
+  const going = isGoing(v.state);
 
   const canRunAgain = !going && v.pipeline_version?.version != null && permissions.data !== undefined && whyNotStart(permissions.data) === undefined;
   const canStop = going && !v.stop && can("stop-run");
@@ -754,7 +762,7 @@ export function Run() {
         )}
       </div>
       {canStop && panel === "stop" && (
-        <StopRun run={run} name={v.number ?? "this run"} started onStopped={view.reload} onClose={() => setPanel(undefined)} />
+        <StopRun run={run} name={v.number ?? "this run"} started interrupted={v.state === "interrupted"} onStopped={view.reload} onClose={() => setPanel(undefined)} />
       )}
       {canCleanUp && panel === "cleanup" && (
         <CleanUpRun run={run} name={v.number ?? "this run"} onCleaned={view.reload} onClose={() => setPanel(undefined)} />
@@ -806,6 +814,15 @@ export function Run() {
             </div>
           )}
           {failed.length === 0 && v.reason && <Banner tone="bad" title={<span data-field="run-reason">{runFailure(v.reason)}</span>} />}
+          {v.interrupted && (
+            <Banner tone="warn" title="This run is interrupted">
+              <p data-field="interrupted" className="border-t border-warn-line px-4 py-2">
+                The elrio that ran it, on {v.interrupted.host}, was last seen {when(v.interrupted.last_seen_ms)}. The run waits until {when(v.interrupted.until_ms)} for another to
+                take it over, as <Mono>elrio serve</Mono> does by itself. Steps that were running go on, and no more start until then.
+                {v.stop && " It was asked to stop, and does so once it is taken over."}
+              </p>
+            </Banner>
+          )}
           {v.state === "lost" && (
             <Banner tone="bad" title="The run was lost">
               <p data-field="lost" className="border-t border-bad-line px-4 py-2">
