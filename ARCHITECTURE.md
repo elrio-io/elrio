@@ -1926,6 +1926,21 @@ install, never from `--api`. The machine is also asked over SSM whether
 `/api/v1/permissions` answers there, in which case the repair is refused, and
 which `elrio run` processes are going, which a replacement waits for.
 
+**A new internet address.** The admin check goes through the public address, so
+someone whose address is not in `AllowFrom` cannot pass it. `allow` therefore
+never asks the server: the `elrio-install` role is the only check, as for a
+repair, and that role could change the firewall anyway. It makes a change set
+from the install's own template with every parameter kept but `AllowFrom`, and
+refuses it unless it adds and removes exactly the two `AddressHttp…` ingress rules
+of each address that changes. It reads the template at the `Original` stage: in
+the `Processed` one, which AWS gives by default, `Fn::ForEach` has already run for
+the old list.
+CloudFormation looks up an `AWS::SSM::Parameter::Value` parameter again at every
+change, even with `UsePreviousValue`, so a newer Amazon Linux image would replace
+the server machine. So `allow` first writes each such parameter's
+`ResolvedValue` in place of its `Ref`s; the next upgrade's template brings the
+lookup back. Not tried on AWS.
+
 `down` updates the stack with `Running: false`, which removes the server
 machine, the load balancer and the workers' launch template. The network stays,
 because the database uses it.
