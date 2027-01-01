@@ -510,7 +510,7 @@ export function RunList({
       width: 146,
       sort: "down",
       cell: (r) => (
-        <span data-field="started" className="text-ink-2">
+        <span data-field="started" className="whitespace-nowrap text-ink-2">
           {day(r.started_ms)}
         </span>
       ),
@@ -548,7 +548,7 @@ export function RunList({
       width: 146,
       sort: "down",
       cell: (r) => (
-        <span data-field="ended" className="text-ink-2">
+        <span data-field="ended" className="whitespace-nowrap text-ink-2">
           {r.ended_ms == null ? "–" : day(r.ended_ms)}
         </span>
       ),
