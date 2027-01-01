@@ -64,6 +64,7 @@ fn does(command: &Command) -> Does {
         | Command::Cat { .. } => Looks,
         Command::Runs { action, .. } => match action {
             None => Looks,
+            Some(RunsAction::TakeOver { .. }) => Changes("elrio runs take-over"),
             Some(RunsAction::Title { .. }) => Changes("elrio runs title"),
             Some(RunsAction::File { .. }) => Changes("elrio runs file"),
             Some(RunsAction::SignOff { .. }) => Changes("elrio runs sign-off"),

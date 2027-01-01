@@ -1741,7 +1741,42 @@
           },
           {
             "additionalProperties": false,
-            "description": "A run whose orchestrator was not seen for `RUN_LOST_AFTER`, recorded\nby the next orchestrator's sweep. Not a state transition.",
+            "description": "Another orchestrator carries on a run whose own one went silent\n(ARCHITECTURE.md §14.8). Not a state transition.",
+            "properties": {
+              "from_host": {
+                "type": "string"
+              },
+              "host": {
+                "description": "Where the new orchestrator runs, and where the old one did.",
+                "type": "string"
+              },
+              "last_seen_ms": {
+                "description": "When the old one was last seen, in milliseconds since the Unix\nepoch.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "token": {
+                "description": "Says who is in charge from here on: one more than before.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "type": {
+                "const": "run_taken_over",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "host",
+              "from_host",
+              "last_seen_ms",
+              "token"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "description": "A run whose orchestrator went silent, and that nobody took over in\ntime. Not a state transition.",
             "properties": {
               "host": {
                 "type": "string"
@@ -2999,6 +3034,30 @@
           "change",
           "version",
           "by"
+        ],
+        "type": "object"
+      },
+      "InterruptedView": {
+        "description": "A run that waits to be taken over (ARCHITECTURE.md §14.8).",
+        "properties": {
+          "host": {
+            "description": "Where its orchestrator ran.",
+            "type": "string"
+          },
+          "last_seen_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "until_ms": {
+            "description": "When it is lost, unless it is taken over by then.",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "host",
+          "last_seen_ms",
+          "until_ms"
         ],
         "type": "object"
       },
@@ -5541,6 +5600,12 @@
             "format": "int64",
             "type": "integer"
           },
+          "interrupted": {
+            "default": 0,
+            "description": "Those that wait to be taken over.",
+            "format": "int64",
+            "type": "integer"
+          },
           "lost": {
             "format": "int64",
             "type": "integer"
@@ -5906,6 +5971,11 @@
             "type": "string"
           },
           {
+            "const": "interrupted",
+            "description": "Its orchestrator went silent, and it waits for another to take it\nover (ARCHITECTURE.md §14.8).",
+            "type": "string"
+          },
+          {
             "const": "lost",
             "description": "Its orchestrator stopped without finishing it.",
             "type": "string"
@@ -6177,6 +6247,17 @@
           "inputs": {
             "$ref": "#/components/schemas/InputProgress"
           },
+          "interrupted": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InterruptedView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only while it waits to be taken over."
+          },
           "last_seen_s": {
             "format": "double",
             "type": [
@@ -6382,6 +6463,13 @@
               }
             ],
             "description": "Who asked for it to stop, if anyone did (ARCHITECTURE.md §15.2). It\nis stopping until it has ended."
+          },
+          "taken_over": {
+            "description": "Each time it was taken over, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/TakeoverView"
+            },
+            "type": "array"
           },
           "title": {
             "description": "What it is for, if someone said.",
@@ -7375,6 +7463,33 @@
           "step",
           "output",
           "digest"
+        ],
+        "type": "object"
+      },
+      "TakeoverView": {
+        "description": "One time that another orchestrator took the run over.",
+        "properties": {
+          "from_host": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "last_seen_ms": {
+            "description": "When the one before was last seen.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "ts_ms": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ts_ms",
+          "host",
+          "from_host",
+          "last_seen_ms"
         ],
         "type": "object"
       },
@@ -10665,7 +10780,7 @@
             }
           },
           {
-            "description": "Only runs that stand here now: running, succeeded, failed, cancelled or lost; given several times, at any of them",
+            "description": "Only runs that stand here now: running, succeeded, failed, cancelled, interrupted (its orchestrator went silent, and it waits for another to take it over) or lost; given several times, at any of them",
             "in": "query",
             "name": "state",
             "required": false,
@@ -10939,7 +11054,7 @@
             }
           },
           {
-            "description": "Only runs that stand here now: running, succeeded, failed, cancelled or lost; given several times, at any of them",
+            "description": "Only runs that stand here now: running, succeeded, failed, cancelled, interrupted (its orchestrator went silent, and it waits for another to take it over) or lost; given several times, at any of them",
             "in": "query",
             "name": "state",
             "required": false,

@@ -570,6 +570,9 @@ fn router(app: App) -> Result<Router> {
     if state.launching.is_some() {
         tokio::spawn(start_waiting(state.clone()));
     }
+    if state.launching.is_some_and(|l| l.workers) {
+        tokio::spawn(carry_on_interrupted(state.clone()));
+    }
     // Reading long histories for the first time takes a while, so it begins
     // before someone opens the list of runs.
     let first = state.clone();
@@ -924,7 +927,7 @@ async fn run_filter(
         seen: seeing(app, caller).await?.keys(),
         states: q.words(
             "state",
-            "a run's state: running, succeeded, failed, cancelled or lost",
+            "a run's state: running, succeeded, failed, cancelled, interrupted or lost",
         )?,
         pipelines,
         versions,
@@ -1780,7 +1783,7 @@ async fn stream_run(
         let ended = view.status.is_some()
             || view.lost.is_some()
             || match engine.log().run_last_seen(run).await? {
-                Some((_, age)) => age > engine::run::RUN_LOST_AFTER.as_secs_f64(),
+                Some(seen) => seen.lost(),
                 None => true,
             };
         if ended {
@@ -4710,26 +4713,16 @@ async fn end_process(child: &mut tokio::process::Child) -> Result<()> {
     Ok(())
 }
 
-/// `elrio run --lockfile` for the previewed plan, in its own process group
-/// so that stopping `elrio serve` does not stop it. True once the run is in
-/// the history; false if the process ended first or 30 seconds passed.
-#[allow(clippy::too_many_arguments)]
-async fn start_run(
-    app: &App,
-    log: &engine::eventlog::EventLog,
-    req: &LaunchRequest,
-    lock: &Lockfile,
-    run_id: RunId,
-    started_by: Option<Actor>,
-    approved_by: Option<Actor>,
-    workers: bool,
-) -> Result<bool> {
+/// Where `elrio serve` keeps what the runs it started say.
+fn launches(app: &App) -> Result<PathBuf> {
     let dir = app.cli.store.join("launches");
     std::fs::create_dir_all(&dir)?;
-    let lock_path = dir.join(format!("{run_id}.lock.json"));
-    std::fs::write(&lock_path, serde_json::to_vec_pretty(lock)?)?;
-    let report = std::fs::File::create(dir.join(format!("{run_id}.json")))?;
-    let said = std::fs::File::create(dir.join(format!("{run_id}.log")))?;
+    Ok(dir)
+}
+
+/// This elrio, as a command on this machine, with the same store, database
+/// and queue.
+fn elrio_here(app: &App) -> Result<tokio::process::Command> {
     let cli = &app.cli;
     // The store `elrio run` would use here: on AWS, `elrio serve` keeps its
     // own, so that it never evicts a run's files.
@@ -4750,6 +4743,98 @@ async fn start_run(
     if let Some(gb) = cli.cache_max_gb {
         c.args(["--cache-max-gb", &gb.to_string()]);
     }
+    Ok(c)
+}
+
+/// How often `elrio serve` looks for interrupted runs.
+const LOOK_FOR_INTERRUPTED: Duration = Duration::from_secs(10);
+
+/// Has interrupted runs of this server's queue carried on by a new process
+/// (ARCHITECTURE.md §14.8), and records those that nobody took over in time
+/// as lost. An upgrade that holds launches doesn't hold these: it waits for
+/// them to end.
+async fn carry_on_interrupted(app: Shared) {
+    // What was last tried for each run: for which silence, when, how often,
+    // and the process.
+    type Try = (i64, Instant, u32, tokio::process::Child);
+    let mut tries: BTreeMap<RunId, Try> = BTreeMap::new();
+    loop {
+        tokio::time::sleep(LOOK_FOR_INTERRUPTED).await;
+        if let Err(e) = app.engine.record_runs_not_taken_over().await {
+            tracing::warn!(error = %e, "recording lost runs failed");
+        }
+        // This also reaps each process that has ended.
+        tries.retain(|_, (_, at, _, child)| {
+            at.elapsed() < engine::takeover::HELD_FOR || matches!(child.try_wait(), Ok(None))
+        });
+        let runs = match app.engine.runs_to_take_over(&app.cli.queue_name).await {
+            Ok(runs) => runs,
+            Err(e) => {
+                tracing::warn!(error = %e, "could not look for interrupted runs");
+                continue;
+            }
+        };
+        for run in runs {
+            let mut nth = 1;
+            if let Some((silence, at, times, child)) = tries.get_mut(&run.run) {
+                let same = *silence == run.last_seen_ms;
+                if matches!(child.try_wait(), Ok(None))
+                    || same && (*times >= 5 || at.elapsed() < Duration::from_secs(60))
+                {
+                    continue;
+                }
+                nth = if same { *times + 1 } else { 1 };
+            }
+            tracing::warn!(run = %run.run, host = %run.host, "a run's orchestrator went silent; taking the run over");
+            match start_take_over(&app, run.run) {
+                Ok(child) => {
+                    let tried = (run.last_seen_ms, Instant::now(), nth, child);
+                    tries.insert(run.run, tried);
+                }
+                Err(e) => tracing::warn!(error = %e, run = %run.run, "could not take a run over"),
+            }
+        }
+    }
+}
+
+/// `elrio runs take-over`, in its own process group as [`start_run`]'s
+/// process is. What it says goes after what the run's first process said.
+fn start_take_over(app: &App, run: RunId) -> Result<tokio::process::Child> {
+    let dir = launches(app)?;
+    let mut said = std::fs::OpenOptions::new();
+    let said = said.create(true).append(true);
+    let said = said.open(dir.join(format!("{run}.log")))?;
+    let report = std::fs::File::create(dir.join(format!("{run}.json")))?;
+    Ok(elrio_here(app)?
+        .args(["--json", "runs", "take-over", &run.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(report)
+        .stderr(said)
+        .process_group(0)
+        .kill_on_drop(false)
+        .spawn()?)
+}
+
+/// `elrio run --lockfile` for the previewed plan, in its own process group
+/// so that stopping `elrio serve` does not stop it. True once the run is in
+/// the history; false if the process ended first or 30 seconds passed.
+#[allow(clippy::too_many_arguments)]
+async fn start_run(
+    app: &App,
+    log: &engine::eventlog::EventLog,
+    req: &LaunchRequest,
+    lock: &Lockfile,
+    run_id: RunId,
+    started_by: Option<Actor>,
+    approved_by: Option<Actor>,
+    workers: bool,
+) -> Result<bool> {
+    let dir = launches(app)?;
+    let lock_path = dir.join(format!("{run_id}.lock.json"));
+    std::fs::write(&lock_path, serde_json::to_vec_pretty(lock)?)?;
+    let report = std::fs::File::create(dir.join(format!("{run_id}.json")))?;
+    let said = std::fs::File::create(dir.join(format!("{run_id}.log")))?;
+    let mut c = elrio_here(app)?;
     c.arg("run")
         .arg(&lock_path)
         .args(["--lockfile", "--json", "--run-id", &run_id.to_string()]);

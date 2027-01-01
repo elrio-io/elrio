@@ -6,6 +6,7 @@ import { Link } from "react-router";
 import { downloadUrl, fileAddress, runAddress, runKey, stepPath, type RunView, type StepView } from "../api/client";
 import { orderOf, orderWord, PAGE_SIZES, pageOf, sizeOf, useAddress } from "../lib/address";
 import { bytes } from "../lib/format";
+import { isGoing } from "../lib/run";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
 import { DataTable, type Order } from "./ui/DataTable";
@@ -218,7 +219,7 @@ export function FilesBetween({ v, tasks }: { v: RunView; tasks: StepView[] }) {
   const end = new Set(endResults(v, tasks).map(({ o }) => o));
   const every = made(tasks);
   const all = every.filter(({ o }) => !end.has(o));
-  const over = v.state !== "running";
+  const over = !isGoing(v.state);
   return (
     <>
       {v.state !== "succeeded" && (

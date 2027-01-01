@@ -783,7 +783,42 @@
           ]
         },
         {
-          "description": "A run whose orchestrator was not seen for `RUN_LOST_AFTER`, recorded\nby the next orchestrator's sweep. Not a state transition.",
+          "description": "Another orchestrator carries on a run whose own one went silent\n(ARCHITECTURE.md §14.8). Not a state transition.",
+          "type": "object",
+          "properties": {
+            "from_host": {
+              "type": "string"
+            },
+            "host": {
+              "description": "Where the new orchestrator runs, and where the old one did.",
+              "type": "string"
+            },
+            "last_seen_ms": {
+              "description": "When the old one was last seen, in milliseconds since the Unix\nepoch.",
+              "type": "integer",
+              "format": "int64"
+            },
+            "token": {
+              "description": "Says who is in charge from here on: one more than before.",
+              "type": "integer",
+              "format": "int64"
+            },
+            "type": {
+              "type": "string",
+              "const": "run_taken_over"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "host",
+            "from_host",
+            "last_seen_ms",
+            "token"
+          ]
+        },
+        {
+          "description": "A run whose orchestrator went silent, and that nobody took over in\ntime. Not a state transition.",
           "type": "object",
           "properties": {
             "host": {

@@ -674,9 +674,10 @@ async fn old_runs_are_backfilled_into_run_results() {
             .unwrap();
     }
     client
-        .batch_execute(
-            "DELETE FROM elrio_migrations; DROP TABLE elrio_schema_changes, elrio_version_images",
-        )
+        .batch_execute(&format!(
+            "DELETE FROM elrio_migrations; {}",
+            testkit::BEFORE_MIGRATIONS
+        ))
         .await
         .unwrap();
     // Updating it backfills, once.

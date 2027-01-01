@@ -39,6 +39,7 @@ pub mod run_filter;
 pub mod run_list;
 pub mod session;
 pub mod sheets;
+pub mod takeover;
 mod tar;
 pub mod task;
 pub mod version_images;

@@ -635,8 +635,8 @@ async fn a_running_engine_records_liveness() {
     let lockfile = lock(tmp.path(), &spec_value());
     let eng = engine_at(&tmp.path().join("store"), &url).await;
     let r = eng.run(&lockfile, CancellationToken::new()).await.unwrap();
-    let (_, ago) = eng.log().run_last_seen(r.run_id).await.unwrap().unwrap();
-    assert!(ago < 30.0, "{ago}");
+    let seen = eng.log().run_last_seen(r.run_id).await.unwrap().unwrap();
+    assert!(seen.ago_s < 30.0, "{seen:?}");
 }
 
 #[tokio::test]
@@ -1892,7 +1892,7 @@ async fn the_scale_hook_is_told_what_all_runs_need() {
         let stop = stop.clone();
         async move {
             use engine::run::Dispatcher;
-            dispatcher.dispatch(Job::Task(mine), stop).await
+            dispatcher.dispatch(Job::Task(mine), None, stop).await
         }
     });
     // Six steps and 28 CPUs: four machines of 8, not the one it needs alone.

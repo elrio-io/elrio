@@ -216,6 +216,17 @@ pub fn sql(url: &str, statement: &str) -> Vec<String> {
     .expect("SQL thread")
 }
 
+/// Leaves a database as it was before numbered migrations: undoes every one
+/// but the first, which made all tables of then. A new migration adds here
+/// what undoes it.
+pub const BEFORE_MIGRATIONS: &str = "
+    DROP TRIGGER elrio_events_in_charge ON elrio_events;
+    DROP FUNCTION elrio_events_in_charge(), elrio_in_charge(TEXT, BIGINT);
+    ALTER TABLE elrio_events DROP COLUMN token;
+    ALTER TABLE elrio_runs DROP COLUMN token, DROP COLUMN queue, DROP COLUMN engine_version,
+      DROP COLUMN held_for_s, DROP COLUMN launch, DROP COLUMN ended_at;
+    DROP TABLE elrio_schema_changes, elrio_version_images;";
+
 /// Ends the lease on queued attempt `attempt` now, as if its worker had
 /// stopped renewing it long ago. Tests of lost workers give every worker a
 /// long lease and call this once they have stopped one, so a live worker

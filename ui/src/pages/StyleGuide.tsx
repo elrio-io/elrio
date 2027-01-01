@@ -208,6 +208,7 @@ export function StyleGuide() {
             onChange={setStatuses}
             choices={[
               { value: "failed", label: "Failed", count: 3 },
+              { value: "interrupted", label: "Interrupted", count: 1 },
               { value: "lost", label: "Lost", count: 1 },
             ]}
           />

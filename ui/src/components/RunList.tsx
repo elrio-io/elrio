@@ -346,7 +346,7 @@ export function RunList({
   };
 
   const now = Date.now();
-  const byState = n && { running: n.running, succeeded: n.succeeded, failed: n.failed, cancelled: n.cancelled, lost: n.lost };
+  const byState = n && { running: n.running, succeeded: n.succeeded, failed: n.failed, cancelled: n.cancelled, interrupted: n.interrupted ?? 0, lost: n.lost };
   const found = byState && (f.status.length ? f.status.reduce((sum, s) => sum + byState[s as keyof typeof byState], 0) : n.total);
   // The last page can empty under the reader, and an address can name one
   // that isn't there.

@@ -15,6 +15,7 @@ import { NotUpdating } from "../components/NotUpdating";
 import { ranMs, StepDetail, waitingSince } from "../components/StepDetail";
 import { UsageChart } from "../components/UsageChart";
 import { duration, stateWord, toneOf, when } from "../lib/format";
+import { isGoing } from "../lib/run";
 
 export function Step() {
   const { run = "", step = "", key } = useParams();
@@ -24,7 +25,7 @@ export function Step() {
   const attempt = s?.attempts[s.attempts.length - 1];
   const running = s?.state === "running";
   // Until the step is over, keep checking: it may not have started yet.
-  const unfinished = view.data?.state === "running" && !["committed", "reused", "failed", "skipped", "cancelled"].includes(s?.state ?? "pending");
+  const unfinished = view.data !== undefined && isGoing(view.data.state) && !["committed", "reused", "failed", "skipped", "cancelled"].includes(s?.state ?? "pending");
   const readings = useFetch(`readings:${run}:${name}:${attempt?.id ?? ""}`, (signal) =>
     attempt ? getReadings(run, name, attempt.id, signal) : Promise.resolve(undefined),
   );

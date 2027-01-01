@@ -2299,7 +2299,8 @@ async fn runs_in_progress(api: &str) -> Result<Vec<String>> {
         let runs: Vec<serde_json::Value> = res.json().await?;
         running.extend(
             runs.iter()
-                .filter(|r| r["state"] == "running")
+                // An interrupted one goes on as soon as it is taken over.
+                .filter(|r| r["state"] == "running" || r["state"] == "interrupted")
                 .filter_map(|r| r["number"].as_str().or(r["run_id"].as_str()))
                 .map(str::to_owned),
         );

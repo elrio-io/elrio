@@ -526,6 +526,20 @@ enum BuildsAction {
 
 #[derive(Debug, Clone, Subcommand)]
 enum RunsAction {
+    /// Carry on an interrupted run, whose steps run on workers and whose
+    /// orchestrator has said nothing for a minute, as when its machine
+    /// restarted. `elrio serve` does this by itself; do it by hand where
+    /// none runs. The run goes on here, in this command, as `elrio run` does.
+    TakeOver {
+        run: String,
+        /// Maximum tasks in flight.
+        #[arg(short = 'j', long, default_value_t = 256)]
+        jobs: usize,
+        /// A shell command run while tasks wait, to grow the worker pool, as
+        /// for `elrio run`.
+        #[arg(long, env = "ELRIO_SCALE_CMD")]
+        scale_cmd: Option<String>,
+    },
     /// Give a run a title, such as "Batch 3, GENCODE 46", or clear it with "".
     Title { run: String, title: String },
     /// File a run in a project or an analysis, move it, or take it out,

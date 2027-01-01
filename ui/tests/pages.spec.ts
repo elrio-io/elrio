@@ -22,6 +22,7 @@ async function pages(): Promise<[string, string][]> {
     ["a run with every kind of result", "/runs/plots-1"],
     ["a failed run", `/runs/${f.runs.failed}`],
     ["a lost run", `/runs/${f.runs.lost}`],
+    ["an interrupted run", `/runs/${f.runs.interrupted}`],
     ["a fanned-out run", `/runs/${f.runs.fanout}`],
     ...["steps", "results", "inputs", "history"].map((tab) => [`a run's ${tab}`, `/runs/${f.runs.fanout}?tab=${tab}`] as [string, string]),
     ["a failed run's graph", `/runs/${f.runs.wide_failed}?tab=steps`],
