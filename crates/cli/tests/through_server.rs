@@ -254,6 +254,52 @@ fn every_command_that_looks_says_the_same_through_a_server_without_a_database() 
 }
 
 #[test]
+fn a_list_longer_than_a_page_of_the_api_comes_whole() {
+    let sb = Sandbox::new();
+    sb.count(&[]);
+    // 204 more runs, each with only its start, as copies of the first's.
+    testkit::sql(
+        &sb.db,
+        "INSERT INTO elrio_events (run_id, ts_ms, kind, payload)
+         SELECT '01KCZ3M9Q8T0V7Y4W2N6R5' || lpad(n::text, 4, '0'), e.ts_ms + n, e.kind, e.payload
+         FROM generate_series(1, 204) n, elrio_events e WHERE e.kind = 'run_started'",
+    );
+    let server = sb.serve("127.0.0.1:0");
+    let args = ["runs", "--limit", "203", "--json", "--api", &server.api];
+    let out = sb.laptop(&args).output().unwrap();
+    let runs: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(runs.len(), 203);
+    let ids: std::collections::BTreeSet<_> = runs.iter().map(|r| r["run_id"].as_str()).collect();
+    assert_eq!(ids.len(), 203, "each run once");
+}
+
+#[test]
+fn the_setting_sends_every_command_that_looks_to_the_server() {
+    let sb = Sandbox::new();
+    sb.count(&[]);
+    let server = sb.serve("127.0.0.1:0");
+    let runs = |c: &mut Command| text(&c.output().unwrap().stdout);
+    let out = runs(sb.laptop(&["runs"]).env("ELRIO_API", &server.api));
+    assert!(out.starts_with("COUNT-1 "), "{out}");
+    // `--api` wins, before or after the command.
+    let away = "http://127.0.0.1:1";
+    for args in [
+        ["--api", &server.api, "runs"],
+        ["runs", "--api", &server.api],
+    ] {
+        let out = runs(sb.laptop(&args).env("ELRIO_API", away));
+        assert!(out.starts_with("COUNT-1 "), "{args:?}: {out}");
+    }
+    let out = sb.laptop(&["runs", "--api", away]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let said = text(&out.stderr);
+    assert!(
+        said.contains("cannot reach elrio serve at http://127.0.0.1:1"),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_runs_results_are_saved_from_a_server_as_beside_it() {
     results_are_saved_from_a_server(&Sandbox::new());
 }
@@ -329,52 +375,6 @@ fn results_are_saved_from_a_server(sb: &Sandbox) {
         .unwrap();
     assert!(!out.status.success());
     assert!(!sb.laptop.path().join("COUNT-DRAFT-9").exists());
-}
-
-#[test]
-fn a_list_longer_than_a_page_of_the_api_comes_whole() {
-    let sb = Sandbox::new();
-    sb.count(&[]);
-    // 204 more runs, each with only its start, as copies of the first's.
-    testkit::sql(
-        &sb.db,
-        "INSERT INTO elrio_events (run_id, ts_ms, kind, payload)
-         SELECT '01KCZ3M9Q8T0V7Y4W2N6R5' || lpad(n::text, 4, '0'), e.ts_ms + n, e.kind, e.payload
-         FROM generate_series(1, 204) n, elrio_events e WHERE e.kind = 'run_started'",
-    );
-    let server = sb.serve("127.0.0.1:0");
-    let args = ["runs", "--limit", "203", "--json", "--api", &server.api];
-    let out = sb.laptop(&args).output().unwrap();
-    let runs: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(runs.len(), 203);
-    let ids: std::collections::BTreeSet<_> = runs.iter().map(|r| r["run_id"].as_str()).collect();
-    assert_eq!(ids.len(), 203, "each run once");
-}
-
-#[test]
-fn the_setting_sends_every_command_that_looks_to_the_server() {
-    let sb = Sandbox::new();
-    sb.count(&[]);
-    let server = sb.serve("127.0.0.1:0");
-    let runs = |c: &mut Command| text(&c.output().unwrap().stdout);
-    let out = runs(sb.laptop(&["runs"]).env("ELRIO_API", &server.api));
-    assert!(out.starts_with("COUNT-1 "), "{out}");
-    // `--api` wins, before or after the command.
-    let away = "http://127.0.0.1:1";
-    for args in [
-        ["--api", &server.api, "runs"],
-        ["runs", "--api", &server.api],
-    ] {
-        let out = runs(sb.laptop(&args).env("ELRIO_API", away));
-        assert!(out.starts_with("COUNT-1 "), "{args:?}: {out}");
-    }
-    let out = sb.laptop(&["runs", "--api", away]).output().unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    let said = text(&out.stderr);
-    assert!(
-        said.contains("cannot reach elrio serve at http://127.0.0.1:1"),
-        "{said}"
-    );
 }
 
 /// Running it on the laptop instead would put the work in another history.
