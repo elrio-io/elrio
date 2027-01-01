@@ -2147,10 +2147,11 @@ struct Look {
 }
 
 /// Asks the machine itself: whether elrio serve can say who is asking, and
-/// the processes that coordinate runs, each `elrio … run …`.
+/// the processes that coordinate runs, each `elrio … run …` or
+/// `elrio … runs take-over <run>`.
 const LOOK: &str = r#"code=$(curl -s -o /dev/null --max-time 30 -w '%{http_code}' http://127.0.0.1:8080/api/v1/permissions || true)
 if [ "${code:-000}" != 000 ] && [ "$code" -lt 500 ]; then echo answers; fi
-ps -ww -eo args= | awk '$1 ~ /(^|\/)elrio$/ { run = 0; id = "a run started on the machine"; for (i = 2; i <= NF; i++) { if ($i == "run") run = 1; if ($i == "--run-id") id = $(i + 1) } if (run) print "run " id }'"#;
+ps -ww -eo args= | awk '$1 ~ /(^|\/)elrio$/ { run = 0; id = "a run started on the machine"; for (i = 2; i <= NF; i++) { if ($i == "run") run = 1; if ($i == "--run-id") id = $(i + 1); if ($i == "take-over" && $(i - 1) == "runs") { run = 1; if ($(i + 1) ~ /^[^-]/) id = $(i + 1) } } if (run) print "run " id }'"#;
 
 fn looked(said: &str) -> Look {
     Look {
@@ -3452,11 +3453,15 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
             "/usr/local/bin/elrio --store /var/lib/elrio-serve serve --listen 0.0.0.0:8080\n\
              /usr/local/bin/elrio --store /var/lib/elrio run /x/lock.json --lockfile --json --run-id 01RUN --workers\n\
              elrio run --workers rnaseq\n\
+             /usr/local/bin/elrio --store /var/lib/elrio --json runs take-over 01TAKEN\n\
+             elrio runs take-over -j 8 RNASEQ-14\n\
+             elrio --json runs --limit 5\n\
              bash -c elrio run something",
         );
         let l = look("000");
         assert!(!l.answers);
-        assert_eq!(l.runs, ["01RUN", "a run started on the machine"]);
+        let unnamed = "a run started on the machine";
+        assert_eq!(l.runs, ["01RUN", unnamed, "01TAKEN", unnamed]);
         // Not even a refusal is silence; an error of its own is.
         assert!(look("401").answers);
         assert!(!look("503").answers);
