@@ -666,6 +666,26 @@ async fn a_run_that_keeps_ending_its_orchestrator_is_left_to_a_person() {
 }
 
 #[tokio::test]
+async fn an_orchestrator_that_comes_back_after_its_run_was_lost_stops() {
+    let env = Env::new().await;
+    let _worker = env.worker().await;
+    let gate = testkit::Gate::new(env.dir.path());
+    let (run, old) = env.start(&three_steps(&gate), Start::default()).await;
+    env.claimed(run, "slow").await;
+    env.silence(run, 3700);
+    let other = env.orchestrator().await;
+    assert_eq!(other.record_runs_not_taken_over().await.unwrap(), 1);
+    gate.open();
+    let old = tokio::time::timeout(Duration::from_secs(30), old).await;
+    let old = old.expect("it never stopped").unwrap();
+    assert!(old.as_ref().is_err_and(|e| e.is_replaced()), "{old:?}");
+    let events = env.events(run).await;
+    assert_eq!(count(&events, "run_lost", ""), 1);
+    assert_eq!(count(&events, "outputs_committed", "slow"), 0);
+    assert_eq!(count(&events, "run_finished", ""), 0);
+}
+
+#[tokio::test]
 async fn resuming_an_interrupted_run_ends_the_wait_for_good() {
     let env = Env::new().await;
     let _worker = env.worker().await;
@@ -858,6 +878,16 @@ fn every_kind() -> Value {
 async fn wherever_the_orchestrator_dies_the_run_ends_the_same_with_each_entry_once() {
     let env = Env::new().await;
     let _worker = env.worker().await;
+    // Two machines went away while `all` was theirs.
+    testkit::sql(
+        &env.db,
+        "CREATE FUNCTION handed_back() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+           NEW.handbacks := '[{\"worker\": \"gone-1\", \"notice\": null, \"usage\": null},
+                              {\"worker\": \"gone-2\", \"notice\": null, \"usage\": null}]';
+           RETURN NEW; END $$;
+         CREATE TRIGGER handed_back BEFORE INSERT ON elrio_tasks FOR EACH ROW
+           WHEN (NEW.step = 'all') EXECUTE FUNCTION handed_back()",
+    );
     let start = || Start {
         title: Some("Batch 3".into()),
         ..Start::default()
@@ -886,6 +916,8 @@ async fn wherever_the_orchestrator_dies_the_run_ends_the_same_with_each_entry_on
     let expected = tally(&env.events(run).await);
     let entries: usize = expected.values().sum();
     assert!(entries > 35, "{expected:#?}");
+    let handed_back = ("task_handed_back".to_owned(), "all".to_owned());
+    assert_eq!(expected.get(&handed_back), Some(&2));
 
     // The database stops answering the orchestrator after its nth entry, as
     // if it had been replaced, and it writes nothing more.

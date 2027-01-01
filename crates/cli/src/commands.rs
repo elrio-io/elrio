@@ -978,15 +978,22 @@ async fn run(
 /// §14.8), from `ELRIO_TAKE_OVER_WITHIN`, in minutes. Not an option of
 /// `elrio run`, whose options are also the names of a pipeline's inputs.
 fn held_for() -> Result<std::time::Duration> {
-    const NAME: &str = "ELRIO_TAKE_OVER_WITHIN";
-    match std::env::var(NAME).ok().filter(|v| !v.trim().is_empty()) {
+    let said = std::env::var("ELRIO_TAKE_OVER_WITHIN").ok();
+    match said.filter(|v| !v.trim().is_empty()) {
         None => Ok(engine::takeover::HELD_FOR),
-        Some(v) => {
-            let minutes: u32 = v.trim().parse().with_context(|| {
-                format!("{NAME} must be a whole number of minutes, or 0 for not at all, and is {v}")
-            })?;
-            Ok(std::time::Duration::from_secs(u64::from(minutes) * 60))
-        }
+        Some(v) => held_within(&v),
+    }
+}
+
+fn held_within(minutes: &str) -> Result<std::time::Duration> {
+    // A year. Far more than that is a time that Postgres cannot tell.
+    const MOST: u64 = 365 * 24 * 60;
+    match minutes.trim().parse::<u64>() {
+        Ok(m) if m <= MOST => Ok(std::time::Duration::from_secs(m * 60)),
+        _ => bail!(
+            "ELRIO_TAKE_OVER_WITHIN must be a whole number of minutes, {MOST} (a year) at most, \
+             or 0 for not at all, and is {minutes}"
+        ),
     }
 }
 
@@ -2840,4 +2847,21 @@ fn schema(out: &Path) -> Result<ExitCode> {
         std::fs::write(out.join(name), text)?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_waits_for_a_year_at_most() {
+        let minutes = |s: &str| held_within(s).map(|d| d.as_secs() / 60).ok();
+        assert_eq!(minutes(" 90 "), Some(90));
+        assert_eq!(minutes("0"), Some(0));
+        assert_eq!(minutes("525600"), Some(525_600));
+        for wrong in ["525601", "4294967295", "-1", "1.5", "an hour"] {
+            let e = held_within(wrong).unwrap_err().to_string();
+            assert!(e.contains(wrong) && e.contains("a year"), "{e}");
+        }
+    }
 }

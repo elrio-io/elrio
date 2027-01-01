@@ -597,6 +597,39 @@ async fn an_unreadable_job_fails_without_taking_the_worker_down() {
 }
 
 #[tokio::test]
+async fn only_the_orchestrator_in_charge_can_queue_a_step() {
+    use engine::run::Dispatcher;
+    let url = testkit::fresh_db();
+    let q = queue(&url, &qname()).await;
+    let step = dummy_spec("s");
+    let (run, attempt) = (step.run_id, step.attempt);
+    // The run was taken over once.
+    testkit::sql(
+        &url,
+        &format!(
+            "INSERT INTO elrio_runs (run_id, host, last_seen, token) VALUES ('{run}', 'new', now(), 2)"
+        ),
+    );
+    let steps = QueueDispatcher::new(q.clone(), Duration::from_millis(50));
+    let job = Job::Task(step);
+    let old = steps.dispatch(job.clone(), Some(1), CancellationToken::new());
+    let old = tokio::time::timeout(Duration::from_secs(30), old).await;
+    let old = old.expect("the old one's step was queued").unwrap_err();
+    assert!(old.is_replaced(), "{old:?}");
+    assert!(q.attempt_state(attempt).await.unwrap().is_none());
+
+    let new = tokio::spawn(async move {
+        let _ = steps.dispatch(job, Some(2), CancellationToken::new()).await;
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while q.attempt_state(attempt).await.unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the new one's step is not there");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    new.abort();
+}
+
+#[tokio::test]
 async fn jobs_of_a_lost_run_are_cancelled_not_run() {
     let url = testkit::fresh_db();
     let name = qname();

@@ -1962,8 +1962,8 @@ elrio from before this, which nobody takes over and nothing checks.
 
 **Interrupted, then lost.** A run that was silent for `RUN_LOST_AFTER` (60 s)
 is interrupted for as long as `held_for_s` allows: an hour (`HELD_FOR`) from
-its last heartbeat, or `ELRIO_TAKE_OVER_WITHIN` minutes, read when the run
-starts. That is not an option of `elrio run`, because those share their names
+its last heartbeat, or `ELRIO_TAKE_OVER_WITHIN` minutes, a year at most, read
+when the run starts. That is not an option of `elrio run`, because those share their names
 with a pipeline's inputs. Meanwhile its queued steps are kept, no worker
 claims them, no machines are launched for them, and steps that are running
 finish. After that it is lost. 0 means that nobody may take the run over, and
@@ -1971,9 +1971,11 @@ Ctrl-C sets that, because whoever pressed it wants the run to end.
 
 Taking over and recording as lost are each one statement that changes the row
 only if the run is still as silent as it was when read, so of two that try,
-one does it. Neither happens until the same process has watched the silence
-for 20 s (`WATCHED_FOR`): when a laptop wakes, every run has been silent, and
-most are about to speak. §14.3's rule about time without a database holds too.
+one does it. `elrio serve` takes a run over, and any elrio records a waiting
+run as lost, only after the same process has watched the silence for 20 s
+(`WATCHED_FOR`): when a laptop wakes, every run has been silent, and most are
+about to speak. `elrio runs take-over` and `--resume` don't watch first,
+because a person asked. §14.3's rule about time without a database holds too.
 
 **Who takes over.** `elrio serve --allow-launch --launch-workers` looks every
 10 s for interrupted runs on its own queue and of its own version, and starts
