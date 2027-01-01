@@ -54,7 +54,7 @@ This pipeline has three steps:
 |---|---|---|
 | `check_reads` | Counts the reads for each gene | Once for each of the 6 samples |
 | `compare_groups` | Compares treated with control, using DESeq2 | Once |
-| `report` | Writes a web page with the results | Once |
+| `report` | Writes an HTML report with the results | Once |
 
 ## 3. Add the pipeline to elrio
 
@@ -118,7 +118,7 @@ The report lists GENE003 and GENE007, the two genes we changed. A log2 fold chan
 2.049 means that GENE003 is about four times as active in the treated samples. For
 GENE007 it is negative, because that gene is less active.
 
-You have run a pipeline. To stop the web pages, press Ctrl-C in the terminal. Your run and
+You have run a pipeline. To stop the web UI, press Ctrl-C in the terminal. Your run and
 its results stay saved.
 
 ## If something goes wrong

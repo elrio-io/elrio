@@ -8,7 +8,7 @@ colleague can start.
 |---|---|---|
 | `check_reads` | Once per sample | [Counts](scripts/check_reads.py) the reads for each gene, and checks their number, quality and GC content |
 | `compare_groups` | Once | [Compares](scripts/compare_groups.R) the treated samples with the controls using DESeq2, and draws a volcano plot |
-| `report` | Once | [Writes](scripts/report.py) a web page with the checks, the genes that changed and the plot |
+| `report` | Once | [Writes](scripts/report.py) an HTML report with the checks, the genes that changed and the plot |
 
 ## Run it
 

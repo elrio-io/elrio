@@ -1,5 +1,5 @@
 /* The look of the docs website, over mdBook's own (docs/site/README.md).
-   The colors are those of elrio's web pages (ui/src/index.css). */
+   The colors are those of elrio's web UI (ui/src/index.css). */
 
 :root {
   --content-max-width: 760px;

@@ -46,9 +46,9 @@ We chose JSON because AI agents write it well, and because editors can check it 
 It is longer than other formats and can't have comments. The scientific part stays in your
 own scripts.
 
-## The web pages and the engine are one program
+## The web UI and the engine are one program
 
-The person who started elrio had built web pages around a workflow engine several times, for
+The person who started elrio had built a web UI around a workflow engine several times, for
 different teams. Each needed much the same: choose files, check the samplesheet, start, and
 open the report. Because elrio also runs the machines, it can tell a script's error from a
 lack of memory or a machine that AWS took away.

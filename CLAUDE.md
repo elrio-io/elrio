@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-elrio is an agentic-first workflow engine for biotech, in Rust, with web pages
+elrio is an agentic-first workflow engine for biotech, in Rust, with a web UI
 and an interface for agents. `docs/` explains it in plain language, and the
 [README](README.md) says why it exists. Read `docs/status.md` before planning a
 change, and `ARCHITECTURE.md` before changing anything under `crates/`. Its
@@ -228,6 +228,10 @@ say what elrio is being built to do, so that a reader sees the goal first, and
 "What it can't do yet" in the same file must name whatever is still missing.
 Don't claim that a team needs no engineers.
 
+**What people open in a browser is the "web UI".** Never call it `web page`, `web form` or
+`web interface`, in the docs, in elrio's own messages or in chat. "Page" is right for one
+page of the web UI, such as a run's page, and for a page of the docs website.
+
 **Avoid what makes text sound machine-written.** The guide is Wikipedia's
 [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing).
 The ones that turn up most here:
@@ -246,7 +250,7 @@ The ones that turn up most here:
 `#anchors` resolve, linked tests exist, every page in `docs/` is in
 `docs/SUMMARY.md`, `docs/commands.md` matches `elrio --help`, `docs/pipeline-json.md` names
 every field of the schema, and the tutorial's JSON is the pipeline in `examples/reads`.
-The README links to a page on the website (`https://elrio.io/why.html`), never to its file.
+It also refuses other names for the web UI. The README links to a page on the website (`https://elrio.io/why.html`), never to its file.
 
 Terminal examples are tests. A ```console block in `README.md` or `docs/` is run
 by `crates/cli/tests/doc_examples.rs`: each page gets a fresh copy of

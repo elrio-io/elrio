@@ -12,7 +12,7 @@ issue](https://github.com/elrio-io/elrio/issues).
 
 | | Cost |
 |---|---|
-| A small server, for the web pages and for starting runs | About $35 a month |
+| A small server, for the web UI and for starting runs | About $35 a month |
 | A database, for the history of every run | About $12 a month |
 | A web address, if you want one | About $20 a month |
 | Storage (S3) for all your files | About $2.30 a month for each 100 GB |

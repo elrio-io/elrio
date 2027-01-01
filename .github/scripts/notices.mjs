@@ -88,7 +88,7 @@ function installed(name, from) {
 
 const manifest = (folder) => JSON.parse(fs.readFileSync(path.join(folder, 'package.json'), 'utf8'));
 
-/** What the web pages in `folder` contain: the packages they use, with those they use in turn, and `tools`. */
+/** What the web UI in `folder` contains: the packages it uses, with those they use in turn, and `tools`. */
 export function webPackages(folder, tools = []) {
   const found = new Map();
   const add = (dir) => {

@@ -1281,7 +1281,7 @@
           ]
         },
         "prefill": {
-          "description": "The value that a column `accepts` limits starts with in every row that\nthe web form builds from a folder, such as `strandedness`: `auto`. A\nsamplesheet's own empty cell is still refused. Not part of the plan.",
+          "description": "The value that a column `accepts` limits starts with in every row that\nthe form in the web UI builds from a folder, such as `strandedness`: `auto`. A\nsamplesheet's own empty cell is still refused. Not part of the plan.",
           "type": "object",
           "additionalProperties": false,
           "patternProperties": {

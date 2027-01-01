@@ -3428,7 +3428,7 @@ today (issue 71). A feature that one cloud alone offers can't be relied on.
 
 ### 20.4 People and agents
 
-**Everything can be done from an agent, and the web pages add what is easier to
+**Everything can be done from an agent, and the web UI adds what is easier to
 see.** Every action added to a page needs an agent's equivalent. It also has to
 work for people without an agent, who start and follow runs in a browser.
 

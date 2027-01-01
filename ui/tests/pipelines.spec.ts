@@ -12,6 +12,13 @@ async function box(l: Locator) {
 /** The parts of a pipeline's page. */
 const tab = (page: Page, name: string) => page.getByRole("navigation", { name: "Parts of this pipeline" }).getByRole("link", { name });
 
+/** How many runs a pipeline's row counts. The row is there first, with "…". */
+async function runsOf(row: Locator) {
+  const count = row.locator('[data-field="runs"]');
+  await expect(count).toHaveText(/^\d+$/);
+  return Number(await count.textContent());
+}
+
 test("the_pipelines_page_has_one_row_for_each_pipeline", async ({ page }) => {
   const errors = noBrowserErrors(page);
   await page.goto("/");
@@ -23,7 +30,7 @@ test("the_pipelines_page_has_one_row_for_each_pipeline", async ({ page }) => {
   await expect(fanout.locator('[data-field="default-version"]')).toHaveText("1.0");
   await expect(fanout).not.toContainText("2.0");
   // As many runs as its own list of them says.
-  const runs = Number(await fanout.locator('[data-field="runs"]').textContent());
+  const runs = await runsOf(fanout);
   expect(runs).toBeGreaterThan(0);
   await expect(fanout.getByRole("link", { name: "New run" })).toHaveAttribute("href", "/pipelines/fanout/1.0/start");
   await fanout.getByRole("link", { name: "fanout", exact: true }).click();
@@ -39,7 +46,7 @@ test("the_pipelines_page_has_one_row_for_each_pipeline", async ({ page }) => {
 test("each_pipeline_leads_to_the_list_of_its_runs", async ({ page }) => {
   await page.goto("/pipelines");
   const wide = page.locator('[data-pipeline="wide"]');
-  const runs = Number(await wide.locator('[data-field="runs"]').textContent());
+  const runs = await runsOf(wide);
   await wide.getByRole("link", { name: "View runs of wide" }).click();
   await expect(page).toHaveURL(/\/\?pipeline=wide$/);
   const filters = page.getByRole("search", { name: "Filter the runs" });

@@ -525,6 +525,42 @@ fn the_tutorial_builds_the_example_pipeline() {
     );
 }
 
+/// elrio's name for what opens in a browser is "web UI" (CLAUDE.md, "Write
+/// plainly"). Other names for it keep coming back.
+#[test]
+fn what_opens_in_a_browser_is_called_the_web_ui() {
+    let root = repo_root();
+    let mut problems = Vec::new();
+    for file in docs().keys() {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        for name in other_names_for_the_web_ui(&text) {
+            problems.push(format!("{}: {name:?}", file.display()));
+        }
+    }
+    report(
+        "say \"web UI\" for elrio's own, and \"page\" or \"website\" for anything else",
+        &problems,
+    );
+}
+
+/// Each other name for the web UI in `text`, also where a line ends inside
+/// it. A name in a code span is talked about, not used.
+fn other_names_for_the_web_ui(text: &str) -> Vec<&'static str> {
+    let prose: Vec<String> = text.lines().map(strip_code_spans).collect();
+    let words = prose.join(" ").to_lowercase().replace('-', " ");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    ["web page", "webpage", "web interface", "web form"]
+        .into_iter()
+        .flat_map(|name| words.matches(name).map(move |_| name))
+        .collect()
+}
+
+#[test]
+fn other_names_for_the_web_ui_are_found_across_lines() {
+    let found = other_names_for_the_web_ui("Open the Web\n  pages, not a `web page`.\nA web UI.");
+    assert_eq!(found, ["web page"]);
+}
+
 /// The roadmap is GitHub issues (CLAUDE.md, "The roadmap"). A second list in
 /// the docs would drift from it.
 #[test]
