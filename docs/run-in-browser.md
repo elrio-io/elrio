@@ -39,7 +39,8 @@ tabs or semicolons.
 
 If you see an offer to fill in the samplesheet from a folder, you don't have to write
 one. Choose a folder of FASTQ files, and elrio pairs them by name. It lists any file it
-couldn't pair, so check that no sample is missing.
+couldn't pair, so check that no sample is missing. The pipeline may have filled in some
+of the other columns. Check that those values fit your samples, and change any that don't.
 
 A sample that was sequenced over several lanes gets several rows with the same name.
 

@@ -34,16 +34,19 @@ pub fn is_name(target: &str) -> bool {
     !target.is_empty() && !target.contains(['/', '\\', '.'])
 }
 
-/// Reads and parses a spec file.
+/// Reads and parses a spec file that someone wrote. Refuses one that uses a
+/// name twice, because parsing alone would drop the first.
 pub fn load_spec(path: &Path) -> Result<Spec, PipelineError> {
     let bytes = std::fs::read(path).map_err(|source| PipelineError::Read {
         path: path.to_owned(),
         source,
     })?;
-    serde_json::from_slice(&bytes).map_err(|e| PipelineError::Parse {
-        path: path.to_owned(),
-        message: e.to_string(),
-    })
+    crate::repeats::check(&bytes)
+        .and_then(|()| serde_json::from_slice(&bytes))
+        .map_err(|e| PipelineError::Parse {
+            path: path.to_owned(),
+            message: e.to_string(),
+        })
 }
 
 /// One option a launch can give: a samplesheet or an input.
@@ -509,6 +512,84 @@ mod tests {
 
     fn spec(v: serde_json::Value) -> Spec {
         serde_json::from_value(v).unwrap()
+    }
+
+    fn read(text: &str) -> Result<Spec, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PIPELINE_FILE);
+        std::fs::write(&path, text).unwrap();
+        load_spec(&path).map_err(|e| match e {
+            PipelineError::Parse { message, .. } => message,
+            e => panic!("{e}"),
+        })
+    }
+
+    /// A pipeline of one step, `trim`, with `more` among its fields.
+    fn trim(more: &str) -> String {
+        format!(
+            r#"{{ "scheme": 1, "steps": {{
+  "trim": {{
+    "env": {{ "process": {{}} }}, "command": {{ "argv": ["toytool"] }},
+    {more}
+    "outputs": {{ "out": {{ "path": "out.txt" }} }}
+  }}
+}} }}"#
+        )
+    }
+
+    #[test]
+    fn a_step_named_twice_is_refused_with_its_line() {
+        let step =
+            r#"{ "env": { "process": {} }, "command": { "argv": ["toytool"] }, "outputs": {} }"#;
+        let text = format!(
+            "{{ \"scheme\": 1, \"steps\": {{\n  \"trim\": {step},\n  \"count\": {step},\n  \"trim\": {step}\n}} }}"
+        );
+        let err = read(&text).unwrap_err();
+        assert!(
+            err.starts_with(r#""trim" is there twice in "steps", the second time at line 4 "#),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_name_used_twice_deep_in_a_step_is_refused_with_where_it_is() {
+        let err = read(&trim(r#""params": { "min": 20, "min": 30 },"#)).unwrap_err();
+        assert!(
+            err.starts_with(r#""min" is there twice in "steps.trim.params", "#)
+                && err.contains(" at line 4 "),
+            "{err}"
+        );
+        // Written another way, it is the same name.
+        let err = read(&trim(r#""params": { "min": 20, "m\u0069n": 30 },"#)).unwrap_err();
+        assert!(err.starts_with(r#""min" is there twice"#), "{err}");
+        // Inside a list.
+        let err = read(&trim(
+            r#""for_each": ["a", { "table": "b", "where": { "x": "1", "x": "2" } }],"#,
+        ))
+        .unwrap_err();
+        assert!(
+            err.starts_with(r#""x" is there twice in "steps.trim.for_each[1].where", "#),
+            "{err}"
+        );
+        let err = read(r#"{ "scheme": 1, "steps": {}, "steps": {} }"#).unwrap_err();
+        assert!(
+            err.starts_with(r#""steps" is there twice in the file, "#),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_name_may_be_used_again_in_another_place() {
+        // The step, its input, its param and its output share one name.
+        let spec = read(
+            r#"{ "scheme": 1, "inputs": { "trim": {} }, "steps": { "trim": {
+                "env": { "process": {} }, "command": { "argv": ["toytool"] },
+                "inputs": { "trim": { "from": "inputs.trim" } },
+                "params": { "trim": -1, "on": true },
+                "outputs": { "trim": { "path": "out.txt" } } } } }"#,
+        )
+        .unwrap();
+        assert_eq!(spec.steps.len(), 1);
     }
 
     fn edges(g: &PipelineGraph) -> Vec<(String, String, serde_json::Value, Vec<String>)> {

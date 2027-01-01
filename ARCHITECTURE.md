@@ -128,6 +128,10 @@ denies `unsafe`, so SIGPIPE is not reset.
 }
 ```
 
+- **A name used twice in one object is refused** (`engine::repeats`, called by
+  `pipelines::load_spec`), with its place and line. `serde_json` would keep the
+  last one without a word and lose a step. Copies already in the store are read
+  without this check, so that old runs still open.
 - `command` is either `argv` (exec'd directly) or `script` (run as
   `/bin/sh -eu -c`, with `pipefail` when it has a pipe, §6.3).
 - Templates are a small engine-owned language: `{params.X}`, `{inputs.X}` and
@@ -2168,7 +2172,15 @@ samplesheet's columns: its key, its file columns, then every other column
 the spec reads (an input `from` or variant `by` `row.<name>`, `{row.<name>}`
 where it is filled in, `per`, `where` and `match`, and the columns derived
 columns read) or lists in `accepts`, with `choices` from `accepts`, or else
-when a one-column `lookup` limits it to its map's keys. `pair(files, file_columns)` turns an S3 folder's FASTQ files
+when a one-column `lookup` limits it to its map's keys. `TableSpec.prefill`
+(`{column: value}`, optional) gives the value that the form starts each built
+row with, as the column's `prefill`. It must be one of the column's `accepts`,
+and its table must have `from_folder`, so that a misspelling is refused, and
+like `accepts` it is not part of the plan. `sheets::wrong_table` checks both
+when a version is added, because no samplesheet could make such a version start.
+Building the rows again keeps what the person wrote in rows whose files are
+still there. Without it nothing is filled in, because a wrong guess can give wrong
+results without an error. A samplesheet's own empty cell is never filled in. `pair(files, file_columns)` turns an S3 folder's FASTQ files
 (`.fastq`, `.fq`, either gzipped) into rows. A name ends, before its
 extension, in an optional `_001`, then `_R1`/`_R2` or `_1`/`_2`; what is
 left, without a trailing lane (`_L` and three digits) and sample number

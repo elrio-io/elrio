@@ -31,6 +31,7 @@ pub mod preview;
 pub mod projects;
 pub mod provenance;
 pub mod queue;
+pub mod repeats;
 pub mod requests;
 pub mod resolve;
 pub mod results;

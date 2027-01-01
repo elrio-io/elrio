@@ -828,7 +828,7 @@ impl Elrio {
     }
 
     #[tool(
-        description = "Build a table's rows from an s3:// folder, for a table whose pipeline allows it (from_folder in list_pipelines' options): FASTQ files are paired by name (`_R1`/`_R2` or `_1`/`_2`; lanes become rows with the same key). Returns the table's columns, the values a column may take, the rows and the files that made no row. Write the CSV from it, filling the other columns with the person, and pass it to preview_launch as tables.",
+        description = "Build a table's rows from an s3:// folder, for a table whose pipeline allows it (from_folder in list_pipelines' options): FASTQ files are paired by name (`_R1`/`_R2` or `_1`/`_2`; lanes become rows with the same key). Returns the table's columns, the values a column may take, the value the pipeline suggests to start it with (prefill), the rows and the files that made no row. Write the CSV from it, filling the other columns with the person and telling them which values came from prefill, and pass it to preview_launch as tables.",
         annotations(read_only_hint = true)
     )]
     async fn table_from_folder(&self, Parameters(a): Parameters<FromFolderArgs>) -> Answer {

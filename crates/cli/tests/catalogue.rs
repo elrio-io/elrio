@@ -358,6 +358,62 @@ fn a_version_that_does_not_load_is_refused() {
     assert_eq!(sb.json(&["pipelines", "--json"]), json!([]));
 }
 
+/// A samplesheet's table that no samplesheet could ever satisfy, or whose
+/// form would start with the wrong thing, and what elrio says about it.
+fn wrong_tables() -> Vec<(Value, &'static str)> {
+    let table = |accepts: Value, prefill: Value| {
+        json!({
+            "key": "sample", "files": ["reads"], "from_folder": "fastq",
+            "accepts": accepts, "prefill": prefill
+        })
+    };
+    let strand = json!({ "strand": ["auto", "reverse"] });
+    let mut no_folder = table(strand.clone(), json!({ "strand": "auto" }));
+    no_folder.as_object_mut().unwrap().remove("from_folder");
+    vec![
+        (
+            table(strand.clone(), json!({ "strand": "atuo" })),
+            "table samples: prefill: strand starts with \"atuo\", which accepts doesn't list",
+        ),
+        (
+            table(strand, json!({ "strnad": "auto" })),
+            "table samples: prefill: accepts doesn't list strnad",
+        ),
+        (
+            table(json!({}), json!({ "reads": "a.fq" })),
+            "table samples: prefill: accepts doesn't list reads",
+        ),
+        (
+            table(json!({ "sample": ["S1"] }), json!({ "sample": "S1" })),
+            "table samples: prefill: sample is the key column",
+        ),
+        (
+            no_folder,
+            "table samples: prefill: only a table with from_folder uses it",
+        ),
+        (
+            table(json!({ "strand": [] }), json!({})),
+            "table samples: accepts: strand has no values",
+        ),
+    ]
+}
+
+#[test]
+fn a_version_whose_table_contradicts_itself_is_refused() {
+    let sb = Sandbox::new();
+    std::fs::create_dir_all(sb.path("wrong")).unwrap();
+    let count = std::fs::read(sb.path("pipelines/count/pipeline.json")).unwrap();
+    for (table, why) in wrong_tables() {
+        let mut spec: Value = serde_json::from_slice(&count).unwrap();
+        spec["tables"] = json!({ "samples": table });
+        std::fs::write(sb.path("wrong/pipeline.json"), spec.to_string()).unwrap();
+        let out = sb.add("./wrong", "1.0");
+        assert_eq!(out.status.code(), Some(2), "{why}");
+        assert!(stderr(&out).contains(why), "{why}: {}", stderr(&out));
+    }
+    assert_eq!(sb.json(&["pipelines", "--json"]), json!([]));
+}
+
 #[test]
 fn a_version_never_changes_once_added() {
     let sb = Sandbox::new();
@@ -876,6 +932,27 @@ fn serve_fetches_and_checks_a_version_as_add_does() {
     ]);
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("parse"), "{}", stderr(&out));
+    // So is one that could be added but never started.
+    let mut spec: Value =
+        serde_json::from_str(&git(&sb.repo, &["show", "count-v1:count/pipeline.json"])).unwrap();
+    let (table, why) = wrong_tables().remove(0);
+    spec["tables"] = json!({ "samples": table });
+    std::fs::write(sb.repo.join("count/pipeline.json"), spec.to_string()).unwrap();
+    git(&sb.repo, &["commit", "-q", "-am", "misspell"]);
+    git(&sb.repo, &["tag", "misspelt"]);
+    let source = sb.source("misspelt");
+    let out = sb.elrio(&[
+        "pipelines",
+        "add",
+        "count",
+        &source,
+        "--version",
+        "2.0",
+        "--api",
+        &api,
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains(why), "{}", stderr(&out));
 }
 
 #[test]
@@ -920,4 +997,37 @@ fn a_runs_graph_is_of_the_files_it_ran_with() {
         assert_eq!(status, 200, "{graph}");
         assert_eq!(graph, version["graph"], "{}", r["number"]);
     }
+}
+
+#[test]
+fn a_pipeline_that_names_a_step_twice_is_neither_run_nor_added() {
+    let sb = Sandbox::new();
+    let file = sb.path("pipelines/count/pipeline.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    // A copy of a step under a name that is already there, put first.
+    let copy = r#""steps": { "report": { "env": { "process": {} },
+        "command": { "argv": ["toytool"] }, "outputs": {} },"#;
+    let twice = text.replacen(r#""steps": {"#, copy, 1);
+    assert_ne!(twice, text);
+    std::fs::write(&file, twice).unwrap();
+    let says = r#""report" is there twice in "steps""#;
+    for args in [
+        &["run", "pipelines/count"][..],
+        &[
+            "pipelines",
+            "add",
+            "count",
+            "pipelines/count",
+            "--version",
+            "9",
+        ],
+    ] {
+        let out = sb.elrio(args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(says),
+            "{args:?}: {err}"
+        );
+    }
+    assert_eq!(sb.json(&["runs", "--json"]), json!([]));
 }

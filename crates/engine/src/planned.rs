@@ -276,7 +276,8 @@ impl crate::run::Engine {
 }
 
 /// A snapshot's spec; `None` if it is not in the store, or this elrio cannot
-/// read it.
+/// read it. One that uses a name twice is still read, as it was when it ran:
+/// only [`crate::pipelines::load_spec`] refuses that.
 async fn read_spec(
     blobs: &dyn cas::BlobStore,
     tree: Digest,
@@ -316,6 +317,21 @@ mod tests {
             s["for_each"] = for_each;
         }
         s
+    }
+
+    #[tokio::test]
+    async fn a_stored_pipeline_that_names_something_twice_still_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = cas::LocalStore::open(dir.path().join("store")).unwrap();
+        let folder = dir.path().join("pipeline");
+        std::fs::create_dir(&folder).unwrap();
+        let text = r#"{ "scheme": 1, "inputs": { "a": {}, "a": {} }, "steps": {} }"#;
+        std::fs::write(folder.join(PIPELINE_FILE), text).unwrap();
+        // It can't be started or added any more.
+        assert!(crate::pipelines::load_spec(&folder.join(PIPELINE_FILE)).is_err());
+        let tree = cas::tree::put_dir(&store, &folder).await.unwrap().digest;
+        let spec = read_spec(&store, tree).await.unwrap().unwrap();
+        assert_eq!(spec.inputs.len(), 1);
     }
 
     #[test]

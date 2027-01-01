@@ -643,6 +643,17 @@ async fn a_plan_covers_the_steps_that_wait_and_nothing_about_this_computer() {
     asks["steps"]["cluster"]["resources"] = json!({ "cpus": 2, "memory_mb": 2048 });
     asks["description"] = json!("Tests clusters.");
     assert_eq!(hash(&one, &asks), base);
+    // What only the form and the check of a samplesheet use.
+    one.write("samples.csv", "sample,strand\nS1,auto\n");
+    let mut sheet = clusters();
+    sheet["tables"] = json!({ "samples": { "path": "samples.csv", "key": "sample" } });
+    let plain = hash(&one, &sheet);
+    let samples = &mut sheet["tables"]["samples"];
+    samples["accepts"] = json!({ "strand": ["auto", "reverse"] });
+    assert_eq!(hash(&one, &sheet), plain);
+    sheet["tables"]["samples"]["from_folder"] = json!("fastq");
+    sheet["tables"]["samples"]["prefill"] = json!({ "strand": "auto" });
+    assert_eq!(hash(&one, &sheet), plain);
     let lock = one.lock(&asks).unwrap();
     assert_eq!(lock.resources[&"test".parse().unwrap()].cpus, 4);
     assert_ne!(changed("/steps/test/params/label", json!("same")), base);
