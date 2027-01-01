@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use core_types::script::{Part, Place, is_plain, parts};
 use core_types::spec::{
-    CommandTemplate, OutputDecl, ParamValue, SettingType, Spec, SpecStep, StepInput, TableRef,
-    VariantCase,
+    CommandTemplate, Derived, OutputDecl, ParamValue, SettingType, Spec, SpecStep, StepInput,
+    TableRef, VariantCase,
 };
 use core_types::template::{self, Namespace, Segment, TemplateError, parse};
 use core_types::{Key, Name};
@@ -210,10 +210,13 @@ pub(crate) fn no_option(
 }
 
 /// What a value can hold, as far as the pipeline says.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Holds {
     /// What the pipeline says, or a number.
     Known,
+    /// What the pipeline lists, and some of it is not plain, such as the
+    /// choice `very broad`.
+    Listed,
     /// Any text.
     Any,
     /// Options for a program.
@@ -232,6 +235,10 @@ type Texts<'a> = (
 /// can't be in single quotes, for example: it is mostly part of a program
 /// there, such as awk's, which would read it as code.
 pub(crate) fn wrong_place(spec: &Spec, step: &SpecStep) -> Option<String> {
+    let listed = |all: Vec<&String>| match all.into_iter().all(|v| is_plain(v)) {
+        true => Holds::Known,
+        false => Holds::Listed,
+    };
     let holds = |inner: &str| -> Option<Holds> {
         if inner == "key" {
             return Some(Holds::Known);
@@ -241,20 +248,32 @@ pub(crate) fn wrong_place(spec: &Spec, step: &SpecStep) -> Option<String> {
             return Some(match setting.1.kind {
                 SettingType::Text => Holds::Any,
                 SettingType::Options => Holds::Options,
-                _ => Holds::Known,
+                SettingType::Choice => listed(setting.1.choices.iter().collect()),
+                SettingType::Number | SettingType::YesNo => Holds::Known,
             });
         }
         let column = inner.strip_prefix("row.")?;
         let levels = step.for_each.iter().flat_map(|f| f.levels());
-        let known = levels.into_iter().any(|l| match l.table {
-            TableRef::Sheet(t) => spec.tables.get(&t).is_some_and(|t| {
-                t.key.as_str() == column
-                    || t.accepts.keys().any(|c| c.as_str() == column)
-                    || t.columns.keys().any(|c| c.as_str() == column)
-            }),
-            TableRef::Made { .. } => false,
+        let known = levels.into_iter().find_map(|l| {
+            let TableRef::Sheet(t) = l.table else {
+                return None;
+            };
+            let t = spec.tables.get(&t)?;
+            let accepts = t.accepts.iter().find(|(c, _)| c.as_str() == column);
+            let made = t.columns.iter().find(|(c, _)| c.as_str() == column);
+            match (accepts, made) {
+                (Some((_, all)), _) => Some(listed(all.iter().collect())),
+                (_, Some((_, d))) => Some(match d {
+                    Derived::IfPresent {
+                        then, otherwise, ..
+                    } => listed(vec![then, otherwise]),
+                    Derived::Lookup { map, .. } => listed(map.values().collect()),
+                    Derived::Count { .. } => Holds::Known,
+                }),
+                _ => (t.key.as_str() == column).then_some(Holds::Known),
+            }
         });
-        Some(if known { Holds::Known } else { Holds::Any })
+        Some(known.unwrap_or(Holds::Any))
     };
     let none = VariantCase::default();
     let cases = step.variants.iter().flat_map(|v| v.cases.values());
@@ -282,9 +301,9 @@ fn check(
         let mut options = None;
         let _ = replace(text, false, |inner| {
             match holds(inner) {
-                Some(Holds::Any) => found = Holds::Any,
                 Some(Holds::Options) => options = Some(inner.to_owned()),
-                _ => {}
+                Some(other) => found = found.max(other),
+                None => {}
             }
             Ok(None)
         });
@@ -309,10 +328,7 @@ fn check(
                     .iter()
                     .map(|i| path(i))
                     .collect::<Result<Vec<_>, _>>()?;
-                match items.contains(&Holds::Any) {
-                    true => Holds::Any,
-                    false => Holds::Known,
-                }
+                items.into_iter().max().unwrap_or(Holds::Known)
             }
             _ => Holds::Known,
         };
@@ -375,8 +391,12 @@ fn check(
             }
             continue;
         }
+        if of == Holds::Listed && !matches!(place, Place::Fixed | Place::Unread(_)) {
+            continue;
+        }
         let what = match of {
             Holds::Options => "options",
+            Holds::Listed => "a value with more than letters and digits",
             _ => "any text",
         };
         let name = said(ns, &name);

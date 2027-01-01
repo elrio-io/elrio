@@ -168,7 +168,8 @@ they are in the samplesheet, and the command needs no quotes.
 - **In some places, only some values work:** numbers, yes and no, a choice, `{key}`, a column with
   `accepts`, and what `pipeline.json` says itself. These places are single quotes, `[[ … ]]`,
   `((…))`, `${{…}}` and the lines after `<<'END'`. Other text could be read as code there, so elrio
-  refuses the pipeline when you add it, and says what to change. To compare text, write
+  refuses the pipeline when you add it, and says what to change. After `<<'END'` and in `((…))`
+  and `${{…}}`, a choice with a space doesn't work either. To compare text, write
   `[ {row.label} = control ]`. To use it in awk, put it in a variable:
   `LABEL={row.label} awk '{{ print ENVIRON["LABEL"], $1 }}'`.
 - **elrio can't protect code that you write for another program** in double quotes or after `<<END`,

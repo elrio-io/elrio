@@ -207,6 +207,7 @@ async fn a_samplesheets_text_cannot_be_an_option() {
         ("x", "{params.p}-{row.label}", json!({ "p": "" })),
         ("--exec=x", "{params.p}{row.label}", json!({ "p": [] })),
         ("Ix", "{params.p}{row.label}", json!({ "p": ["a", "-"] })),
+        ("-", "{row.label}{params.p}", json!({ "p": ["Ix", "b"] })),
     ] {
         let why = refused(label, args, params).unwrap_or_default();
         assert!(
@@ -218,6 +219,11 @@ async fn a_samplesheets_text_cannot_be_an_option() {
     for (label, args, params) in [
         ("x", "-{row.label} --n={row.label}", json!({})),
         ("x", "{params.p} {row.label}", json!({ "p": "--gzip" })),
+        (
+            "x",
+            "{params.p}",
+            json!({ "p": ["-a", "-b", "{row.label}"] }),
+        ),
         ("-Ix", "--n={row.label}", json!({})),
         ("-0.5", "{row.label}", json!({})),
         ("-", "{row.label}", json!({})),
@@ -236,7 +242,9 @@ fn text_is_refused_where_it_cannot_be_an_argument() {
         spec["settings"] = json!({
             "size": { "type": "number", "default": 4 },
             "label": { "type": "text", "default": "" },
-            "extra": { "type": "options", "default": "" }
+            "extra": { "type": "options", "default": "" },
+            "width": { "type": "choice", "choices": ["broad", "very broad"] },
+            "way": { "type": "choice", "choices": ["up", "down"] }
         });
         wrong_settings(&serde_json::from_value(spec).unwrap()).unwrap_or_default()
     };
@@ -281,6 +289,16 @@ fn text_is_refused_where_it_cannot_be_an_argument() {
             "{params.p}",
             json!({ "p": "-a {settings.extra}" }),
             "{settings.extra} holds options",
+        ),
+        (
+            "<<'E'\n{settings.width}\nE\n",
+            json!({}),
+            "{settings.width} can hold a value with more than letters and digits",
+        ),
+        (
+            "${{v:-{params.p}}}",
+            json!({ "p": "{settings.width}" }),
+            "or ${…}",
         ),
         ("[[ {row.label} -gt 5 ]]", json!({}), "can't be in [[ … ]]"),
         (
@@ -328,6 +346,11 @@ fn text_is_refused_where_it_cannot_be_an_argument() {
         ("{params.p}", json!({ "p": "{settings.extra}" })),
         ("\"$(echo {row.label})\"", json!({})),
         ("; [ {row.label} = a ]", json!({})),
+        ("<<'E'\n{settings.way} {row.sex}\nE\n", json!({})),
+        (
+            "'{settings.width}' && [[ {settings.width} == broad ]]",
+            json!({}),
+        ),
         ("[[ {key} == a && {settings.size} -gt 5 ]]", json!({})),
         ("\"${{v:-a}}\" {row.label} `echo {row.label}`", json!({})),
         ("<<END\n${{v}} $v {row.label}\nEND\n", json!({})),
@@ -384,6 +407,18 @@ async fn some_marks_are_refused_in_a_script_but_not_in_a_list_of_arguments() {
             .is_err()
     );
     assert!(env.lock(&spec, &json!({ "t": "x", "o": "--a" })).is_ok());
+}
+
+#[tokio::test]
+async fn a_files_name_has_the_same_rule_as_a_value() {
+    let env = Env::new().await;
+    env.write("samples.csv", &sheet(&["a`b"]));
+    let mut s = step("{inputs.r}");
+    s["inputs"] = json!({ "r": { "from": "row.reads", "stage_as": "{row.label}.txt" } });
+    let lock = env.lock(&pipeline(json!({ "s": s })), &json!({})).unwrap();
+    let r = env.engine.run(&lock, CancellationToken::new()).await;
+    let said = format!("{r:?}");
+    assert!(said.contains("has $(, ${ or a backtick"), "{said}");
 }
 
 #[tokio::test]
