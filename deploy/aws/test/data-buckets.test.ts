@@ -36,7 +36,8 @@ function made(x: unknown, buckets: string): unknown {
 }
 
 const ARNS = ["arn:aws:s3:::lab-data", "arn:aws:s3:::raw.data", "arn:aws:s3:::lab-data/*", "arn:aws:s3:::raw.data/*"];
-const READS = ["s3:GetBucketLocation", "s3:GetObject", "s3:ListBucket"];
+// A bucket that keeps versions is read by version, which is a right of its own.
+const READS = ["s3:GetBucketLocation", "s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket"];
 
 /** They read the named buckets, and do nothing else. */
 function readsOnly(statements: Statement[]) {
@@ -70,6 +71,18 @@ test("the install reads only the buckets it is told of", () => {
   // IAM refuses a policy for a bucket with no name, so without one there is none.
   assert.equal(policy.Condition, "HasDataBuckets");
   readsOnly(made(policy.Properties.PolicyDocument.Statement, "lab-data,raw.data") as Statement[]);
+});
+
+test("public buckets that keep versions can be read too", () => {
+  const all: Statement[] = role.Resources.Boundary.Properties.PolicyDocument.Statement;
+  const elsewhere = all.find((s) => s.Sid === "PublicDataInOtherAccounts");
+  assert.deepEqual([elsewhere?.Action].flat().sort(), READS);
+  const t = template() as { Resources: Record<string, Resource> };
+  const reads = Object.values(t.Resources)
+    .filter((r) => r.Type === "AWS::IAM::Policy")
+    .flatMap((r) => r.Properties.PolicyDocument.Statement as Statement[])
+    .filter((s) => JSON.stringify(s.Resource).includes("PublicDataBuckets"));
+  assert.deepEqual(reads.flatMap((s) => [s.Action].flat()).sort(), READS);
 });
 
 test("a bucket is given by its name alone", () => {

@@ -55,7 +55,7 @@
             {
               "Sid": "PublicDataInOtherAccounts",
               "Effect": "Allow",
-              "Action": ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"],
+              "Action": ["s3:GetObject", "s3:GetObjectVersion", "s3:ListBucket", "s3:GetBucketLocation"],
               "Resource": "*",
               "Condition": { "StringNotEquals": { "s3:ResourceAccount": { "Ref": "AWS::AccountId" } } }
             },
@@ -77,7 +77,7 @@
                 {
                   "Sid": "YourOwnDataFiles",
                   "Effect": "Allow",
-                  "Action": ["s3:GetObject"],
+                  "Action": ["s3:GetObject", "s3:GetObjectVersion"],
                   "Resource": { "Fn::Split": [",", { "Fn::Join": ["", ["arn:aws:s3:::", { "Fn::Join": ["/*,arn:aws:s3:::", { "Fn::Split": [",", { "Ref": "DataBuckets" }] }] }, "/*"]] }] }
                 },
                 { "Ref": "AWS::NoValue" }

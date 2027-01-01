@@ -399,7 +399,7 @@ export class ElrioStack extends cdk.Stack {
     role.addToPolicy(
       new iam.PolicyStatement({ actions: ["s3:ListBucket", "s3:GetBucketLocation"], resources: arns("") }),
     );
-    role.addToPolicy(new iam.PolicyStatement({ actions: ["s3:GetObject"], resources: arns("/*") }));
+    role.addToPolicy(new iam.PolicyStatement({ actions: ["s3:GetObject", "s3:GetObjectVersion"], resources: arns("/*") }));
     // The team's own buckets, read and never written. elrio-boundary must
     // name them too (install-role.json), which only an AWS admin changes.
     const own = cdk.Fn.split(",", dataBuckets.valueAsString);
@@ -408,7 +408,7 @@ export class ElrioStack extends cdk.Stack {
         roles: [role],
         statements: [
           new iam.PolicyStatement({ actions: ["s3:ListBucket", "s3:GetBucketLocation"], resources: arnsOf(own, "") }),
-          new iam.PolicyStatement({ actions: ["s3:GetObject"], resources: arnsOf(own, "/*") }),
+          new iam.PolicyStatement({ actions: ["s3:GetObject", "s3:GetObjectVersion"], resources: arnsOf(own, "/*") }),
         ],
       }),
       hasDataBuckets,
