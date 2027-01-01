@@ -33,6 +33,9 @@ Add this to `pipeline.json`, above `steps`:
 | `text` | Letters, digits, spaces and `_ - . , : / + = @ % ~ ^` | |
 | `yes_no` | Yes or no | |
 
+In a text, no word can start with `-`, because a program could take it as an option. Negative
+numbers, such as `-0.5`, are fine.
+
 A decimal number, such as `0.05`, is `text`. Without a `default`, every run has to choose a
 value.
 
@@ -134,6 +137,10 @@ command.
 
 ## What to know
 
+- **Put a text in quotes in a command,** as in `"{settings.label}"`. Without them, a text with
+  a space becomes two words. For the same reason, don't use a text in the name of an output.
+- **With variants, a step is left out if any sample uses a variant that lacks its file.** It
+  is then left out for all samples. A variant that no sample uses doesn't matter.
 - **Another value gives the steps that use it other work to do.** With
   [`--reuse-from`](run-from-terminal.md#reuse-earlier-work), elrio keeps the steps that the
   value doesn't touch, and says first which settings differ.

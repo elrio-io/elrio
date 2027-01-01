@@ -46,8 +46,10 @@ pub struct SettingProblem {
 const LONGEST: usize = 1000;
 
 /// The marks that text may have. A value goes into a step's script as it is,
-/// so a shell must not act on any of them: with a `;`, whoever starts a run
-/// could add a command of their own.
+/// so a shell must not run anything because of them: with a `;`, whoever
+/// starts a run could add a command of their own. `~` is here for formulas
+/// such as `~group+batch`. A shell makes a path of a home folder from a word
+/// that is `~`, which a person could as well type.
 const MARKS: &str = "_-.,:/+=@%~^";
 
 /// A value as people read and type it: `yes` for `true`.
@@ -88,6 +90,15 @@ pub fn takes(s: &SpecSetting) -> String {
     }
 }
 
+/// Whether a word of a text would be an option of the program that gets it.
+/// Some options name a command to run, such as `tar --checkpoint-action`, so
+/// with one, whoever starts a run could add a command of their own. A
+/// negative number and a dash on its own are none.
+fn is_option(word: &str) -> bool {
+    let after = word.strip_prefix('-').and_then(|w| w.chars().next());
+    after.is_some_and(|c| !c.is_ascii_digit() && c != '.')
+}
+
 /// The value that `given` is for a setting, or why it is none. Text may
 /// stand for a number or for yes and no, as it does on a command line. The
 /// message goes after the setting's name.
@@ -121,6 +132,11 @@ pub fn read(s: &SpecSetting, given: &ParamValue) -> Result<ParamValue, String> {
                 return Err(format!(
                     "can have only letters, digits, spaces and {}",
                     marks.join(" ")
+                ));
+            }
+            if let Some(word) = text.split(' ').find(|w| is_option(w)) {
+                return Err(format!(
+                    "can't have {word:?}, because a program could take a word that starts with - as an option"
                 ));
             }
             if text.chars().count() > LONGEST {
@@ -166,11 +182,14 @@ fn choose(spec: &Spec, given: &Values) -> Result<Values, Vec<SettingProblem>> {
 }
 
 /// The spec of what runs when `given` was chosen, and `has` says which
-/// optional inputs were given.
+/// optional inputs were given. Where only some variants of a step have their
+/// files, `used` gets the step and the others, and says which of those a
+/// sample uses, if one does: the step is then left out.
 pub fn apply(
     spec: &Spec,
     given: &Values,
     has: impl Fn(&Name) -> bool,
+    used: impl Fn(&Name, &BTreeSet<&str>) -> Option<String>,
 ) -> Result<Applied, Vec<SettingProblem>> {
     let problem = |message: String| {
         vec![SettingProblem {
@@ -218,7 +237,7 @@ pub fn apply(
             .steps
             .iter()
             .filter(|(name, _)| !gone.steps.contains_key(*name))
-            .filter_map(|(name, step)| Some((name.clone(), gone.why_not(step)?)))
+            .filter_map(|(name, step)| Some((name.clone(), gone.why_not(name, step, &used)?)))
             .collect();
         if more.is_empty() {
             break;
@@ -249,15 +268,21 @@ pub fn apply(
 }
 
 /// The spec of what an earlier run ran, from what its history says of its
-/// settings. Its inputs are `sources`.
+/// settings and of the steps that were left out. Its inputs are `sources`.
 pub(crate) fn as_run(
     spec: &Spec,
     settings: &BTreeMap<Name, SettingUsed>,
+    left_out: &BTreeMap<Name, String>,
     sources: &BTreeSet<&str>,
 ) -> Option<Spec> {
     let given = settings.iter();
     let given = given.map(|(n, s)| (n.clone(), s.value.clone())).collect();
-    let applied = apply(spec, &given, |input| sources.contains(input.as_str()));
+    let has = |input: &Name| sources.contains(input.as_str());
+    let applied = apply(spec, &given, has, |step, lacking| {
+        let gone = left_out.contains_key(step);
+        let first = lacking.first().filter(|_| gone);
+        first.map(|case| (*case).to_owned())
+    });
     applied.ok().map(|a| a.spec)
 }
 
@@ -315,8 +340,33 @@ impl Gone {
         }
     }
 
+    /// Why a step can't run with `inputs`, if it can't.
+    fn lacks<'a>(&self, inputs: impl IntoIterator<Item = &'a StepInput>) -> Option<String> {
+        let mut needed = inputs.into_iter().filter(|i| !i.optional);
+        needed.find_map(|i| self.nothing_for(i))
+    }
+
+    /// The variants of a step that can't run, each with why. What a variant
+    /// takes replaces the step's own input of that name.
+    fn lacking<'a>(&self, step: &'a SpecStep) -> BTreeMap<&'a str, String> {
+        let cases = step.variants.iter().flat_map(|v| &v.cases);
+        let lacks = |case: &VariantCase| {
+            let own = step.inputs.iter();
+            let own = own.filter(|(n, _)| !case.inputs.contains_key(*n));
+            self.lacks(own.map(|(_, i)| i).chain(case.inputs.values()))
+        };
+        cases
+            .filter_map(|(name, case)| Some((name.as_str(), lacks(case)?)))
+            .collect()
+    }
+
     /// Why a step can't run, if it can't.
-    fn why_not(&self, step: &SpecStep) -> Option<String> {
+    fn why_not(
+        &self,
+        name: &Name,
+        step: &SpecStep,
+        used: impl Fn(&Name, &BTreeSet<&str>) -> Option<String>,
+    ) -> Option<String> {
         let gone = |name: &&Name| self.steps.contains_key(*name);
         let decides = step.when.iter().flat_map(When::all);
         if let Some(d) = decides.filter_map(|c| c.decision.as_ref()).find(gone) {
@@ -326,17 +376,33 @@ impl Gone {
         if let Some((s, _)) = made.into_iter().find(|(s, _)| gone(&s)) {
             return Some(format!("it runs over {s}'s table"));
         }
-        let cases = step.variants.iter().flat_map(|v| v.cases.values());
-        let inputs = step.inputs.values();
-        inputs
-            .chain(cases.flat_map(|c| c.inputs.values()))
-            .filter(|i| !i.optional)
-            .find_map(|i| self.nothing_for(i))
+        let Some(variants) = step.variants.as_ref().filter(|v| !v.cases.is_empty()) else {
+            return self.lacks(step.inputs.values());
+        };
+        let lacking = self.lacking(step);
+        if lacking.len() == variants.cases.len() {
+            return lacking.into_values().next();
+        }
+        if lacking.is_empty() {
+            return None;
+        }
+        // The samples of the others could run, but a step that goes only for
+        // some samples would leave gaps in what later steps collect.
+        let case = used(name, &lacking.keys().copied().collect())?;
+        let by = variants.by.strip_prefix("row.").unwrap_or(&variants.by);
+        let why = lacking.get(case.as_str())?;
+        Some(format!("{why} where {by} is {case}"))
     }
 
     /// Settles what each input of a step that runs takes, and drops the
     /// optional ones that have nothing.
     fn leave(&self, step: &mut SpecStep) {
+        // A variant that no sample uses may still name files that are gone.
+        let unused = self.lacking(step).into_keys().map(str::to_owned);
+        let unused: BTreeSet<String> = unused.collect();
+        if let Some(variants) = &mut step.variants {
+            variants.cases.retain(|name, _| !unused.contains(name));
+        }
         let cases = step.variants.iter().flat_map(|v| v.cases.values());
         let mut inputs = step
             .inputs
@@ -719,4 +785,53 @@ fn placeholders(step: &SpecStep, all: bool) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Which steps stay depends on the samples, which a run's page doesn't
+    /// read again.
+    #[test]
+    fn an_earlier_runs_steps_are_the_ones_that_its_history_did_not_leave_out() {
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "scheme": 1,
+            "tables": { "s": { "path": "s.csv", "key": "k", "files": ["f"] } },
+            "settings": { "trim": { "type": "yes_no", "default": true } },
+            "steps": {
+                "trim": {
+                    "for_each": "s", "env": { "process": {} }, "command": { "script": "x" },
+                    "when": { "setting": "trim", "equals": true },
+                    "outputs": { "o": { "path": "o" } }
+                },
+                "use": {
+                    "for_each": "s", "env": { "process": {} }, "command": { "script": "x" },
+                    "variants": { "by": "row.k", "cases": {
+                        "a": { "inputs": { "r": { "from": "steps.trim.outputs.o" } } },
+                        "b": { "inputs": { "r": { "from": "row.f" } } }
+                    } },
+                    "outputs": { "o": { "path": "o" } }
+                },
+                "other": {
+                    "env": { "process": {} }, "command": { "script": "x" },
+                    "outputs": { "o": { "path": "o" } }
+                }
+            }
+        }))
+        .unwrap();
+        let name = |s: &str| s.parse::<Name>().unwrap();
+        let no = SettingUsed {
+            value: ParamValue::Bool(false),
+            default: Some(ParamValue::Bool(true)),
+        };
+        let steps = |left_out: &[&str]| {
+            let left = left_out.iter().map(|n| (name(n), String::new())).collect();
+            let chosen = [(name("trim"), no.clone())].into();
+            let ran = as_run(&spec, &chosen, &left, &BTreeSet::new()).unwrap();
+            ran.steps.into_keys().collect::<Vec<_>>()
+        };
+        assert_eq!(steps(&["trim"]), [name("other"), name("use")]);
+        assert_eq!(steps(&["trim", "use"]), [name("other")]);
+    }
 }

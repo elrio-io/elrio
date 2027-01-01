@@ -92,8 +92,9 @@ have the same value, unless a step uses `per` to run for each value.
 | `min`, `max` | | The smallest and largest `number` |
 
 Text can have letters, digits, spaces and `_ - . , : / + = @ % ~ ^`, because it goes into
-commands. A setting can't have the name of an input, of a table or of one of elrio's own
-options. [Let people choose settings](settings.md) shows how to use them.
+commands. No word in it can start with `-`, unless a digit or `.` follows. Each setting is also an
+option of `elrio run`, so it can't have the name of an input or of one of elrio's own options. If
+the pipeline has several tables, it can't have the name of a table either. [Let people choose settings](settings.md) shows how to use them.
 
 ## Steps
 

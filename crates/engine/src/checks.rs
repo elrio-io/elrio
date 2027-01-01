@@ -84,7 +84,8 @@ pub fn check_launch(
 ) -> Vec<LaunchProblem> {
     let mut problems = Vec::new();
     let has = |n: &Name| launch.inputs.contains_key(n);
-    let applied = crate::settings::apply(spec, &launch.settings, has).or_else(|wrong| {
+    let used = crate::resolve::variant_used(spec, spec_dir, remote, launch);
+    let applied = crate::settings::apply(spec, &launch.settings, has, &used).or_else(|wrong| {
         // The rest is checked with the settings that are right.
         let mut right = launch.settings.clone();
         right.retain(|n, _| {
@@ -97,7 +98,7 @@ pub fn check_launch(
             key: None,
             message: w.message,
         }));
-        crate::settings::apply(spec, &right, has)
+        crate::settings::apply(spec, &right, has, &used)
     });
     // Without them, which files are needed is not known.
     let Ok(applied) = applied else {

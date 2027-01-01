@@ -404,6 +404,143 @@ fn text_that_a_shell_would_act_on_is_refused() {
 }
 
 #[test]
+fn text_cannot_add_an_option_to_a_program() {
+    let mut spec = peaks();
+    spec["settings"]["label"] = json!({ "type": "text", "default": "" });
+    for bad in [
+        "--checkpoint=1 --checkpoint-action=exec=id f.txt",
+        "f.txt -I id",
+        "-x",
+        "a  --b",
+    ] {
+        let err = plan(&spec, json!({ "label": bad }), &[]).unwrap_err();
+        assert!(err.contains("as an option"), "{bad}: {err}");
+    }
+    for good in ["-0.5", "-3 to -.5", "Batch 3 - second", "a-b --0"] {
+        let got = plan(&spec, json!({ "label": good }), &[]);
+        assert_eq!(got.is_ok(), good != "a-b --0", "{good}");
+    }
+    let long = "a".repeat(1001);
+    let err = plan(&spec, json!({ "label": long }), &[]).unwrap_err();
+    assert!(err.contains("label can have at most 1000"), "{err}");
+    plan(&spec, json!({ "label": &long[1..] }), &[]).unwrap();
+}
+
+/// `use` takes the trimmed file where `sample` is A, and the original where
+/// it is B.
+fn by_sample() -> Value {
+    json!({
+        "scheme": 1,
+        "tables": { "samples": { "path": "samples.csv", "key": "sample", "files": ["reads"] } },
+        "settings": { "trim": { "type": "yes_no", "default": true } },
+        "steps": {
+            "trim": step("samples", json!({ "r": { "from": "row.reads" } }), "toytool t {inputs.r} {outputs.out}",
+                json!({ "when": { "setting": "trim", "equals": true } })),
+            "use": step("samples", json!({}), "toytool u {inputs.r} {outputs.out}", json!({
+                "variants": { "by": "row.sample", "cases": {
+                    "A": { "inputs": { "r": { "from": "steps.trim.outputs.out" } } },
+                    "B": { "inputs": { "r": { "from": "row.reads" } } }
+                } }
+            }))
+        }
+    })
+}
+
+#[test]
+fn a_step_stays_when_no_sample_uses_the_variant_that_lacks_a_file() {
+    let dir = files();
+    let sheet = dir.path().join("samples.csv");
+    let no = json!({ "trim": false });
+    // Both are used.
+    let err = plan_in(dir.path(), &by_sample(), no.clone(), &[]).unwrap_err();
+    assert!(
+        err.contains("use: it needs trim's files where sample is A"),
+        "{err}"
+    );
+    // Only B is there, or only B is run over.
+    let mut only = by_sample();
+    only["steps"]["use"]["for_each"] = json!({ "table": "samples", "where": { "sample": "B" } });
+    let lock = plan_in(dir.path(), &only, no.clone(), &[]).unwrap();
+    assert_eq!(names(&lock), ["use[B]"]);
+    std::fs::write(&sheet, "sample,reads\nB,b.txt\n").unwrap();
+    let lock = plan_in(dir.path(), &by_sample(), no.clone(), &[]).unwrap();
+    assert_eq!(names(&lock), ["use[B]"]);
+    assert_eq!(left_out(&lock), [("trim", "trim is no")]);
+    // The check before a run says the same.
+    let spec: Spec = serde_json::from_value(by_sample()).unwrap();
+    let launch = Launch {
+        settings: [("trim".parse().unwrap(), ParamValue::Bool(false))].into(),
+        ..Launch::default()
+    };
+    let problems = engine::checks::check_launch(&spec, dir.path(), &NoRemote, &launch);
+    assert!(problems.is_empty(), "{problems:?}");
+    std::fs::write(&sheet, "sample,reads\nA,a.txt\n").unwrap();
+    let problems = engine::checks::check_launch(&spec, dir.path(), &NoRemote, &launch);
+    assert!(
+        problems[0].message.contains("leave no step to run"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_step_stays_when_every_variant_replaces_the_file_that_is_gone() {
+    let mut spec = by_sample();
+    let step = &mut spec["steps"]["use"];
+    step["inputs"] = json!({ "r": { "from": "steps.trim.outputs.out" } });
+    step["variants"]["cases"]["A"]["inputs"]["r"]["from"] = json!("row.reads");
+    let lock = plan(&spec, json!({ "trim": false }), &[]).unwrap();
+    assert_eq!(names(&lock), ["use[A]", "use[B]"]);
+    assert_eq!(
+        from(task(&lock, "use[A]"), "r"),
+        ["inputs.samples/A/reads/0"]
+    );
+}
+
+#[test]
+fn a_step_goes_with_the_decision_that_it_waits_for() {
+    let mut spec = peaks();
+    let mut decide = step(
+        "samples",
+        json!({ "r": { "from": "row.reads" } }),
+        "toytool decide {inputs.r} {outputs.out}",
+        json!({ "kind": "decision", "when": { "setting": "trim", "equals": true } }),
+    );
+    decide.as_object_mut().unwrap().remove("for_each");
+    decide["inputs"] = json!({ "r": { "from": "inputs.genome" } });
+    spec["steps"]["decide"] = decide;
+    spec["steps"]["trim"]["when"] = json!({ "decision": "decide", "equals": "yes" });
+    let lock = plan(&spec, json!({ "trim": false }), &[]).unwrap();
+    assert_eq!(
+        lock.left_out[&"trim".parse().unwrap()],
+        "it waits for decide's decision"
+    );
+}
+
+#[test]
+fn the_other_file_is_not_narrowed_like_the_first() {
+    let mut spec = peaks();
+    spec["steps"]["report"]["command"]["argv"] =
+        json!(["toytool", "concat", "{outputs.out}", "{inputs.calls}"]);
+    spec["steps"]["report"]["inputs"] = json!({ "calls": {
+        "from": "steps.trim[*].outputs.out", "where": { "sample": "A" }, "otherwise": "inputs.genome"
+    } });
+    let with = plan(&spec, json!({}), &[]).unwrap();
+    assert_eq!(
+        from(task(&with, "report"), "calls"),
+        ["steps.trim[A].outputs.out"]
+    );
+    let without = plan(&spec, json!({ "trim": false }), &[]).unwrap();
+    assert_eq!(from(task(&without, "report"), "calls"), ["inputs.genome"]);
+    // Among another step's tasks, they still choose.
+    spec["steps"]["report"]["inputs"]["calls"]["otherwise"] = json!("steps.align[*].outputs.out");
+    let other = plan(&spec, json!({ "trim": false }), &[]).unwrap();
+    assert_eq!(
+        from(task(&other, "report"), "calls"),
+        ["steps.align[A].outputs.out"]
+    );
+}
+
+#[test]
 fn a_pipeline_whose_settings_make_no_sense_is_refused() {
     let with = |at: &str, v: Value| {
         let mut spec = peaks();

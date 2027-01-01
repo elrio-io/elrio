@@ -340,6 +340,13 @@ launch chooses by name. `engine::settings` has all of it.
 - **Left out.** A step goes if one of its settings has another value, or if it
   needs a file that isn't there: an output of a left-out step, or an input
   marked `optional` that nobody gave. This is repeated until nothing changes.
+  With `variants`, what counts is what each variant reads, the step's own inputs
+  that it doesn't replace included. A variant without its files matters only if
+  a sample uses it, which `resolve::variant_used` reads from the samplesheet.
+  Then the step goes for all samples, because one that ran for some would leave
+  gaps in what later steps collect. Over a table made while running (§4.5), the
+  rows aren't known, so every variant counts as used. A run's page takes the
+  steps from `RunStarted.left_out`, and reads no samplesheet.
   A step input with `otherwise` reads that reference in its place, and one with
   `optional` is dropped, with its name empty in the command. A run with no
   steps left is refused. This differs from `TaskSkipped`, which is an event of
@@ -355,9 +362,11 @@ launch chooses by name. `engine::settings` has all of it.
   every setting that a command, `when` or variant names, and the references
   in `otherwise`. A mistake in a step that is usually left out would otherwise
   show only when somebody chooses it.
-- **Text can't hold what a shell acts on.** A value goes into a script as it is,
-  so `settings::MARKS` lists the marks that are allowed. Otherwise whoever may
-  start a run could add a command to it.
+- **Text can't add a command.** A value goes into a script as it is, so
+  `settings::MARKS` lists the marks that are allowed, and none of them makes a
+  shell run anything. A word can't start with `-` either, unless a digit or `.`
+  follows, because programs such as `tar` have options that name a command to
+  run. Otherwise whoever may start a run could add one to it.
 - **Reuse.** With `--resume` or `--reuse-from`, `settings::differences` says
   first which settings differ from that run, in the terminal and in a preview.
 - **Choices from elsewhere.** `choices` is a list today. An object in its place

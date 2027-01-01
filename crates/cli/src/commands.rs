@@ -375,9 +375,10 @@ fn images_wanted(
     launch: &LaunchArgs,
     dir: &Path,
 ) -> Result<Vec<engine::builds::Wanted>> {
-    // Not those of the steps that the settings leave out.
+    // Not those of the steps that the settings leave out. One whose samples
+    // decide that may still be among them.
     let has = |n: &core_types::Name| launch.inputs.contains_key(n);
-    let applied = engine::settings::apply(&target.spec, &launch.settings, has);
+    let applied = engine::settings::apply(&target.spec, &launch.settings, has, |_, _| None);
     let spec = applied.as_ref().map_or(&target.spec, |a| &a.spec);
     let mut wanted = engine::pixi::wanted(spec, dir).map_err(anyhow::Error::msg)?;
     for w in &mut wanted {

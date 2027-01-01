@@ -279,7 +279,7 @@ impl crate::run::Engine {
 /// What `view`'s run ran of its pipeline, for the settings that it had.
 fn as_run(spec: Arc<Spec>, view: &RunView) -> Arc<Spec> {
     let sources = view.sources.iter().map(|s| s.name.as_str()).collect();
-    crate::settings::as_run(&spec, &view.chosen, &sources).map_or(spec, Arc::new)
+    crate::settings::as_run(&spec, &view.chosen, &view.left_out, &sources).map_or(spec, Arc::new)
 }
 
 /// A snapshot's spec; `None` if it is not in the store, or this elrio cannot
