@@ -583,6 +583,7 @@ fn refusals(changes: &[Change]) -> Vec<String> {
 
 /// The server machine's kind, the only one of its kind in the setup.
 const SERVER: &str = "AWS::EC2::Instance";
+const LOAD_BALANCER: &str = "AWS::ElasticLoadBalancingV2::LoadBalancer";
 
 /// Whether the change gives the install a new server machine.
 fn replaces_server(changes: &[Change]) -> bool {
@@ -1630,11 +1631,21 @@ pub async fn down(d: &DownArgs) -> Result<ExitCode> {
         admin_check(api, "take it down").await?;
     }
     let aws = Aws::connect(&d.at).await?;
+    take_down(&aws, d, given_api, || confirmed("taking it down")).await
+}
+
+async fn take_down(
+    aws: &Aws,
+    d: &DownArgs,
+    given_api: Option<String>,
+    ask: impl FnOnce() -> Result<bool>,
+) -> Result<ExitCode> {
     let stack = aws
         .stack(&d.at.stack)
         .await?
         .ok_or_else(|| anyhow!("there is no install named {} in {}", d.at.stack, aws.region))?;
-    if !stack.running() {
+    // An elrio up to 0.4.0 could set it to down and leave the machines there.
+    if !stack.running() && !stack.outputs.contains_key("OrchestratorId") {
         eprintln!(
             "The install {} is already down; its data is kept. elrio cloud up --stack {} brings it back.",
             d.at.stack, d.at.stack
@@ -1659,7 +1670,82 @@ pub async fn down(d: &DownArgs) -> Result<ExitCode> {
             d.at.stack
         ),
     };
-    let running = runs_in_progress(&api).await?;
+    no_runs_to_end(&api).await?;
+    eprint!("{}", down_preview(&d.at.stack, setup.address.as_deref()));
+    if !d.yes && !ask()? {
+        eprintln!("Nothing was changed.");
+        return Ok(ExitCode::from(1));
+    }
+    let ssm = aws_sdk_ssm::Client::new(&aws.conf);
+    let version = current_version(&ssm, &setup.version_parameter)
+        .await?
+        .unwrap_or_default();
+    let mut params: BTreeMap<String, Value> = stack
+        .params
+        .keys()
+        .map(|k| (k.clone(), Value::Keep))
+        .collect();
+    params.insert("Running".to_owned(), Value::Set("false".to_owned()));
+    // Previewed before the workers end, so that a change that would not stop
+    // the server is found while everything still works.
+    let template = aws.template(&d.at.stack).await?;
+    let Some(changes) = aws.change_set(&d.at.stack, &template, &params).await? else {
+        bail!(LEAVES_THE_SERVER);
+    };
+    let checked = match machines_that_go(&changes.changes) {
+        // One may have started during the preview.
+        Ok(machines) => no_runs_to_end(&api).await.map(|()| machines),
+        Err(e) => Err(e),
+    };
+    let machines = match checked {
+        Ok(m) => m,
+        Err(e) => {
+            aws.drop_change_set(&changes.arn).await;
+            return Err(e);
+        }
+    };
+    record_change(&api, engine::launch::Change::Down, &version).await;
+    if let Some(server) = &setup.orchestrator
+        && let Err(e) = run_on(
+            &ssm,
+            server,
+            vec!["/usr/local/bin/elrio-pool set 0".to_owned()],
+            "elrio cloud down: end the workers",
+        )
+        .await
+    {
+        eprintln!("Could not end the workers ({e:#}); they end themselves after 15 idle minutes.");
+    }
+    eprintln!("Taking down the machines.");
+    aws.execute(&d.at.stack, &changes.arn).await?;
+    let removed = aws.removed(&d.at.stack).await.with_context(|| {
+        format!(
+            "cannot see whether the machines of {} are gone: look in the EC2 console in {}",
+            d.at.stack, aws.region
+        )
+    })?;
+    let left: Vec<String> = machines
+        .into_iter()
+        .filter(|(id, _)| !removed.contains(id))
+        .map(|(id, what)| format!("{what} ({id})"))
+        .collect();
+    if !left.is_empty() {
+        bail!(
+            "AWS did not say that it ended {}, so it may still run and cost money. Look for it in the EC2 console in {}, and end it there. The install's data is kept",
+            left.join(" and "),
+            aws.region
+        );
+    }
+    eprintln!(
+        "The install {} is down; its data is kept. elrio cloud up --stack {} --region {} brings it back.",
+        d.at.stack, d.at.stack, aws.region
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Refuses to take an install down while its runs are going.
+async fn no_runs_to_end(api: &str) -> Result<()> {
+    let running = runs_in_progress(api).await?;
     if !running.is_empty() {
         bail!(
             "not taking it down: {} in progress ({}). Try again once {} finished, or cancel {}",
@@ -1677,50 +1763,31 @@ pub async fn down(d: &DownArgs) -> Result<ExitCode> {
             if running.len() == 1 { "it" } else { "them" }
         );
     }
-    eprint!("{}", down_preview(&d.at.stack, setup.address.as_deref()));
-    if !d.yes && !confirmed("taking it down")? {
-        eprintln!("Nothing was changed.");
-        return Ok(ExitCode::from(1));
+    Ok(())
+}
+
+const LEAVES_THE_SERVER: &str = "nothing was changed: AWS says that this change would leave the server machine running. Look at the stack in the CloudFormation console";
+
+/// The machines that cost money for as long as they are there, and that a
+/// change takes away: each one's ID, and what it is in words. An error if the
+/// change would leave the server machine, or touch the data.
+fn machines_that_go(changes: &[Change]) -> Result<Vec<(String, String)>> {
+    let refused = refusals(changes);
+    if !refused.is_empty() {
+        bail!(
+            "nothing was changed: taking it down would change its data.\n  {}",
+            refused.join("\n  ")
+        );
     }
-    let ssm = aws_sdk_ssm::Client::new(&aws.conf);
-    let version = current_version(&ssm, &setup.version_parameter)
-        .await?
-        .unwrap_or_default();
-    record_change(&api, engine::launch::Change::Down, &version).await;
-    if let Some(server) = &setup.orchestrator
-        && let Err(e) = run_on(
-            &ssm,
-            server,
-            vec!["/usr/local/bin/elrio-pool set 0".to_owned()],
-            "elrio cloud down: end the workers",
-        )
-        .await
-    {
-        eprintln!("Could not end the workers ({e:#}); they end themselves after 15 idle minutes.");
+    let gone = |c: &&Change| c.action == "Remove" && [SERVER, LOAD_BALANCER].contains(&&*c.kind);
+    let machines: Vec<&Change> = changes.iter().filter(gone).collect();
+    if !machines.iter().any(|c| c.kind == SERVER) {
+        bail!(LEAVES_THE_SERVER);
     }
-    let params: BTreeMap<String, Value> = stack
-        .params
-        .keys()
-        .map(|k| {
-            let v = if k == "Running" {
-                Value::Set("false".to_owned())
-            } else {
-                Value::Keep
-            };
-            (k.clone(), v)
-        })
-        .chain(
-            (!stack.params.contains_key("Running"))
-                .then(|| ("Running".to_owned(), Value::Set("false".to_owned()))),
-        )
-        .collect();
-    eprintln!("Taking down the machines.");
-    aws.update_keeping_template(&d.at.stack, &params).await?;
-    eprintln!(
-        "The install {} is down; its data is kept. elrio cloud up --stack {} --region {} brings it back.",
-        d.at.stack, d.at.stack, aws.region
-    );
-    Ok(ExitCode::SUCCESS)
+    Ok(machines
+        .into_iter()
+        .filter_map(|c| Some((c.id.clone(), thing(c)?)))
+        .collect())
 }
 
 /// An install's name: CloudFormation's rules, and starting with elrio, the
@@ -2209,23 +2276,37 @@ impl Aws {
         changed
     }
 
-    async fn update_keeping_template(
-        &self,
-        stack: &str,
-        params: &BTreeMap<String, Value>,
-    ) -> Result<()> {
-        let started = Instant::now();
-        self.cfn()
-            .update_stack()
-            .stack_name(stack)
-            .use_previous_template(true)
-            .set_parameters(Some(Self::parameters(params)))
-            .set_capabilities(Some(Self::CAPABILITIES.to_vec()))
-            .role_arn(&self.role_arn)
-            .send()
-            .await
-            .with_context(|| format!("cannot change {stack}"))?;
-        self.wait(stack, started).await
+    /// The IDs of what the latest change to the setup removed. CloudFormation
+    /// gives up on a part that it can't delete after three tries: it takes the
+    /// part out of the setup and still says `UPDATE_COMPLETE`. So only the
+    /// event of its end shows that it is gone.
+    async fn removed(&self, stack: &str) -> Result<std::collections::BTreeSet<String>> {
+        let mut removed = std::collections::BTreeSet::new();
+        let mut token = None;
+        loop {
+            let page = self
+                .cfn()
+                .describe_stack_events()
+                .stack_name(stack)
+                .set_next_token(token)
+                .send()
+                .await?;
+            // The newest come first.
+            for e in page.stack_events() {
+                let id = e.logical_resource_id().unwrap_or_default();
+                match e.resource_status().map(|s| s.as_str()) {
+                    Some("UPDATE_IN_PROGRESS") if id == stack => return Ok(removed),
+                    Some("DELETE_COMPLETE") => {
+                        removed.insert(id.to_owned());
+                    }
+                    _ => {}
+                }
+            }
+            token = page.next_token().map(str::to_owned);
+            if token.is_none() {
+                return Ok(removed);
+            }
+        }
     }
 
     /// Waits for a change to the setup to finish, printing each resource as
@@ -4584,6 +4665,209 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
             .unwrap();
         assert_eq!(times(&asked, "ExecuteChangeSet"), 0);
         assert_eq!(times(&asked, "DeleteChangeSet"), 1);
+    }
+
+    /// An install that `elrio cloud down` stops, and the server it asks.
+    #[derive(Clone, Copy)]
+    struct Running {
+        /// The setting that AWS has, from an earlier `down` if "false".
+        running: &'static str,
+        /// What AWS previews for the change that `down` should ask for.
+        changes: &'static str,
+        /// What AWS says about the load balancer's end, and the server's.
+        ends: [&'static str; 2],
+        /// From which question on the server says that a run is going.
+        run_from: usize,
+    }
+
+    const GOES: &str = "<member><ResourceChange><LogicalResourceId>Orchestrator1</LogicalResourceId><PhysicalResourceId>i-1</PhysicalResourceId><ResourceType>AWS::EC2::Instance</ResourceType><Action>Remove</Action></ResourceChange></member><member><ResourceChange><LogicalResourceId>AddressLb</LogicalResourceId><ResourceType>AWS::ElasticLoadBalancingV2::LoadBalancer</ResourceType><Action>Remove</Action></ResourceChange></member>";
+
+    const UP: Running = Running {
+        running: "true",
+        changes: GOES,
+        ends: ["DELETE_COMPLETE"; 2],
+        run_from: usize::MAX,
+    };
+
+    /// As AWS documents it: the template it keeps has the settings' old values
+    /// written into it, so a new `Running` does nothing unless the change
+    /// comes with the original. Also the server's own answers.
+    async fn take_it_down(
+        at: Running,
+        yes: bool,
+    ) -> (
+        Result<ExitCode>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        use std::cell::Cell;
+        let (changed, previewed, lists) = (Cell::new(false), Cell::new(""), Cell::new(0));
+        let (aws, asked) = fake_aws_request(move |action, _, request| {
+            let event = |id: &str, kind: &str, status: &str| {
+                format!("<member><EventId>{id}{status}</EventId><LogicalResourceId>{id}</LogicalResourceId><ResourceType>{kind}</ResourceType><ResourceStatus>{status}</ResourceStatus><Timestamp>2026-01-02T00:00:00Z</Timestamp></member>")
+            };
+            match action {
+                "" if request.contains("/api/v1/permissions") => {
+                    Some("{\"actions\":[],\"can_change\":true}".to_owned())
+                }
+                "" if request.contains("/api/v1/runs") => {
+                    lists.set(lists.get() + 1);
+                    Some(if lists.get() >= at.run_from {
+                        "[{\"run_id\":\"r\",\"number\":\"RNASEQ-14\",\"state\":\"running\"}]".to_owned()
+                    } else {
+                        "[]".to_owned()
+                    })
+                }
+                "" => Some("{}".to_owned()),
+                "GetParameter" => Some("{\"Parameter\":{\"Value\":\"0.4.0\"}}".to_owned()),
+                "SendCommand" => Some("{\"Command\":{\"CommandId\":\"c\"}}".to_owned()),
+                "GetCommandInvocation" => Some("{\"Status\":\"Success\"}".to_owned()),
+                "DescribeStacks" => says(action, &format!(
+                    "<Stacks><member><StackName>Elrio</StackName><CreationTime>2026-01-01T00:00:00Z</CreationTime><StackStatus>UPDATE_COMPLETE</StackStatus>
+                    <Parameters>
+                    <member><ParameterKey>MaxWorkers</ParameterKey><ParameterValue>8</ParameterValue></member>
+                    <member><ParameterKey>Running</ParameterKey><ParameterValue>{}</ParameterValue></member>
+                    </Parameters>
+                    <Outputs>
+                    <member><OutputKey>BucketName</OutputKey><OutputValue>b</OutputValue></member>
+                    <member><OutputKey>OrchestratorId</OutputKey><OutputValue>i-1</OutputValue></member>
+                    </Outputs></member></Stacks>",
+                    if changed.get() { "false" } else { at.running },
+                )),
+                "GetTemplate" => {
+                    let running = if request.contains("TemplateStage=Original") {
+                        "{\"Ref\":\"Running\"}"
+                    } else {
+                        "\"true\""
+                    };
+                    says(action, &format!("<TemplateBody>{{\"Conditions\":{{\"IsRunning\":{running}}}}}</TemplateBody>"))
+                }
+                // Accepted, and nothing stops.
+                "UpdateStack" => {
+                    changed.set(true);
+                    says(action, "<StackId>s</StackId>")
+                }
+                "CreateChangeSet" => {
+                    previewed.set(if request.contains("%7B%22Ref%22%3A%22Running%22%7D")
+                        && request.contains("ParameterKey=Running&")
+                        && request.contains("ParameterValue=false")
+                        && request.matches("UsePreviousValue=true").count() == 1
+                    {
+                        at.changes
+                    } else {
+                        ""
+                    });
+                    says(action, "<Id>arn:change</Id>")
+                }
+                "DescribeChangeSet" if previewed.get().is_empty() => says(
+                    action,
+                    "<Status>FAILED</Status><StatusReason>The submitted information didn't contain changes.</StatusReason>",
+                ),
+                "DescribeChangeSet" => says(
+                    action,
+                    &format!("<Status>CREATE_COMPLETE</Status><Changes>{}</Changes>", previewed.get()),
+                ),
+                "ExecuteChangeSet" => {
+                    changed.set(true);
+                    says(action, "")
+                }
+                "DeleteChangeSet" => says(action, ""),
+                // The newest first, on two pages. The last one is from an
+                // earlier `down`, when everything went.
+                "DescribeStackEvents" => {
+                    let (page, token) = if request.contains("NextToken=") {
+                        let page = [
+                            event("Orchestrator1", SERVER, at.ends[1]),
+                            event("Elrio", "AWS::CloudFormation::Stack", "UPDATE_IN_PROGRESS"),
+                            event("Orchestrator1", SERVER, "DELETE_COMPLETE"),
+                            event("AddressLb", LOAD_BALANCER, "DELETE_COMPLETE"),
+                        ];
+                        (page.concat(), "")
+                    } else {
+                        (event("AddressLb", LOAD_BALANCER, at.ends[0]), "<NextToken>t</NextToken>")
+                    };
+                    says(action, &format!("<StackEvents>{page}</StackEvents>{token}"))
+                }
+                _ => None,
+            }
+        })
+        .await;
+        let api = aws.conf.endpoint_url().unwrap().to_owned();
+        let down = DownArgs {
+            at: let_in(&[]).at,
+            api: None,
+            yes,
+        };
+        let done = take_down(&aws, &down, Some(api), || Ok(false)).await;
+        (done, asked)
+    }
+
+    #[tokio::test]
+    async fn taking_an_install_down_stops_its_server_machine() {
+        // Also one that an older elrio said was down, and that still runs.
+        for running in ["true", "false"] {
+            let (done, asked) = take_it_down(Running { running, ..UP }, true).await;
+            done.unwrap();
+            assert_eq!(times(&asked, "UpdateStack"), 0);
+            assert_eq!(times(&asked, "ExecuteChangeSet"), 1, "Running={running}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_install_is_never_called_down_while_a_machine_may_still_run() {
+        // After three tries AWS leaves what it could not end, out of the setup.
+        for (ends, left) in [
+            (["DELETE_COMPLETE", "DELETE_FAILED"], "the server machine"),
+            (["DELETE_FAILED", "DELETE_COMPLETE"], "load balancer"),
+        ] {
+            let (done, _) = take_it_down(Running { ends, ..UP }, true).await;
+            let err = done.unwrap_err().to_string();
+            assert!(err.contains(left), "{err}");
+            assert!(err.contains("may still run"), "{err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn taking_an_install_down_changes_nothing_unless_it_stops_the_server_and_keeps_the_data()
+    {
+        const LOSES: &str = "<member><ResourceChange><LogicalResourceId>Orchestrator1</LogicalResourceId><ResourceType>AWS::EC2::Instance</ResourceType><Action>Remove</Action></ResourceChange></member><member><ResourceChange><LogicalResourceId>Db5D02A0A9</LogicalResourceId><ResourceType>AWS::RDS::DBInstance</ResourceType><Action>Modify</Action><Replacement>True</Replacement></ResourceChange></member>";
+        const STAYS: &str = "<member><ResourceChange><LogicalResourceId>AddressLb</LogicalResourceId><ResourceType>AWS::ElasticLoadBalancingV2::LoadBalancer</ResourceType><Action>Remove</Action></ResourceChange></member>";
+        for (at, yes, why) in [
+            (
+                Running { changes: "", ..UP },
+                true,
+                "server machine running",
+            ),
+            (
+                Running {
+                    changes: STAYS,
+                    ..UP
+                },
+                true,
+                "server machine running",
+            ),
+            (
+                Running {
+                    changes: LOSES,
+                    ..UP
+                },
+                true,
+                "Db5D02A0A9",
+            ),
+            // A run that started while AWS made the preview.
+            (Running { run_from: 2, ..UP }, true, "RNASEQ-14"),
+            (UP, false, ""),
+        ] {
+            let (done, asked) = take_it_down(at, yes).await;
+            match done {
+                Ok(_) => assert_eq!(why, "", "it went ahead"),
+                Err(e) => assert!(!why.is_empty() && e.to_string().contains(why), "{e:#}"),
+            }
+            for change in ["UpdateStack", "ExecuteChangeSet", "SendCommand"] {
+                assert_eq!(times(&asked, change), 0, "{change} ({why})");
+            }
+            let left = times(&asked, "CreateChangeSet") - times(&asked, "DeleteChangeSet");
+            assert_eq!(left, 0, "a change set is left behind ({why})");
+        }
     }
 
     #[test]

@@ -1694,8 +1694,16 @@ check when the server does not answer (§14.7). Then it waits for
 `InstallEvent::Upgraded` through `POST /api/v1/install/upgrades`. `down`
 refuses while runs are in progress, records `InstallEvent::Down` through
 `POST /api/v1/install/changes`, ends the workers (`elrio-pool set 0`
-through SSM), and updates the stack with the previous template and
-`Running=false`; `up` records `InstallEvent::Up` once the server answers.
+through SSM), and executes a change set made from the stack's original
+template (`GetTemplate` with `TemplateStage=Original`) and `Running=false`.
+It never uses `UsePreviousTemplate`: with `AWS::LanguageExtensions`, that is
+the template with the old parameter values already written in, so a new value
+[does nothing](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/transform-aws-languageextensions.html).
+The change set is made first, and refused unless it removes the
+`AWS::EC2::Instance` and nothing in `KEPT`. `down` says that the install is
+down only once the stack's events show `DELETE_COMPLETE` for the instance and
+the load balancer, because CloudFormation reports `UPDATE_COMPLETE` even for a
+resource that it gave up deleting. `up` records `InstallEvent::Up` once the server answers.
 Both endpoints accept only an admin person, and only the version the server
 runs. The run row is written
 before `RunStarted` is appended, so no reader sees a started run that was
