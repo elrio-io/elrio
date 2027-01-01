@@ -274,7 +274,10 @@ async fn file_cache_is_not_counted_as_memory_in_use() {
     );
     r.reading_interval = Duration::from_millis(250);
     let (outcome, last) = run_until(&ContainerExecutor::new(rt), r, d.path(), |r| {
-        r.memory_bytes.is_some_and(|m| m.value >= 150 * MIB) && r.memory_in_use_bytes.is_some()
+        // Linux refreshes memory.stat, where memory in use comes from, later
+        // than the total: at first it can still say 0.
+        r.memory_bytes.is_some_and(|m| m.value >= 150 * MIB)
+            && r.memory_in_use_bytes.is_some_and(|m| m.value > 0)
     })
     .await;
     assert_eq!(outcome, ExecOutcome::Exited { code: 0 });

@@ -37,8 +37,9 @@ export function ConnectAgent() {
     setBusy(true);
     setError(undefined);
     try {
-      const { code } = await handOffKey(agent, challenge, asPerson);
-      const to = laptopAt(port, { code, state });
+      const { code, front } = await handOffKey(agent, challenge, asPerson);
+      // Where a load balancer checks sign-ins too, the laptop signs in there next.
+      const to = laptopAt(port, { code, state, ...(front ?? {}) });
       if (to) window.location.assign(to);
     } catch (err) {
       setError(err instanceof Error ? err : new Error(String(err)));

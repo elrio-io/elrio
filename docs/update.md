@@ -26,6 +26,12 @@ can fail, and AWS then puts the old setup back.
 in a pipeline's package list could use the AWS rights of elrio's machines while elrio built the
 pipeline's container. It could then read and change the files and runs of every project.
 
+**If you run elrio on AWS with `--allow-from 0.0.0.0/0`,** the address is open to everyone.
+After this upgrade AWS asks each person to sign in with an authenticator app first. Read [Let
+people sign in from anywhere](look-after-aws.md#let-people-sign-in-from-anywhere) before you
+upgrade, or give a list of addresses with `--allow-from`. A list with a very wide range in it,
+such as `128.0.0.0/1`, is refused.
+
 **Update every computer and server that shares a database** before anyone [cleans up a
 run](free-space.md), or adds a pipeline that marks an output with `"result": true`. An older
 elrio can't show a run that was cleaned up, or a list with it in, and it can't list or start any

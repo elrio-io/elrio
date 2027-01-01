@@ -113,13 +113,15 @@ export class ApiError extends Error {
 /** On a server with logins (ARCHITECTURE.md §19), an answer of 401 means
  * nobody is logged in: the browser goes to sign in, and comes back here. */
 function signInIfNeeded(res: Response) {
-  if (res.status !== 401) return;
+  // A load balancer in front that checks sign-ins sends the browser to the
+  // sign-in service once one has ended, which only a whole page can follow.
+  if (res.status !== 401 && res.type !== "opaqueredirect") return;
   const back = window.location.pathname + window.location.search;
   window.location.assign(`/sign-in?return=${encodeURIComponent(back)}`);
 }
 
 async function getJson<T>(path: string, signal?: AbortSignal, stay = false): Promise<T> {
-  const res = await fetch(BASE + path, { signal });
+  const res = await fetch(BASE + path, { signal, redirect: "manual" });
   if (!stay) signInIfNeeded(res);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
@@ -301,6 +303,7 @@ export function getPipeline(name: string, version: string, signal?: AbortSignal)
 async function postJson(path: string, body: unknown): Promise<Response> {
   return fetch(BASE + path, {
     method: "POST",
+    redirect: "manual",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -685,7 +688,7 @@ export async function getFile(
   limit: number,
   signal?: AbortSignal,
 ): Promise<{ folder: FolderListing } | FileStart> {
-  const res = await fetch(`${BASE}/files/${encodeURIComponent(digest)}`, { signal });
+  const res = await fetch(`${BASE}/files/${encodeURIComponent(digest)}`, { signal, redirect: "manual" });
   if (!res.ok) throw await failure(res);
   if ((res.headers.get("content-type") ?? "").startsWith("application/json")) {
     return { folder: (await res.json()) as FolderListing };
@@ -720,7 +723,8 @@ export async function getFile(
 
 /** All of a small file's text, such as a samplesheet that was built here. */
 export async function fileText(digest: string, signal?: AbortSignal): Promise<string> {
-  const res = await fetch(`${BASE}/files/${encodeURIComponent(digest)}`, { signal });
+  const res = await fetch(`${BASE}/files/${encodeURIComponent(digest)}`, { signal, redirect: "manual" });
+  signInIfNeeded(res);
   if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`);
   return res.text();
 }
@@ -807,8 +811,9 @@ export async function readLog(
   const qs = q.toString();
   const res = await fetch(
     `${BASE}/runs/${encodeURIComponent(run)}/steps/${stepPath(step)}/log${qs ? `?${qs}` : ""}`,
-    { signal },
+    { signal, redirect: "manual" },
   );
+  signInIfNeeded(res);
   if (!res.ok || !res.body) {
     let message = `${res.status} ${res.statusText}`;
     try {
