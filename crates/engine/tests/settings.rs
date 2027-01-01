@@ -440,6 +440,8 @@ fn two_texts_cannot_form_an_option_together() {
     let script = |s: &'static str| move |step: &mut Value| step["command"]["script"] = json!(s);
     let joined = script("tar -cf {outputs.out} {settings.a}-{settings.b}");
     let quoted = script("tar -cf {outputs.out} \"{settings.a}\"-{settings.b}");
+    let escaped = script("tar -cf {outputs.out} {settings.a}\\-{settings.b}");
+    let two_lines = script("tar -cf {outputs.out} {settings.a}\\\n-{settings.b}");
     let side_by_side = script("tar -cf {outputs.out};{settings.a}{settings.b}");
     let fixed = script("tar -cf {outputs.out} {settings.a}-Ix");
     let braces = script("awk '{{ print }} {{ {settings.a}-{settings.b} }}' {outputs.out}");
@@ -464,6 +466,8 @@ fn two_texts_cannot_form_an_option_together() {
         (&joined, "", "I/tmp/x"),
         (&joined, "f.txt -", "use-compress-program=/tmp/x"),
         (&quoted, "", "I/tmp/x"),
+        (&escaped, "", "I/tmp/x"),
+        (&two_lines, "", "I/tmp/x"),
         (&side_by_side, "-", "I/tmp/x"),
         (&fixed, "", ""),
         (&braces, "f ", "I/tmp/x"),

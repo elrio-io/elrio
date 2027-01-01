@@ -169,9 +169,19 @@ fn made_option(pieces: &[Piece]) -> Option<String> {
         Piece::Chosen(c) => *c == ' ',
         Piece::Text => false,
     };
+    // A shell drops a backslash, and a line break after one.
+    let mut joined: Vec<Piece> = Vec::new();
+    let mut escaped = false;
+    for &piece in pieces {
+        let dropped = escaped && matches!(piece, Piece::Own('\n'));
+        escaped = !escaped && matches!(piece, Piece::Own('\\'));
+        if !escaped && !dropped {
+            joined.push(piece);
+        }
+    }
     // Whether a text is why a word starts here.
     let mut chosen = false;
-    let mut rest = pieces;
+    let mut rest = joined.as_slice();
     while !rest.is_empty() {
         let len = rest.iter().position(ends).unwrap_or(rest.len());
         let word = &rest[..len];
