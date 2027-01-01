@@ -537,7 +537,10 @@ fn what_opens_in_a_browser_is_called_the_web_ui() {
             problems.push(format!("{}: {name:?}", file.display()));
         }
     }
-    report("say \"web UI\"", &problems);
+    report(
+        "say \"web UI\" for elrio's own, and \"page\" or \"website\" for anything else",
+        &problems,
+    );
 }
 
 /// Each other name for the web UI in `text`, also where a line ends inside

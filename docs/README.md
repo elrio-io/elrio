@@ -8,8 +8,9 @@ laptop, run it at scale on AWS, and give your team a web UI to run it themselves
   <img width="720" src="images/run-light.png" alt="A finished RNA-seq run in the web UI: a graph of its steps, each marked as done, and beside it the eight samples of the salmon step with their times and memory.">
 </picture>
 
-The samples in this picture are made up. To try elrio on your own computer, [run your first
-pipeline](first-pipeline.md). It takes about ten minutes.
+The samples in this picture are made up, and small stand-in programs take the place of the real
+tools. To try elrio on your own computer, [run your first pipeline](first-pipeline.md). It takes
+about ten minutes.
 
 ## Why we built it
 
@@ -32,8 +33,8 @@ elrio puts all of it in one program.
 ## What you get
 
 - **The same pipeline on your laptop and on AWS.** You test it locally with Docker. On AWS,
-  elrio starts machines in your own account when there is work, and stops them afterwards. You
-  don't rewrite anything.
+  elrio starts machines in your own account when there is work, and stops them afterwards. If
+  every step has a container, you don't rewrite anything.
 - **A web UI for the people who use the results.** They prepare a samplesheet, start a run,
   follow it and open the report, without a terminal.
 - **One place to see what went wrong.** elrio runs both the steps and the machines, so it can tell

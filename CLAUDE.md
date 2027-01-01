@@ -228,7 +228,7 @@ say what elrio is being built to do, so that a reader sees the goal first, and
 "What it can't do yet" in the same file must name whatever is still missing.
 Don't claim that a team needs no engineers.
 
-**What people open in a browser is the "web UI".** Never call it `web page`, `web pages` or
+**What people open in a browser is the "web UI".** Never call it `web page`, `web form` or
 `web interface`, in the docs, in elrio's own messages or in chat. "Page" is right for one
 page of the web UI, such as a run's page, and for a page of the docs website.
 
