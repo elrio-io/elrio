@@ -25,8 +25,8 @@ someone starts meanwhile begin when it is done.
 **Update every computer and server that shares a database** before anyone does one of these,
 because 0.3.0 and older can't read the result:
 
-- Adds a pipeline that has a `description` or uses `"from": "tables.…"`. The older elrio
-  can't list or start any pipeline.
+- Adds a pipeline that has a `description` or a `prefill`, or uses `"from": "tables.…"`. The
+  older elrio can't list or start any pipeline.
 - Adds or runs a pipeline that has a step that makes a [table for later
   steps](repeat-a-step.md#for-each-thing-that-an-earlier-step-finds). The older elrio can't
   list or start any pipeline, or show that run.
@@ -38,6 +38,16 @@ because 0.3.0 and older can't read the result:
 `inputs`. They no longer start with a new samplesheet alone, because the steps that read
 the input used to get the old one. elrio says which input it is. Give the new file for both,
 or have the step read [the whole samplesheet](write-a-pipeline.md#common-problems-with-scripts).
+
+**Check your pipelines for a name used twice,** such as two steps called `trim`. elrio used
+to keep the last one and drop the first without saying so. Now it refuses to run or add that
+`pipeline.json`, and says which name it is and on which line. Rename or remove one.
+
+A version that you added before updating still starts, without what was dropped and without a
+warning. To check one, run `elrio plan` with the folder or git address it was added from. If a
+name is there twice, elrio says so before anything else. Correct the file, add it as a new
+version, and [retire the old one](share-a-pipeline.md#choose-the-version-people-get). The old
+version's runs may have missed a step.
 
 **Rename a pipeline's input or samplesheet if it is called `api`.** A pipeline with that name
 in it no longer starts, because `--api` is now an option of every command.

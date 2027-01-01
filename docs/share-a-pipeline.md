@@ -39,6 +39,8 @@ elrio pipelines add rnaseq github.com/your-lab/pipelines//rnaseq@rnaseq-v1.0 \
 The two slashes come before the folder that the pipeline is in. After the `@` is the tag.
 Your browser opens, and the version is added when you approve it there.
 
+[Our own pipelines](https://github.com/elrio-io/pipelines) are laid out this way, with a folder and a tag for each.
+
 For a private repository, [give the server a key](#give-the-server-a-key-to-a-private-repository)
 first.
 
@@ -85,7 +87,9 @@ An input without a `path`, like this one, has to be given for every run. That is
 a genome or an annotation, where a default could be the wrong one.
 
 If the samplesheet lists FASTQ files, add `"from_folder": "fastq"` to the table. The form
-then offers to fill it in from a folder.
+then offers to fill it in from a folder. [`prefill`](pipeline-json.md#tables) gives the other
+columns a value to start with. Use it only where the value is safe for every sample, such
+as `auto`, because people may not change it.
 
 ## Give the server a key to a private repository
 

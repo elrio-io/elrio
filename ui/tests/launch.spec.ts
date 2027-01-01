@@ -328,6 +328,56 @@ test("one_control_sets_a_column_for_every_sample", async ({ page }) => {
   await expect(rows.nth(4).getByLabel("strandedness", { exact: true })).toHaveValue("reverse");
 });
 
+/** Answers as a pipeline whose table has "prefill": { "mode": "lower" }. */
+async function prefilled(page: Page) {
+  await page.route("**/api/v1/tables/from-folder?*", async (route) => {
+    const response = await route.fetch();
+    const built = (await response.json()) as { columns: { name: string }[] };
+    const columns = built.columns.map((c) => (c.name === "mode" ? { ...c, prefill: "lower" } : c));
+    await route.fulfill({ response, json: { ...built, columns } });
+  });
+}
+
+test("building_the_rows_again_keeps_what_the_person_chose", async ({ page }) => {
+  await prefilled(page);
+  await page.goto("/pipelines/fanout/1.0/start");
+  await build(page, `${fixture().s3}fastq/`);
+  const sheet = field(page, "samplesheet");
+  const rows = sheet.locator("[data-row]");
+  await expect(rows).toHaveCount(2);
+  await rows.nth(0).getByLabel("mode", { exact: true }).selectOption("upper");
+  await rows.nth(0).getByLabel("sample", { exact: true }).fill("renamed");
+  await rows.nth(1).getByRole("button", { name: "Remove" }).click();
+  await expect(rows).toHaveCount(1);
+  await sheet.getByRole("button", { name: "Build rows" }).click();
+  // The removed row is back, as new; the other is as it was left.
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0).getByLabel("mode", { exact: true })).toHaveValue("upper");
+  await expect(rows.nth(0).getByLabel("sample", { exact: true })).toHaveValue("renamed");
+  await expect(rows.nth(1).getByLabel("mode", { exact: true })).toHaveValue("lower");
+  await expect(rows.nth(1).getByLabel("sample", { exact: true })).toHaveValue("beta");
+});
+
+test("a_column_starts_with_the_value_its_pipeline_gives", async ({ page }) => {
+  await prefilled(page);
+  await page.goto("/pipelines/fanout/1.0/start");
+  await build(page, `${fixture().s3}fastq/`);
+  const sheet = field(page, "samplesheet");
+  const rows = sheet.locator("[data-row]");
+  await expect(rows).toHaveCount(2);
+  for (const i of [0, 1]) await expect(rows.nth(i).getByLabel("mode", { exact: true })).toHaveValue("lower");
+  await expect(sheet.locator('[data-field="missing"]')).toHaveText("Every row has a mode");
+  // The person can still choose another.
+  await rows.nth(0).getByLabel("mode", { exact: true }).selectOption("upper");
+  await next(page).click();
+  await expect(current(page)).toHaveAttribute("data-step-name", "Inputs");
+  const asked = page.waitForRequest("**/api/v1/launches/preview");
+  await next(page).click();
+  const sent = (await asked).postDataJSON() as { tables: Record<string, string> };
+  const lines = sent.tables.samplesheet!.trim().split("\n").slice(1);
+  expect(lines.map((l) => l.split(",").pop())).toEqual(["upper", "lower"]);
+});
+
 test("next_waits_until_nothing_is_missing", async ({ page }) => {
   await page.goto("/pipelines/fanout/1.0/start");
   await build(page, `${fixture().s3}fastq/`);

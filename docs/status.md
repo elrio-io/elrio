@@ -10,8 +10,10 @@ page says what works, what we have only tried in tests, and what is missing.
 | Run a pipeline on a laptop, once per sample, lane, tumour and normal pair, or chromosome | Works on Linux. Tested on a Mac from time to time |
 | Run a step once for each row of a table that an earlier step made, such as each cluster it found | Works in tests. Not tried on AWS yet |
 | Build containers from a list of packages | Works |
+| Count genes in RNA-seq samples, with [a ready-made pipeline](https://github.com/elrio-io/pipelines/blob/main/rnaseq/README.md) | Works on small test samples, on Linux. Not tried on a Mac, nor on a whole human genome |
 | Reuse results from a run you name, and resume a failed one | Works |
 | Trace a file back to its inputs, and compare two runs | Works |
+| Save a run's results as a folder | Works |
 | A web UI for starting, following and stopping runs | Works |
 | Agents, through Claude Code, Claude Desktop or any other MCP client | Works |
 | Projects, analyses and sign-off | Works |
@@ -30,6 +32,9 @@ merged, with real containers, a real Postgres and an imitation of S3.
 - **RNA-seq at full size.** We compared gene counts for 8 human samples with the ones
   nf-core publishes. Between 86% and 95% of genes were identical, and 99.9% were within
   one read. [How we did it](../deploy/aws/runs/rnaseq-nfcore/README.md).
+- **RNA-seq with known answers.** The [ready-made RNA-seq pipeline](https://github.com/elrio-io/pipelines) is tested on
+  small samples made from known amounts of each gene. At least 95% of the genes with 50
+  reads or more must be within 5% of the truth.
 - **Two small pipelines with known answers.** The
   [expression](../examples/expression/README.md) example has two genes that change, and
   the [variants](../examples/variants/README.md) example has three mutations. A test
@@ -50,7 +55,8 @@ merged, with real containers, a real Postgres and an imitation of S3.
 - AWS is the only cloud, and S3 the only remote storage. Other clouds are
   [planned](https://github.com/elrio-io/elrio/issues/71).
 - There is no ready-made program for ARM Linux.
-- Results are downloaded one file at a time.
+- In the browser, results are downloaded one file at a time. From a terminal, you can save them
+  all as [a folder](results.md#save-all-the-results-as-a-folder).
 - Old runs are never deleted, so storage keeps growing.
 - `elrio compare` says that two files differ, and not by how much.
 - From a terminal you can look at a shared server, and add a pipeline version after a

@@ -102,8 +102,13 @@ fn list_dir(dir: &Path) -> Result<Vec<(String, PathBuf, fs::Metadata)>> {
 
 /// Loads and validates a Tree blob.
 pub async fn read_tree(store: &dyn BlobStore, digest: &Digest) -> Result<Tree> {
-    let bytes = store.read_verified(digest).await?;
-    let tree: Tree = serde_json::from_slice(&bytes).map_err(|e| CasError::InvalidTree {
+    parse_tree(digest, &store.read_verified(digest).await?)
+}
+
+/// Validates the bytes of a Tree blob, which the caller has checked against
+/// `digest`.
+pub fn parse_tree(digest: &Digest, bytes: &[u8]) -> Result<Tree> {
+    let tree: Tree = serde_json::from_slice(bytes).map_err(|e| CasError::InvalidTree {
         digest: *digest,
         message: e.to_string(),
     })?;

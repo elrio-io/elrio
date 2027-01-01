@@ -30,6 +30,9 @@ pub struct SheetColumn {
     /// The only values the pipeline accepts, when it limits them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
+    /// What a form fills in for every row, for the person to check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill: Option<String>,
 }
 
 /// A row's files, paired from a folder, with the key they suggest.
@@ -66,6 +69,7 @@ pub fn columns(spec: &Spec, table: &Name) -> Vec<SheetColumn> {
         name: name.clone(),
         kind,
         choices: Vec::new(),
+        prefill: None,
     };
     let mut out = vec![column(&t.key, ColumnKind::Key)];
     out.extend(t.files.iter().map(|f| column(f, ColumnKind::File)));
@@ -127,6 +131,7 @@ pub fn columns(spec: &Spec, table: &Name) -> Vec<SheetColumn> {
         let known = name == t.key || t.files.contains(&name) || t.columns.contains_key(&name);
         if !known {
             out.push(SheetColumn {
+                prefill: t.prefill.get(&name).cloned(),
                 name,
                 kind: ColumnKind::Value,
                 choices,
@@ -212,9 +217,18 @@ fn placeholders(s: &str, command: bool) -> Vec<Name> {
     out
 }
 
-/// What is wrong with a table's own `accepts`, whatever the samplesheet.
+/// What is wrong with a table of `spec` whatever its samplesheet, so that no
+/// run could start. Checked when a version is added to the catalogue.
+pub fn wrong_table(spec: &Spec) -> Option<String> {
+    spec.tables.iter().find_map(|(name, table)| {
+        accepts_problem(table).map(|problem| format!("table {name}: {problem}"))
+    })
+}
+
+/// What is wrong with a table's own `accepts` or `prefill`, whatever the
+/// samplesheet.
 pub(crate) fn accepts_problem(table: &TableSpec) -> Option<String> {
-    table.accepts.iter().find_map(|(col, values)| {
+    let accepts = table.accepts.iter().find_map(|(col, values)| {
         if table.files.contains(col) {
             Some(format!("accepts: {col} is a file column"))
         } else if table.columns.contains_key(col) {
@@ -224,6 +238,23 @@ pub(crate) fn accepts_problem(table: &TableSpec) -> Option<String> {
         } else {
             None
         }
+    });
+    accepts.or_else(|| {
+        if !table.prefill.is_empty() && table.from_folder.is_none() {
+            return Some("prefill: only a table with from_folder uses it".to_owned());
+        }
+        table.prefill.iter().find_map(|(col, value)| {
+            if *col == table.key {
+                return Some(format!("prefill: {col} is the key column"));
+            }
+            match table.accepts.get(col) {
+                None => Some(format!("prefill: accepts doesn't list {col}")),
+                Some(values) if !values.contains(value) => Some(format!(
+                    "prefill: {col} starts with {value:?}, which accepts doesn't list"
+                )),
+                Some(_) => None,
+            }
+        })
     })
 }
 
@@ -568,6 +599,24 @@ mod tests {
             names,
             ["sample", "reads", "batch", "chip", "lane", "mode", "plate"]
         );
+    }
+
+    #[test]
+    fn a_column_says_which_value_a_form_starts_with() {
+        let spec: Spec = serde_json::from_value(json!({
+            "scheme": 1,
+            "tables": { "samples": {
+                "key": "sample",
+                "accepts": { "status": ["0", "1"], "strandedness": ["auto", "reverse"] },
+                "prefill": { "strandedness": "auto" }
+            } },
+            "steps": {}
+        }))
+        .unwrap();
+        let got = columns(&spec, &"samples".parse().unwrap());
+        let prefill: Vec<Option<&str>> = got.iter().map(|c| c.prefill.as_deref()).collect();
+        // The key, status, strandedness. Nothing is guessed for status.
+        assert_eq!(prefill, [None, None, Some("auto")]);
     }
 
     #[test]

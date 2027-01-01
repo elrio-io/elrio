@@ -111,6 +111,10 @@ export function SheetBuilder({
   // Rows that arrive once the person has chosen a file instead, or gone to
   // another step, are not used: they would take that file's place.
   const gone = useRef(false);
+  const latest = useRef(sheet);
+  useEffect(() => {
+    latest.current = sheet;
+  }, [sheet]);
   useEffect(() => {
     gone.current = false;
     return () => {
@@ -136,7 +140,16 @@ export function SheetBuilder({
     try {
       const built = await tableFromFolder(pipeline, option, location);
       if (gone.current) return;
-      onChange({ built, rows: built.rows.map((r) => ({ id: r.files.join("|"), key: r.key, files: r.files, values: {} })) });
+      // What the pipeline says a column starts with; any other starts empty.
+      const values = Object.fromEntries(built.columns.flatMap((c) => (c.prefill ? [[c.name, c.prefill]] : [])));
+      // Rows whose files were there before keep what the person wrote.
+      const before = new Map(latest.current?.rows.map((r) => [r.id, r]));
+      const rows = built.rows.map((r) => {
+        const id = r.files.join("|");
+        const old = before.get(id);
+        return { id, key: old?.key ?? r.key, files: r.files, values: { ...values, ...old?.values } };
+      });
+      onChange({ built, rows });
     } catch (e) {
       setError(e instanceof Error ? e : new Error(String(e)));
     } finally {

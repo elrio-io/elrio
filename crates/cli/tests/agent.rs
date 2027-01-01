@@ -719,6 +719,45 @@ fn a_table_is_built_from_a_folder_on_this_machine() {
 }
 
 #[test]
+fn a_table_built_from_a_folder_says_which_value_a_column_starts_with() {
+    let sb = Sandbox::new();
+    let batch = batch_on_disk(&sb);
+    sb.write_pipeline(
+        "stranded",
+        &json!({
+            "scheme": 1,
+            "tables": { "samples": {
+                "key": "sample",
+                "files": ["fastq"],
+                "from_folder": "fastq",
+                "accepts": { "strandedness": ["auto", "reverse"] },
+                "prefill": { "strandedness": "auto" }
+            } },
+            "steps": {
+                "count": {
+                    "for_each": "samples",
+                    "env": { "process": {} },
+                    "command": { "argv": ["toytool", "count", "{inputs.src}", "{outputs.out}"] },
+                    "inputs": { "src": { "from": "row.fastq" } },
+                    "outputs": { "out": { "path": "out.txt" } }
+                }
+            }
+        }),
+    );
+    sb.add("stranded");
+    let server = sb.serve(&["--allow-launch"]);
+    let a = server.get(&format!(
+        "/api/v1/tables/from-folder?pipeline=stranded&location={}/reads",
+        asked(&batch)
+    ));
+    assert_eq!(a.status, 200, "{}", a.error());
+    assert_eq!(
+        a.json()["columns"][2],
+        json!({ "name": "strandedness", "kind": "value", "choices": ["auto", "reverse"], "prefill": "auto" })
+    );
+}
+
+#[test]
 fn a_table_is_not_built_without_a_file_that_cannot_be_read() {
     let sb = Sandbox::new();
     let batch = batch_on_disk(&sb);
@@ -1901,12 +1940,13 @@ fn a_launch_with_a_large_image_is_given_time_to_start() {
     let args = ["--runtime", "docker", "serve", "--listen", "127.0.0.1:0"];
     let mut serve = sb.cmd(&args);
     let server = Server::start(serve.arg("--allow-launch").env("PATH", path));
-    let p = server
-        .post(
-            "/api/v1/launches/preview",
-            &json!({ "pipeline": "large", "options": { "words": sb.abs("data/words.txt") } }),
-        )
-        .json();
+    let previewed = server.post(
+        "/api/v1/launches/preview",
+        &json!({ "pipeline": "large", "options": { "words": sb.abs("data/words.txt") } }),
+    );
+    // It asks Docker Hub for the image, which can refuse.
+    assert_eq!(previewed.status, 200, "{}", previewed.error());
+    let p = previewed.json();
     let asked = Instant::now();
     let a = server.post("/api/v1/runs", &json!({ "preview": p["preview"] }));
     assert_eq!(a.status, 201, "{}", a.error());

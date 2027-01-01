@@ -127,6 +127,10 @@ denies `unsafe`, so SIGPIPE is not reset.
 }
 ```
 
+- **A name used twice in one object is refused** (`engine::repeats`, called by
+  `pipelines::load_spec`), with its place and line. `serde_json` would keep the
+  last one without a word and lose a step. Copies already in the store are read
+  without this check, so that old runs still open.
 - `command` is either `argv` (exec'd directly) or `script` (run as
   `/bin/sh -eu -c`, with `pipefail` when it has a pipe, §6.3).
 - Templates are a small engine-owned language: `{params.X}`, `{inputs.X}` and
@@ -2087,7 +2091,15 @@ samplesheet's columns: its key, its file columns, then every other column
 the spec reads (an input `from` or variant `by` `row.<name>`, `{row.<name>}`
 where it is filled in, `per`, `where` and `match`, and the columns derived
 columns read) or lists in `accepts`, with `choices` from `accepts`, or else
-when a one-column `lookup` limits it to its map's keys. `pair(files, file_columns)` turns an S3 folder's FASTQ files
+when a one-column `lookup` limits it to its map's keys. `TableSpec.prefill`
+(`{column: value}`, optional) gives the value that the form starts each built
+row with, as the column's `prefill`. It must be one of the column's `accepts`,
+and its table must have `from_folder`, so that a misspelling is refused, and
+like `accepts` it is not part of the plan. `sheets::wrong_table` checks both
+when a version is added, because no samplesheet could make such a version start.
+Building the rows again keeps what the person wrote in rows whose files are
+still there. Without it nothing is filled in, because a wrong guess can give wrong
+results without an error. A samplesheet's own empty cell is never filled in. `pair(files, file_columns)` turns an S3 folder's FASTQ files
 (`.fastq`, `.fq`, either gzipped) into rows. A name ends, before its
 extension, in an optional `_001`, then `_R1`/`_R2` or `_1`/`_2`; what is
 left, without a trailing lane (`_L` and three digits) and sample number
@@ -2446,6 +2458,36 @@ result missing from the list is worse than one too many. Folder listings are
 read, several at once, only when a step read a file that no input and no whole
 output explains: on S3 each is a request, and reading all of them took 47
 seconds for a run of 40 folder results.
+
+### 15.4 A run's results as a folder
+
+`elrio export <run> [folder]` (`engine::results`) copies a run's end results
+(§15.3), or with `--all` every output, to ordinary files.
+
+- **Complete or absent.** Everything is written to `<folder>.unfinished-<ULID>`
+  beside its place, hashed on the way and compared with its digest, synced, and
+  then renamed. On an error, Ctrl-C or SIGTERM that folder is removed, with any
+  folders made on the way to it; after SIGHUP, SIGKILL or a power cut it stays, under a name that says what it is. Only a run that
+  succeeded can be exported.
+  A drive that refuses `F_FULLFSYNC`, as a Mac's network shares do, gets a plain
+  `fsync`, and one without that either is written to all the same.
+- **Never over anything.** Whatever is already at the place, even an empty
+  folder or a link, is refused.
+- **Copies, never links.** `BlobStore::materialise` hard-links from a local
+  store, so writing to such a file would change the store's blob. Export streams
+  the bytes, and with S3 leaves none of them in this machine's cache.
+- **Places.** `<step>/<key>/<file_name>`, or `<step>/<file_name>` for a step
+  run once. If two outputs of a step have one `file_name`, ignoring case, all of
+  that step's outputs get `<output>/` before it. Steps or samples whose names
+  differ only in case can't be told apart on a Mac's usual disk, and fail there.
+- **A download that breaks off** is tried 3 more times, file by file.
+- **Through a server** (§19) the run's view says what the results are, and each
+  file and folder listing comes from `/files/{digest}/download`. The same code
+  checks and places them, and refuses a path that leaves the folder.
+
+`results::placed` alone decides which files these are, so a rule for which
+files a cleanup keeps (issue 242) must agree with it, or a cleaned-up run could
+no longer be exported.
 
 ## 16. Reuse only when chosen
 
@@ -3173,7 +3215,7 @@ may do is not built (issue 97).
 - **Looking through a server** (`crates/cli/src/through.rs`). `--api <address>`
   on any command, or `ELRIO_API` for all of them, sends a command that only
   looks to that server's API: `runs`, `status`, `watch`, `logs`, `compare`,
-  `provenance`, `cat`, `pipelines`, `builds`, `builds show`, `projects` with
+  `provenance`, `cat`, `export`, `pipelines`, `builds`, `builds show`, `projects` with
   `members` and `folders`, `analyses` and `accounts`. It opens no database and
   no store, and prints what the same command prints beside the database
   (`every_command_that_looks_says_the_same_through_a_server_without_a_database`),

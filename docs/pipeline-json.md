@@ -7,7 +7,8 @@ If your editor supports JSON Schema, point it at
 [spec.schema.json](../schema/spec.schema.json). It then marks mistakes as you type.
 
 Names of inputs, tables, steps, outputs and parameters can have letters, digits and `_`, and
-can't start with a digit.
+can't start with a digit. Use each name once in its list: elrio refuses a file with two steps
+called `trim`, and says which line the second one is on. A step and an input can share a name.
 
 ## The whole file
 
@@ -54,6 +55,7 @@ can't start with a digit.
 | `description` | | What the table lists, for the people who fill it in |
 | `files` | | The columns that name files. A path starts from the table's own folder |
 | `accepts` | | The only values a column may have |
+| `prefill` | | The value that the form in the web UI fills in for a column in every row when it builds the table from a folder, such as `"prefill": { "strandedness": "auto" }`. The table needs `from_folder`, and `accepts` must list the value |
 | `from_folder` | | `"fastq"` lets the form in the web UI fill in the table from a folder of FASTQ files |
 | `columns` | | Extra columns that elrio works out. See below |
 
