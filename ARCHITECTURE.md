@@ -2205,7 +2205,9 @@ the launch stays `starting` with a message saying that nobody knows, unless
 the run has a history, which means that it started: elrio never says that a
 run failed to start when it might not have. If the `Starting` record cannot be
 written, as when the database is away, the `POST` waits for the outcome
-instead. A `POST`
+instead. A `POST`, except a preview, runs in a task of its own, so a browser
+that goes away doesn't leave a change half done, such as a request approved and
+not acted on. A `POST`
 needs `Content-Type: application/json`, a local `Host` (`localhost`,
 `127.0.0.1`, `[::1]`) and no foreign `Origin`. Every other route answers only
 `GET`.
@@ -3260,7 +3262,10 @@ changes what a run computes or reuses.
   analysis or puts a run in one, and a run holds it from just before
   `RunStarted` until it is filed. Under it the run refuses to start if its
   analysis is no longer in the project that its files were checked for
-  (`Start::checked_for`). A bucket not in `--data-buckets`, such as a public one, is
+  (`Start::checked_for`). Known gap: if the run's process dies between
+  `RunStarted` and the filing, and its analysis moves before another server
+  takes the run over (§14.8), the run is filed in the analysis without
+  another check. A bucket not in `--data-buckets`, such as a public one, is
   not bound by this. Both this rule and the one for projects' S3 folders must
   allow a file. `connect-data` is its own action, so that who opens data can
   later differ from who leads a project. The store's own bucket is refused.

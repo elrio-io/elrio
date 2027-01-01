@@ -391,3 +391,20 @@ async fn a_run_with_a_verdict_cannot_leave_its_analysis() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn analyses_are_let_go_when_whoever_asked_to_hold_them_stops_waiting() {
+    let db = testkit::fresh_db();
+    let ours = EventLog::connect(&db).await.unwrap();
+    let theirs = EventLog::connect(&db).await.unwrap();
+    // Gone at any moment: before, while and after the database gives the lock.
+    for n in 0..100 {
+        let wait = std::time::Duration::from_micros(n * 20);
+        let analyses = ours.analyses();
+        drop(tokio::time::timeout(wait, analyses.hold_still()).await);
+    }
+    let wait = std::time::Duration::from_secs(10);
+    let analyses = theirs.analyses();
+    let held = tokio::time::timeout(wait, analyses.hold_still()).await;
+    held.expect("the lock stayed taken").unwrap();
+}

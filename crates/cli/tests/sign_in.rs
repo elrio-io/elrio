@@ -5281,3 +5281,28 @@ async fn an_agents_request_to_move_an_analysis_is_checked_again_when_it_is_answe
     let (status, body) = post(&server, Some(&priya), &answer, &yes).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+#[tokio::test]
+async fn a_change_is_carried_out_even_if_whoever_asked_goes_away() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = two_projects();
+    sb.ok(&["analyses", "add", "Batch 3", "--project", "ATLAS"]);
+    let server = sb.serve_with_logins(&sign_in);
+    let priya = log_in(&server, "priya@example.com").await;
+    let log = engine::eventlog::EventLog::connect(&sb.db).await.unwrap();
+    let to = json!({ "project": "BEACON" });
+    let path = "/api/v1/analyses/1/project";
+    let still = log.analyses().hold_still().await.unwrap();
+    let ask = post(&server, Some(&priya), path, &to);
+    let wait = std::time::Duration::from_secs(2);
+    assert!(tokio::time::timeout(wait, ask).await.is_err());
+    drop(still);
+    for _ in 0..50 {
+        let (_, analysis) = get(&server, Some(&priya), "/api/v1/analyses/1").await;
+        if analysis["project"] == "BEACON" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the analysis did not move");
+}

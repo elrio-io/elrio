@@ -198,8 +198,17 @@ impl Analyses {
     }
 
     /// Waits until nothing else moves an analysis or starts a run in one
-    /// that it was checked for, and keeps it so.
+    /// that it was checked for, and keeps it so. It waits in a task of its
+    /// own: if whoever asked stops waiting, the task still gets the lock or
+    /// fails to, and a [`Still`] that nobody receives lets go.
     pub async fn hold_still(&self) -> Result<Still> {
+        let this = self.clone();
+        let held = tokio::spawn(async move { this.take_still().await });
+        held.await
+            .map_err(|e| EventLogError::Database(e.to_string()))?
+    }
+
+    async fn take_still(&self) -> Result<Still> {
         let here = MOVING.lock().await;
         let mut tries = 0;
         while !self.client.try_lock(MOVING_LOCK).await.map_err(db)? {

@@ -1014,7 +1014,7 @@ async fn guarded_change(app: &App, req: Request, next: Next) -> Response {
         .any(|e| e.method == engine::api::Method::Post && same_path(e.path, req.uri().path()));
     if *req.method() == Method::POST && launch_path {
         return match check_launch(app, req.uri().path(), req.headers()) {
-            Ok(()) => next.run(req).await,
+            Ok(()) => to_the_end(next, req).await,
             Err(f) => f.into_response(),
         };
     }
@@ -1025,6 +1025,19 @@ async fn guarded_change(app: &App, req: Request, next: Next) -> Response {
         Json(ApiError { error }),
     )
         .into_response()
+}
+
+/// Carries out a change in a task of its own, so that it is not left half
+/// done when the browser goes away, such as a request that is approved and
+/// then not acted on. A preview changes nothing, so it stops.
+async fn to_the_end(next: Next, req: Request) -> Response {
+    if req.uri().path() == "/api/v1/launches/preview" {
+        return next.run(req).await;
+    }
+    match tokio::spawn(next.run(req)).await {
+        Ok(answer) => answer,
+        Err(e) => Fail::Internal(format!("the change failed: {e}")).into_response(),
+    }
 }
 
 /// An agent's key, from `Authorization: Bearer <key>`, or from `elrio-key`
