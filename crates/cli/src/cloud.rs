@@ -4816,13 +4816,14 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
     /// What closing an install that is open to anywhere changes, for
     /// 198.51.100.9.
     fn closing() -> Vec<Change> {
+        let [https, http] = rules_of(ANYWHERE);
         let rule =
             |id: &str, action: &str| change(id, "AWS::EC2::SecurityGroupIngress", action, "");
         vec![
             rule("AddressHttps19851100932", "Add"),
             rule("AddressHttp19851100932", "Add"),
-            rule("AddressHttps00000", "Remove"),
-            rule("AddressHttp00000", "Remove"),
+            rule(&https, "Remove"),
+            rule(&http, "Remove"),
             change(
                 "AddressLbHttps1652EDD1",
                 "AWS::ElasticLoadBalancingV2::Listener",
@@ -4910,7 +4911,7 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
         }
         // The rest of the internet is not shut out.
         let mut changes = closing();
-        changes.retain(|c| c.id != "AddressHttps00000");
+        changes.retain(|c| c.id != rules_of(ANYWHERE)[0]);
         assert_eq!(beside_the_closing(&changes, &list).len(), 1);
         let shown = list.preview(
             &Install {
