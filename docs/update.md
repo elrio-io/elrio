@@ -17,6 +17,15 @@ If you run your own Postgres, elrio stops after an update and asks you to run
 
 ## From 0.4.0 or older to a newer version
 
+**On AWS, update the `elrio-install` role before you run `elrio cloud upgrade`.** Someone with
+admin rights runs [step 1 of the AWS page](../deploy/aws/README.md#1-make-the-elrio-install-role)
+again, with the same options as the first time. Without the role's new permission, the upgrade
+can fail, and AWS then puts the old setup back.
+
+**Upgrade AWS soon, because this closes a security hole.** In 0.4.0 and older, a harmful package
+in a pipeline's package list could use the AWS rights of elrio's machines while elrio built the
+pipeline's container. It could then read and change the files and runs of every project.
+
 **Update every computer and server that shares a database** before anyone [cleans up a
 run](free-space.md), or adds a pipeline that marks an output with `"result": true`. An older
 elrio can't show a run that was cleaned up, or a list with it in, and it can't list or start any

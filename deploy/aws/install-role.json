@@ -273,9 +273,12 @@
                   "Resource": "*"
                 },
                 {
-                  "Sid": "EndOnlyElrioMachines",
+                  "Sid": "ChangeOrEndOnlyElrioMachines",
                   "Effect": "Allow",
-                  "Action": ["ec2:TerminateInstances", "ec2:StopInstances", "ec2:StartInstances"],
+                  "Action": [
+                    "ec2:TerminateInstances", "ec2:StopInstances", "ec2:StartInstances",
+                    "ec2:ModifyInstanceMetadataOptions"
+                  ],
                   "Resource": "*",
                   "Condition": { "StringEquals": { "ec2:ResourceTag/project": "elrio" } }
                 },

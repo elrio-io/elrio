@@ -781,6 +781,11 @@ environment is activated before the command (§6.3). The Dockerfile carries
 `pixi install` runs with `--run-post-link-scripts`, so packages' install
 scripts run during the build, as conda's do (Bioconductor data packages
 download their data in them).
+Those scripts have a network, so on AWS they must not reach the machine's
+rights: every machine's metadata service answers one hop away at most
+(`HttpPutResponseHopLimit: 1` with IMDSv2), which is the machine itself and
+no container on it. Amazon Linux 2023 would allow two. Nothing elrio runs in
+a container may need AWS rights.
 `ImageResolver::build` (`ContainerRuntime`: `docker build`) builds it unless
 an image with that tag is already present, then pins it by ID like any
 image. A missing file or a lock that does not match `pixi.toml` is refused

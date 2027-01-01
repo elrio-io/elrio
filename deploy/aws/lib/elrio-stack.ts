@@ -88,6 +88,14 @@ function onlyIf(scope: Construct, condition: cdk.CfnCondition): void {
   );
 }
 
+/**
+ * How far a machine's metadata service, which hands out the machine's AWS
+ * rights, answers: to the machine, and to no container on it. Packages'
+ * install scripts run in one with a network while an image is built
+ * (ARCHITECTURE.md §6.5). Amazon Linux's own default is 2.
+ */
+const METADATA_HOPS = 1;
+
 /** A file of scripts/, for a machine's start-up script. */
 function script(name: string): string {
   return fs.readFileSync(path.join(__dirname, "../scripts", name), "utf8").trimEnd();
@@ -530,6 +538,7 @@ export class ElrioStack extends cdk.Stack {
       securityGroup: machineSg,
       userData: workerData,
       requireImdsv2: true,
+      httpPutResponseHopLimit: METADATA_HOPS,
       // So a worker can read the version the pool tagged it with.
       instanceMetadataTags: true,
       associatePublicIpAddress: true,
@@ -614,6 +623,7 @@ export class ElrioStack extends cdk.Stack {
       // It holds nothing that is not in the database or the store.
       userDataCausesReplacement: true,
       httpTokens: ec2.HttpTokens.REQUIRED,
+      httpPutResponseHopLimit: METADATA_HOPS,
       // So it can read its settings.
       instanceMetadataTags: true,
       associatePublicIpAddress: true,
