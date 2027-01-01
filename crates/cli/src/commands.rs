@@ -273,6 +273,7 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
             ref sign_in,
             ref sign_in_client,
             ref address,
+            ref sign_in_front,
             allow_process_steps,
             ref cognito_user_pool,
         } => {
@@ -288,6 +289,7 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
                         .ok()
                         .filter(|s| !s.is_empty()),
                     address: address.clone(),
+                    front: sign_in_front.clone(),
                 }),
                 _ => None,
             };
@@ -569,6 +571,7 @@ async fn approve(api: &str, request: Option<&str>, no: bool) -> Result<ExitCode>
     let Some(request) = request else {
         let asked = http.get(format!("{api}/api/v1/requests"));
         let all: Vec<serde_json::Value> = crate::login::signed_in(asked, api)
+            .await
             .send()
             .await
             .map_err(unreachable)?
@@ -606,6 +609,7 @@ async fn approve(api: &str, request: Option<&str>, no: bool) -> Result<ExitCode>
     };
     let answer = http.post(format!("{api}/api/v1/requests/{request}/answer"));
     let res = crate::login::signed_in(answer, api)
+        .await
         .json(&serde_json::json!({ "approved": !no, "by": { "type": "operator" } }))
         .send()
         .await
@@ -2846,6 +2850,7 @@ async fn wait_for_approval(
     let get = async |path: &str| -> Result<serde_json::Value> {
         let url = format!("{api}{path}");
         let res = crate::login::signed_in(reqwest::Client::new().get(&url), api)
+            .await
             .send()
             .await?
             .error_for_status()?;
@@ -2898,6 +2903,7 @@ async fn add_through_serve(
     let api = api.trim_end_matches('/');
     let url = format!("{api}/api/v1/pipelines");
     let res = crate::login::signed_in(reqwest::Client::new().post(&url), api)
+        .await
         .json(&serde_json::json!({ "name": name, "version": version, "source": source }))
         .send()
         .await

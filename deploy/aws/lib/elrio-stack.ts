@@ -34,6 +34,12 @@ export const BOUNDARY = "elrio-boundary";
  */
 export const KEPT = ["Store", "Db", "ElrioDbSecret", "Users", "FirstAdmin", "Vpc"];
 
+/** What AllowFrom holds when every address may reach the install (crates/cli/src/cloud.rs writes it). */
+export const ANYWHERE = "0.0.0.0/0";
+
+/** The condition for the load balancer's check of sign-ins: open to anywhere, and running. */
+const CHECKING = "Checking";
+
 /**
  * How long a deleted or replaced file can still be got back, in days: a
  * mistake with results that are rarely opened can go unnoticed for weeks.
@@ -137,7 +143,7 @@ export class ElrioStack extends cdk.Stack {
     });
     const allowFrom = new cdk.CfnParameter(this, "AllowFrom", {
       type: "CommaDelimitedList",
-      description: "The internet addresses (CIDR) that may reach the public address.",
+      description: "The internet addresses (CIDR) that may reach the public address. 0.0.0.0/0 alone is anywhere: then AWS checks who is signed in first.",
       default: "",
     });
     const maxWorkers = new cdk.CfnParameter(this, "MaxWorkers", {
@@ -172,6 +178,12 @@ export class ElrioStack extends cdk.Stack {
     });
     const hasAddress = new cdk.CfnCondition(this, "HasAddress", {
       expression: cdk.Fn.conditionNot(cdk.Fn.conditionEquals(address.valueAsString, "")),
+    });
+    // Open to every address: then AWS itself asks for a sign-in, with an
+    // authenticator app, before anything reaches elrio (ARCHITECTURE.md §19).
+    // `elrio cloud` refuses lists that come near it but don't say it.
+    const anywhere = new cdk.CfnCondition(this, "Anywhere", {
+      expression: cdk.Fn.conditionEquals(cdk.Fn.join(",", allowFrom.valueAsList), ANYWHERE),
     });
     const loginsOn = new cdk.CfnCondition(this, "WithLogins", {
       expression: cdk.Fn.conditionEquals(logins.valueAsString, "true"),
@@ -373,6 +385,11 @@ export class ElrioStack extends cdk.Stack {
       // The people's accounts are kept with the setup gone.
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
+    // An authenticator app for everyone, while every address may try a
+    // password. Changed in place: the accounts stay.
+    const accounts = users.node.defaultChild as cognito.CfnUserPool;
+    accounts.addPropertyOverride("MfaConfiguration", cdk.Fn.conditionIf(anywhere.logicalId, "ON", "OFF"));
+    accounts.addPropertyOverride("EnabledMfas", cdk.Fn.conditionIf(anywhere.logicalId, ["SOFTWARE_TOKEN_MFA"], cdk.Aws.NO_VALUE));
     const signInDomain = users.addDomain("Domain", {
       cognitoDomain: { domainPrefix: `elrio-${account}` },
     });
@@ -392,6 +409,34 @@ export class ElrioStack extends cdk.Stack {
         ),
         logoutUrls: cdk.Token.asList(cdk.Fn.conditionIf(hasAddress.logicalId, [`${site}/`, `${tunnel}/`], [`${tunnel}/`])),
       },
+    });
+    // The load balancer's own client, and the command line's, for an install
+    // open to anywhere. There with or without that, because the
+    // elrio-install role may not delete a client.
+    const loadBalancerClient = users.addClient("LoadBalancer", {
+      generateSecret: true,
+      preventUserExistenceErrors: true,
+      supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
+      oAuth: {
+        flows: { authorizationCodeGrant: true },
+        scopes: [cognito.OAuthScope.OPENID],
+        callbackUrls: [`${theAddress}/oauth2/idpresponse`],
+      },
+      // Someone removed is out once this ends: the load balancer then asks again.
+      accessTokenValidity: cdk.Duration.minutes(15),
+    });
+    const commandLineClient = users.addClient("CommandLine", {
+      generateSecret: false,
+      preventUserExistenceErrors: true,
+      supportedIdentityProviders: [cognito.UserPoolClientIdentityProvider.COGNITO],
+      oAuth: {
+        flows: { authorizationCodeGrant: true },
+        scopes: [cognito.OAuthScope.OPENID],
+        // Cognito accepts any port of this computer's own address.
+        callbackUrls: ["http://127.0.0.1/signed-in"],
+      },
+      accessTokenValidity: cdk.Duration.minutes(15),
+      refreshTokenValidity: cdk.Duration.days(30),
     });
     new cognito.CfnUserPoolUser(this, "FirstAdmin", {
       userPoolId: users.userPoolId,
@@ -638,6 +683,7 @@ export class ElrioStack extends cdk.Stack {
     tags.add("elrio-max-workers", maxWorkers.valueAsString);
     tags.add("elrio-logins", logins.valueAsString);
     tags.add("elrio-address", ifAddress(address.valueAsString, "none"));
+    tags.add("elrio-sign-in-front", cdk.Fn.conditionIf(anywhere.logicalId, commandLineClient.userPoolClientId, "none").toString());
     tags.add("elrio-admin-email", adminEmail.valueAsString);
     tags.add("elrio-admin-name", adminName.valueAsString);
     // In the first subnet's zone, said the same way as the subnet's.
@@ -651,6 +697,12 @@ export class ElrioStack extends cdk.Stack {
       allowFrom,
       hasAddress,
       serving,
+      anywhere,
+      users,
+      issuer,
+      domain: signInDomain.domainName,
+      loadBalancerClient: loadBalancerClient.userPoolClientId,
+      commandLineClient: commandLineClient.userPoolClientId,
     });
 
     // Account-wide budget alerts.
@@ -692,7 +744,8 @@ export class ElrioStack extends cdk.Stack {
   /**
    * A load balancer with an Amazon certificate in front of the
    * orchestrator's elrio serve (ARCHITECTURE.md §19). Only
-   * `allowFrom` reaches it, and only it reaches the orchestrator. Its
+   * `allowFrom` reaches it, and only it reaches the orchestrator. When that
+   * is anywhere, it passes on only requests of people who signed in. Its
    * security groups are there with or without an address, and cost
    * nothing; the rest only with one, and the load balancer only while the
    * install is running.
@@ -706,6 +759,12 @@ export class ElrioStack extends cdk.Stack {
       allowFrom: cdk.CfnParameter;
       hasAddress: cdk.CfnCondition;
       serving: cdk.CfnCondition;
+      anywhere: cdk.CfnCondition;
+      users: cognito.IUserPool;
+      issuer: string;
+      domain: string;
+      loadBalancerClient: string;
+      commandLineClient: string;
     },
   ): void {
     const zone = route53.HostedZone.fromHostedZoneId(this, "Zone", site.zoneId);
@@ -719,11 +778,24 @@ export class ElrioStack extends cdk.Stack {
       description: "elrio public address: the listed addresses only",
       allowAllOutbound: false,
     });
+    // The load balancer checks sign-ins before a rule opens it to anywhere.
+    // Said with Ref inside Fn::If and not with DependsOn: AWS documents that
+    // what depends on a resource whose condition is false is not made either,
+    // which with a list would be every rule.
+    const after = (condition: string, id: string) => ({ "Fn::If": [condition, { Ref: id }, ""] });
+    const checks = {
+      Listener: cdk.Lazy.any({
+        produce: () => after(site.serving.logicalId, cdk.Stack.of(this).getLogicalId(https.node.defaultChild as cdk.CfnElement)),
+      }),
+      Agents: after(CHECKING, "AgentsSignIn"),
+      Api: after(CHECKING, "ApiSignIn"),
+    };
     // One rule for each listed address, on each port: https, and http,
     // which only sends people to https.
     const rule = (port: number, description: string) => ({
       Type: "AWS::EC2::SecurityGroupIngress",
       Condition: site.hasAddress.logicalId,
+      Metadata: { After: checks },
       Properties: {
         GroupId: { "Fn::GetAtt": [cdk.Stack.of(this).getLogicalId(lbSg.node.defaultChild as cdk.CfnElement), "GroupId"] },
         CidrIp: { Ref: "Cidr" },
@@ -765,7 +837,7 @@ export class ElrioStack extends cdk.Stack {
       sslPolicy: elbv2.SslPolicy.RECOMMENDED_TLS,
       open: false,
     });
-    https.addTargets("Serve", {
+    const serve = https.addTargets("Serve", {
       port: 8080,
       protocol: elbv2.ApplicationProtocol.HTTP,
       targets: [new targets.InstanceTarget(orchestrator, 8080)],
@@ -779,6 +851,7 @@ export class ElrioStack extends cdk.Stack {
       // Live logs and the run page keep connections open.
       deregistrationDelay: cdk.Duration.seconds(10),
     });
+    this.signInCheck(lbSg, https, serve, site);
     // Long-lived streams (live logs) outlast the default 60 s.
     lb.setAttribute("idle_timeout.timeout_seconds", "3600");
     lb.addListener("Http", {
@@ -794,5 +867,87 @@ export class ElrioStack extends cdk.Stack {
       target: route53.RecordTarget.fromAlias(new route53targets.LoadBalancerTarget(lb)),
     });
     onlyIf(record, site.serving);
+  }
+
+  /**
+   * For an install open to anywhere: the load balancer passes a request on
+   * only if Cognito vouches for who sent it (ARCHITECTURE.md §19). A browser
+   * signs in and gets a cookie. The command line and agents send an access
+   * token of their own client, since they have no browser. elrio then checks
+   * its own login or key, as everywhere.
+   */
+  private signInCheck(
+    lbSg: ec2.SecurityGroup,
+    https: elbv2.ApplicationListener,
+    serve: elbv2.ApplicationTargetGroup,
+    site: {
+      serving: cdk.CfnCondition;
+      anywhere: cdk.CfnCondition;
+      users: cognito.IUserPool;
+      issuer: string;
+      domain: string;
+      loadBalancerClient: string;
+      commandLineClient: string;
+    },
+  ): void {
+    const checking = new cdk.CfnCondition(this, CHECKING, {
+      expression: cdk.Fn.conditionAnd(site.serving, site.anywhere),
+    });
+    const forward = { Type: "forward", Order: 2, TargetGroupArn: serve.targetGroupArn };
+    const cognitoCheck = (signedOut: "authenticate" | "deny") => ({
+      Type: "authenticate-cognito",
+      Order: 1,
+      AuthenticateCognitoConfig: {
+        UserPoolArn: site.users.userPoolArn,
+        UserPoolClientId: site.loadBalancerClient,
+        UserPoolDomain: site.domain,
+        Scope: "openid",
+        OnUnauthenticatedRequest: signedOut,
+      },
+    });
+    const claim = (name: string, value: string) => ({ Name: name, Format: "single-string", Values: [value] });
+    const rule = (id: string, priority: number, condition: object, check: object) => {
+      const made = new cdk.CfnResource(this, id, {
+        type: "AWS::ElasticLoadBalancingV2::ListenerRule",
+        properties: { ListenerArn: https.listenerArn, Priority: priority, Conditions: [condition], Actions: [check, forward] },
+      });
+      made.overrideLogicalId(id);
+      made.cfnOptions.condition = checking;
+      return made;
+    };
+    const agents = rule(
+      "AgentsSignIn",
+      1,
+      { Field: "http-header", HttpHeaderConfig: { HttpHeaderName: "Authorization", Values: ["Bearer *"] } },
+      {
+        Type: "jwt-validation",
+        Order: 1,
+        JwtValidationConfig: {
+          Issuer: site.issuer,
+          JwksEndpoint: `${site.issuer}/.well-known/jwks.json`,
+          // An ID token, or one of another client, is not a key to the door.
+          AdditionalClaims: [claim("token_use", "access"), claim("client_id", site.commandLineClient)],
+        },
+      },
+    );
+    // A page's own requests get a 401, which the web UI answers by signing in
+    // again: a request can't follow a redirect to a sign-in page.
+    const api = rule("ApiSignIn", 2, { Field: "path-pattern", PathPatternConfig: { Values: ["/api/*"] } }, cognitoCheck("deny"));
+    const listener = https.node.defaultChild as elbv2.CfnListener;
+    listener.addPropertyOverride(
+      "DefaultActions",
+      cdk.Fn.conditionIf(site.anywhere.logicalId, [cognitoCheck("authenticate"), forward], [{ Type: "forward", TargetGroupArn: serve.targetGroupArn }]),
+    );
+    // To Cognito, for its keys and tokens.
+    const out = new ec2.CfnSecurityGroupEgress(this, "ToCognito", {
+      groupId: lbSg.securityGroupId,
+      cidrIp: ANYWHERE,
+      ipProtocol: "tcp",
+      fromPort: 443,
+      toPort: 443,
+      description: "Cognito, to check sign-ins",
+    });
+    out.cfnOptions.condition = checking;
+    for (const r of [agents, api]) r.addDependency(out);
   }
 }
