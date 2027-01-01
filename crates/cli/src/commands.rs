@@ -229,6 +229,7 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
         },
         Command::Analyses { ref action } => analyses(&cli, server, action.as_ref()).await,
         Command::Projects { ref action } => projects(&cli, server, action.as_ref()).await,
+        Command::Buckets { ref action } => buckets(&cli, server, action.as_ref()).await,
         Command::Builds { ref action } => builds(&cli, server, action.as_ref()).await,
         Command::Accounts { ref action } => accounts(&cli, server, action.as_ref()).await,
         Command::Pipelines { ref action } => pipelines_command(&cli, server, action.as_ref()).await,
@@ -276,6 +277,7 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
             ref sign_in_front,
             allow_process_steps,
             ref cognito_user_pool,
+            ref data_buckets,
         } => {
             let launch = allow_launch.then_some(crate::serve::Launching {
                 workers: launch_workers,
@@ -306,6 +308,7 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
                 allow_catalogue,
                 sign_in,
                 cognito,
+                data_buckets,
             )
             .await
         }
@@ -433,6 +436,7 @@ pub(crate) async fn resolve_with_builds(
     let cli = cli.clone();
     let spec = target.spec.clone();
     let pipeline = target.name();
+    let connected = launch.connected.clone();
     let launch = crate::launch::launch_for(launch)?;
     let lock = tokio::task::spawn_blocking(move || {
         let mut lock = resolve_spec(
@@ -440,6 +444,7 @@ pub(crate) async fn resolve_with_builds(
             &spec,
             &dir,
             &launch,
+            &connected,
             &recorded,
             built,
             preview_platform,
@@ -492,20 +497,25 @@ pub(crate) async fn check_launch(
 ) -> Result<Vec<engine::checks::LaunchProblem>> {
     let (dir, _) = target.prepare(engine.blobs(), &cli.store).await?;
     let spec = target.spec.clone();
+    let connected = launch.connected.clone();
     let launch = crate::launch::launch_for(launch)?;
     Ok(tokio::task::spawn_blocking(move || {
-        let remote = cas::S3Sources::default().without(&launch.closed);
+        let remote = cas::S3Sources::default()
+            .without(&launch.closed)
+            .only_connected(&connected);
         engine::checks::check_launch(&spec, &dir, &remote, &launch)
     })
     .await?)
 }
 
 /// Resolves a spec in `dir`. Blocking: it hashes files and pulls images.
+#[allow(clippy::too_many_arguments)]
 fn resolve_spec(
     cli: &Cli,
     spec: &core_types::spec::Spec,
     dir: &Path,
     launch: &engine::resolve::Launch,
+    connected: &cas::Connected,
     recorded: &engine::version_images::VersionImages,
     built: std::collections::BTreeMap<String, core_types::exec::PinnedImage>,
     preview_platform: Option<String>,
@@ -533,7 +543,9 @@ fn resolve_spec(
             spec_dir: dir,
             images,
             normalisers: &normalisers,
-            remote: &cas::S3Sources::default().without(&launch.closed),
+            remote: &cas::S3Sources::default()
+                .without(&launch.closed)
+                .only_connected(connected),
         },
         launch,
     )?)
@@ -2391,6 +2403,73 @@ async fn projects(
                     }
                     print_members(&members)?;
                 }
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The team's own buckets: what is connected, and changes to it
+/// (ARCHITECTURE.md §18).
+async fn buckets(
+    cli: &Cli,
+    server: Option<&Server>,
+    action: Option<&crate::BucketsAction>,
+) -> Result<ExitCode> {
+    use core_types::project::Reach;
+    let reach = |to: &crate::BucketsTo| -> Vec<Reach> {
+        match to.everyone {
+            true => vec![Reach::Everyone],
+            false => (to.project.iter().cloned())
+                .map(|key| Reach::Project { key })
+                .collect(),
+        }
+    };
+    let words = |to: &Reach| match to {
+        Reach::Everyone => "everyone".to_owned(),
+        Reach::Project { key } => key.to_string(),
+    };
+    let Some(action) = action else {
+        let all = match server {
+            Some(s) => {
+                let b: engine::launch::Buckets = s.get(&["buckets"], &[]).await?;
+                b.connected
+            }
+            None => {
+                (open_engine(cli, 1).await?.log().projects())
+                    .buckets()
+                    .await?
+            }
+        };
+        if cli.json {
+            print_json(&all)?;
+        } else if all.is_empty() {
+            outln!("No bucket is connected.")?;
+        }
+        if !cli.json {
+            for c in all {
+                outln!("{}  {}", c.place, words(&c.to))?;
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    };
+    let engine = open_engine(cli, 1).await?;
+    let projects = engine.log().projects();
+    match action {
+        crate::BucketsAction::Connect { place, to } => {
+            for to in reach(to) {
+                let (c, new) = projects.connect_bucket(place, to, Actor::Operator).await?;
+                let state = if new { "now" } else { "already" };
+                outln!("{} is {state} connected to {}.", c.place, words(&c.to))?;
+            }
+        }
+        crate::BucketsAction::Disconnect { place, to } => {
+            for to in reach(to) {
+                let (c, gone) = projects
+                    .disconnect_bucket(place, to, Actor::Operator)
+                    .await?;
+                let state = if gone { "no longer" } else { "not" };
+                outln!("{} is {state} connected to {}.", c.place, words(&c.to))?;
             }
         }
     }

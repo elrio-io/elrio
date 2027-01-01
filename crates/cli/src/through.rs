@@ -13,8 +13,8 @@ use reqwest::{Response, StatusCode};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    AccountsAction, AnalysesAction, BuildsAction, Cli, Command, FoldersAction, MembersAction,
-    PipelinesAction, ProjectsAction, RunsAction,
+    AccountsAction, AnalysesAction, BucketsAction, BuildsAction, Cli, Command, FoldersAction,
+    MembersAction, PipelinesAction, ProjectsAction, RunsAction,
 };
 
 /// The setting that names the server for every command that looks at one.
@@ -102,6 +102,11 @@ fn does(command: &Command) -> Does {
                 ..
             }) => Changes("elrio projects folders"),
             Some(ProjectsAction::CleanUp { .. }) => Changes("elrio projects clean-up"),
+        },
+        Command::Buckets { action } => match action {
+            None => Looks,
+            Some(BucketsAction::Connect { .. }) => Changes("elrio buckets connect"),
+            Some(BucketsAction::Disconnect { .. }) => Changes("elrio buckets disconnect"),
         },
         Command::Builds { action } => match action {
             None | Some(BuildsAction::Show { .. }) => Looks,

@@ -305,6 +305,29 @@ impl fmt::Display for RunRef {
     }
 }
 
+/// Who may use what an admin connected to elrio (ARCHITECTURE.md §18).
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reach {
+    /// Every project, and runs in none.
+    Everyone,
+    Project {
+        key: ProjectKey,
+    },
+}
+
+impl Reach {
+    /// Whether a run that goes in `project`, or in none, is included.
+    pub fn includes(&self, project: Option<&ProjectKey>) -> bool {
+        match self {
+            Self::Everyone => true,
+            Self::Project { key } => project == Some(key),
+        }
+    }
+}
+
 /// One entry in the projects' history (ARCHITECTURE.md §18).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -347,6 +370,11 @@ pub enum ProjectEvent {
         folder: String,
         by: Actor,
     },
+    /// Runs that go in `to` may now use this place in one of the team's own
+    /// buckets: `s3://<bucket>/` or `s3://<bucket>/<folder>/`.
+    BucketConnected { place: String, to: Reach, by: Actor },
+    /// They no longer may, unless another connection still lets them.
+    BucketDisconnected { place: String, to: Reach, by: Actor },
     /// The project's runs are cleaned up this many days after they succeed,
     /// or not by themselves when `after_days` is absent (ARCHITECTURE.md
     /// §16.9).

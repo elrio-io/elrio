@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { tableFromFolder, type BuiltTable } from "../api/client";
 import { Problem } from "./common";
-import { browseFrom, FolderBrowser, isPlace } from "./FolderBrowser";
+import { browseFrom, FolderBrowser, isPlace, usePlaces } from "./FolderBrowser";
 import { Banner } from "./ui/Banner";
 import { Button } from "./ui/Button";
 import { cellInputClass, inputClass } from "./ui/Field";
@@ -107,6 +107,7 @@ export function SheetBuilder({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
   const [browsing, setBrowsing] = useState<string>();
+  const places = usePlaces();
   const id = `folder-${option}`;
   // Rows that arrive once the person has chosen a file instead, or gone to
   // another step, are not used: they would take that file's place.
@@ -123,7 +124,7 @@ export function SheetBuilder({
   }, []);
 
   const browse = () => {
-    const from = browseFrom(folder, { folders: true, local });
+    const from = browseFrom(folder, { folders: true, local, places });
     setError("problem" in from ? new Error(from.problem) : undefined);
     setBrowsing("start" in from ? from.start : undefined);
   };
@@ -250,10 +251,11 @@ export function SheetBuilder({
         </Button>
       </div>
       {error && <Problem error={error} />}
-      {browsing && (
+      {browsing !== undefined && (
         <FolderBrowser
           key={browsing}
           start={browsing}
+          places={places}
           onFolder={(l) => {
             setFolder(l);
             setBrowsing(undefined);

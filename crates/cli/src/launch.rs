@@ -36,6 +36,8 @@ pub struct LaunchArgs {
     /// As in [`engine::resolve::Launch`].
     pub s3_only: bool,
     pub closed: Vec<String>,
+    /// What may be used of the team's own buckets (ARCHITECTURE.md §18).
+    pub connected: cas::Connected,
 }
 
 /// What `elrio run` was asked to run.

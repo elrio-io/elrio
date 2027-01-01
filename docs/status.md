@@ -21,6 +21,7 @@ page says what works, what we have only tried in tests, and what is missing.
 | Sign-in through a company's account, and three roles | Works |
 | Look at a shared server's runs, logs and files from your own terminal, with only a login | Works |
 | Files in S3 | Works |
+| [Choose files from your team's own S3 buckets](your-buckets.md) on a shared server, each open only to the projects you name | Works in tests, with an imitation of S3 that checks who asks. Not tried on AWS yet |
 | A run on worker machines goes on after the server machine restarts | Works in tests. Not tried on AWS yet |
 | Install, upgrade and take down on AWS | Upgrades are used on our own install. Setting up from nothing with `elrio cloud up`, and `elrio cloud down`, have only been tested without AWS |
 | [Delete the files between a run's steps](free-space.md), by hand or some days after it succeeds | Works in tests, with files on one computer and on an imitation of S3. Not tried on AWS yet, nor that AWS removes those files for good after 7 days |
@@ -61,6 +62,7 @@ merged, with real containers, a real Postgres and an imitation of S3.
   [an idea for later](https://github.com/elrio-io/elrio/issues/237).
 - AWS is the only cloud, and S3 the only remote storage. Other clouds are
   [planned](https://github.com/elrio-io/elrio/issues/71).
+- elrio can't read a bucket that is encrypted with a KMS key of your own.
 - There is no ready-made program for ARM Linux.
 - In the browser, results are downloaded one file at a time. From a terminal, you can save them
   all as [a folder](results.md#save-all-the-results-as-a-folder).

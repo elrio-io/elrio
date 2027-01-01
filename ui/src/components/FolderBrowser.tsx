@@ -1,7 +1,7 @@
 // Choosing a file, or a folder, by looking through S3 or, where the server
 // allows it, the computer elrio runs on (ARCHITECTURE.md §15).
 import { useEffect, useState } from "react";
-import { listFolder } from "../api/client";
+import { getBuckets, listFolder } from "../api/client";
 import type { Folder } from "../api/types";
 import { useFetch } from "../api/useFetch";
 import { bytes } from "../lib/format";
@@ -14,8 +14,18 @@ export function isPlace(value: string, local: boolean): boolean {
   return value.startsWith("s3://") || (local && /^(\/|~\/)/.test(value));
 }
 
-/** The folder last looked in on this browser, where an empty field starts:
- * elrio does not ask S3 which buckets there are. */
+/** Where browsing starts with the places that an admin connected, and not in
+ * a folder. */
+const PLACES = "";
+
+/** The places in the team's own buckets that the person's projects may use. */
+export function usePlaces(): string[] {
+  const buckets = useFetch("buckets", (signal) => getBuckets(signal));
+  return [...new Set((buckets.data?.connected ?? []).map((c) => c.place))].sort();
+}
+
+/** The folder last looked in on this browser, where an empty field starts
+ * when no bucket is connected: elrio does not ask S3 which there are. */
 const LAST_FOLDER = "elrio:last-folder";
 
 function lastFolder(): string | undefined {
@@ -44,10 +54,11 @@ function folderOf(location: string): string {
  * for folders. */
 export function browseFrom(
   value: string,
-  { folders = false, local = false }: { folders?: boolean; local?: boolean } = {},
+  { folders = false, local = false, places = [] }: { folders?: boolean; local?: boolean; places?: string[] } = {},
 ): { start: string } | { problem: string } {
   const at = value.trim();
   if (at === "") {
+    if (places.length > 0) return { start: PLACES };
     const last = lastFolder();
     if (last && isPlace(last, local)) return { start: last };
     return local ? { start: "~/" } : { problem: "Type a bucket's address first, such as s3://lab-data/, then Browse" };
@@ -65,21 +76,60 @@ export function browseFrom(
 
 export function FolderBrowser({
   start,
+  places = [],
   onFile,
   onFolder,
 }: {
   start: string;
+  /** What the person's projects may use, to start from and come back to. */
+  places?: string[];
   /** Chooses a file. */
   onFile?: (location: string) => void;
   /** Chooses the folder that is open. */
   onFolder?: (location: string) => void;
 }) {
   const [asked, setAt] = useState(start);
+  if (asked === PLACES) return <Places places={places} onOpen={setAt} />;
+  return <OpenFolder asked={asked} setAt={setAt} places={places} onFile={onFile} onFolder={onFolder} />;
+}
+
+/** The first list: what an admin connected. */
+function Places({ places, onOpen }: { places: string[]; onOpen: (place: string) => void }) {
+  return (
+    <div className="rounded-md border border-line bg-surface p-2">
+      <p className="mb-1 text-xs text-muted">Your S3 buckets. For a public one, type its address.</p>
+      <ul aria-label="Buckets" className="grid max-h-box gap-0.5 overflow-y-auto">
+        {places.map((place) => (
+          <li key={place}>
+            <button type="button" className="text-left wrap-anywhere text-link" onClick={() => onOpen(place)}>
+              {place}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function OpenFolder({
+  asked,
+  setAt,
+  places,
+  onFile,
+  onFolder,
+}: {
+  asked: string;
+  setAt: (location: string) => void;
+  places: string[];
+  onFile?: (location: string) => void;
+  onFolder?: (location: string) => void;
+}) {
   const folder = useFetch(`folder:${asked}`, (signal) => listFolder(asked, signal));
   const f: Folder | undefined = folder.data;
   // The server's own name for it: `~/` is given as the home folder's path.
   const at = f?.location ?? asked;
-  const top = at.startsWith("s3://") ? /^s3:\/\/[^/]+\/?$/.test(at) : at === "/";
+  // Above a connected place may be what nobody connected, so there is no up.
+  const top = places.includes(at) || (at.startsWith("s3://") ? /^s3:\/\/[^/]+\/?$/.test(at) : at === "/");
   useEffect(() => {
     if (f) rememberFolder(at);
   }, [f, at]);
@@ -87,6 +137,11 @@ export function FolderBrowser({
     <div className="rounded-md border border-line bg-surface p-2">
       <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs wrap-anywhere text-muted">{at}</p>
+        {places.length > 0 && (
+          <Button variant="quiet" onClick={() => setAt(PLACES)}>
+            All your buckets
+          </Button>
+        )}
         {onFolder && f && <Button onClick={() => onFolder(at)}>Use this folder</Button>}
       </div>
       {folder.error && <Problem error={folder.error} />}

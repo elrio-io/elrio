@@ -33,6 +33,7 @@ axum = "0.8.9"
 # elrio cloud: AWS through the person's own login (ARCHITECTURE.md §13).
 # Pinned to releases at least 7 days old when added.
 aws-config = { version = "=1.15.0", features = ["behavior-version-latest"] }
+aws-credential-types = "=1.4.0"
 aws-sdk-cloudformation = "=1.148.0"
 aws-sdk-s3 = "=1.166.0"
 aws-sdk-ssm = "=1.143.0"

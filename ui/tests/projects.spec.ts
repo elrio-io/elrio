@@ -2,7 +2,7 @@
 // from its pipeline, title and optional project in the list, a page per project, and run pages at the
 // run's number.
 import { expect, test } from "@playwright/test";
-import { editDetails, fixture, noBrowserErrors, runMenu, startRun } from "./fixture";
+import { editDetails, fixture, noBrowserErrors, runMenu, signIn, startRun } from "./fixture";
 
 const row = (run: string) => `[data-run="${run}"]`;
 
@@ -220,6 +220,65 @@ test("an_admin_lists_a_projects_s3_folders_and_a_member_sees_them", async ({ pag
   await expect(folders).toContainText(folder);
   await page.getByRole("dialog").getByRole("button", { name: "Remove the folder" }).click();
   await expect(folders).toContainText("No folders yet");
+  expect(errors).toEqual([]);
+});
+
+test("an_admin_connects_a_bucket_and_a_member_starts_a_run_on_its_files", async ({ page, browser }) => {
+  test.setTimeout(90_000);
+  const f = fixture();
+  await signIn(page, "/projects", "priya@example.com");
+  const errors = noBrowserErrors(page);
+  const key = `B${String(Date.now()).slice(-8)}`;
+  const made = await page.request.post(`${f.url_logins}/api/v1/projects`, { data: { name: "Client Z", key } });
+  expect(made.status()).toBe(201);
+  const member = await page.request.post(`${f.url_logins}/api/v1/projects/${key}/members`, { data: { account: "sam@example.com" } });
+  expect(member.status()).toBe(200);
+  await page.goto(`${f.url_logins}/projects/${key.toLowerCase()}?tab=members`);
+  const buckets = page.locator('[data-field="project-buckets"]');
+  await expect(buckets).toContainText("No bucket is connected to this project.");
+  await page.getByRole("button", { name: "Connect a bucket" }).click();
+  await expect(page.getByLabel("Bucket", { exact: true })).toHaveValue("elrio-test-team");
+  await page.getByLabel("Folder in it").fill(f.team_s3.replace("s3://elrio-test-team/", ""));
+  await page.getByRole("button", { name: "Connect it" }).click();
+  await expect(buckets.locator(`[data-place="${f.team_s3}"]`)).toContainText("This project");
+
+  // Sam sees it, can't change it, and browses from it without an address.
+  const sam = await browser.newPage();
+  await signIn(sam, `/projects/${key.toLowerCase()}?tab=members`, "sam@example.com");
+  await expect(sam.locator('[data-field="project-buckets"]')).toContainText(f.team_s3);
+  await expect(sam.getByRole("button", { name: "Connect a bucket" })).toHaveCount(0);
+  await expect(sam.getByRole("button", { name: `Disconnect ${f.team_s3}` })).toHaveCount(0);
+  await sam.goto(`${f.url_logins}/pipelines/fanout/1.0/start`);
+  const sheet = sam.locator('[data-option="samplesheet"]');
+  await sheet.getByRole("radio", { name: "Use a CSV file" }).check();
+  await sheet.getByRole("button", { name: "Browse" }).click();
+  await sheet.getByRole("list", { name: "Buckets" }).getByRole("button", { name: f.team_s3 }).click();
+  const files = sheet.getByRole("list", { name: "Files" });
+  await expect(files).toContainText("good/");
+  // Nothing above the connected folder is open, so the way back is the list.
+  await expect(files.getByRole("button", { name: "↑ up" })).toHaveCount(0);
+  await sheet.getByRole("button", { name: "All your buckets" }).click();
+  await sheet.getByRole("list", { name: "Buckets" }).getByRole("button", { name: f.team_s3 }).click();
+  await files.getByRole("button", { name: "good/" }).click();
+  await files.getByRole("button", { name: /^samples\.csv/ }).click();
+  await expect(sheet.getByRole("textbox")).toHaveValue(`${f.team_s3}good/samples.csv`);
+  const on = sam.locator('[data-field="wizard-buttons"]');
+  await on.getByRole("button", { name: /^Next/ }).click();
+  await on.getByRole("button", { name: /^Check/ }).click();
+  await on.getByRole("button", { name: /^Next/ }).click();
+  // Only the connected project can have the run.
+  const project = sam.getByLabel("Project", { exact: true });
+  await expect(project).toHaveValue(key);
+  await expect(project.getByRole("option")).toHaveCount(1);
+  await sam.getByRole("button", { name: "Start the run" }).click();
+  await expect(sam).toHaveURL(/\/runs\//);
+  await expect(sam.getByText("succeeded").first()).toBeVisible({ timeout: 45_000 });
+  await sam.close();
+
+  await buckets.getByRole("button", { name: `Disconnect ${f.team_s3}` }).click();
+  await expect(page.getByRole("dialog")).toContainText("Runs that have started go on");
+  await page.getByRole("dialog").getByRole("button", { name: "Disconnect it" }).click();
+  await expect(buckets).toContainText("No bucket is connected to this project.");
   expect(errors).toEqual([]);
 });
 

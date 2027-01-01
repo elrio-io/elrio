@@ -51,6 +51,8 @@ pub enum Action {
     /// Change who is in a project, its S3 folders, and when its runs are
     /// cleaned up by themselves (ARCHITECTURE.md §18).
     ManageProject,
+    /// Say which projects may use a team's own buckets (ARCHITECTURE.md §18).
+    ConnectData,
     /// Sign a run off within its analysis: accept it, reject it, mark it
     /// superseded, or clear its verdict (ARCHITECTURE.md §18).
     SignOff,
@@ -61,7 +63,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 19] = [
+    pub const ALL: [Action; 20] = [
         Self::StartRun,
         Self::ReuseEarlierWork,
         Self::RerunWithMoreMemory,
@@ -78,6 +80,7 @@ impl Action {
         Self::FileAnalysis,
         Self::ManageAccounts,
         Self::ManageProject,
+        Self::ConnectData,
         Self::SignOff,
         Self::StopRun,
         Self::CleanUpRun,
@@ -101,6 +104,7 @@ impl Action {
             Self::FileAnalysis => "file-analysis",
             Self::ManageAccounts => "manage-accounts",
             Self::ManageProject => "manage-project",
+            Self::ConnectData => "connect-data",
             Self::SignOff => "sign-off",
             Self::StopRun => "stop-run",
             Self::CleanUpRun => "clean-up-run",
@@ -132,6 +136,7 @@ impl Action {
             Self::ManageProject => {
                 "Change a project's members, S3 folders and when its runs are cleaned up"
             }
+            Self::ConnectData => "Say which projects may use a bucket",
             Self::SignOff => "Sign a run off within its analysis: accept, reject or supersede it",
             Self::StopRun => "Stop a run",
             Self::CleanUpRun => "Clean up a run, which deletes its intermediate files",
@@ -198,7 +203,7 @@ impl Action {
     /// names another kind is a mistake in elrio, and is refused.
     pub fn fits(self, place: &Place) -> bool {
         match self {
-            Self::PublishVersion | Self::AddProject | Self::ManageAccounts => {
+            Self::PublishVersion | Self::AddProject | Self::ManageAccounts | Self::ConnectData => {
                 matches!(place, Place::Server)
             }
             Self::ManageProject => matches!(place, Place::Project(_)),
@@ -272,6 +277,7 @@ pub fn starting_rule(action: Action) -> Rule {
         | Action::StartRunUnasked
         | Action::ManageAccounts
         | Action::ManageProject
+        | Action::ConnectData
         | Action::SignOff => Rule::Never,
     }
 }
@@ -390,6 +396,7 @@ mod tests {
                 ("file-analysis", Rule::Ask),
                 ("manage-accounts", Rule::Never),
                 ("manage-project", Rule::Never),
+                ("connect-data", Rule::Never),
                 ("sign-off", Rule::Never),
                 ("stop-run", Rule::Ask),
                 ("clean-up-run", Rule::Ask),

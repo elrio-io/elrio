@@ -21,6 +21,7 @@ import {
   type Account,
 } from "../api/client";
 import { useFetch } from "../api/useFetch";
+import { BucketsCard } from "../components/BucketsCard";
 import { AddAnalysis, AnalysisTable } from "../components/AnalysisTable";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
@@ -165,7 +166,7 @@ function Folders({ projectKey, manage }: { projectKey: string; manage: boolean }
       <div data-field="project-folders">
         <p className="px-4 py-3 text-ink-2">
           Only this project's members and admins can browse these folders or start runs on their files. A folder that no project lists is open to
-          anyone who may start runs.
+          anyone who may start runs, unless it is in one of your own buckets.
         </p>
         {manage && adding.open && (
           <form
@@ -213,7 +214,7 @@ function Folders({ projectKey, manage }: { projectKey: string; manage: boolean }
                               children: (
                                 <p>
                                   The files stay where they are. Unless another project lists this folder, anyone who may start runs can then browse it and
-                                  start runs on its files.
+                                  start runs on its files, unless it is in one of your own buckets.
                                 </p>
                               ),
                               yes: "Remove the folder",
@@ -371,6 +372,7 @@ export function Project() {
       {tab === "members" && (
         <>
           <Members projectKey={key} manage={manage} accounts={accounts.data ?? []} />
+          <BucketsCard key={key} projectKey={key} permissions={permissions.data} />
           <Folders projectKey={key} manage={manage} />
         </>
       )}

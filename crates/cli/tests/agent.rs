@@ -2395,6 +2395,7 @@ fn every_tool_is_listed_with_its_schema() {
             "get_pipeline",
             "get_run",
             "list_analyses",
+            "list_buckets",
             "list_builds",
             "list_folder",
             "list_pipelines",
@@ -2834,7 +2835,8 @@ fn the_api_shows_the_rules_and_changes_none() {
             .map(|(_, r)| r.as_str())
             .unwrap_or_else(|| panic!("{name} missing from {rules:?}"))
     };
-    assert_eq!(rules.len(), 19, "{rules:?}");
+    assert_eq!(rules.len(), 20, "{rules:?}");
+    assert_eq!(rule("connect-data"), "never");
     assert_eq!(rule("manage-project"), "never");
     assert_eq!(rule("sign-off"), "never");
     assert_eq!(rule("start-run"), "ask");

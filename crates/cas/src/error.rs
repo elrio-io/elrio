@@ -45,6 +45,22 @@ pub enum CasError {
         "{0} is closed to you: it belongs to a project you are not a member of, or is elrio's own storage. Ask an admin"
     )]
     Closed(String),
+    #[error(
+        "{0} is in a bucket that an admin connects to projects, and it isn't connected to one you can use here. Ask an elrio admin"
+    )]
+    NotConnected(String),
+    #[error(
+        "elrio isn't allowed to read {0}: S3 refused its login. On a team's server, an admin opens the bucket to elrio first (https://elrio.io/your-buckets.html). On your own computer, check that your AWS login may read it"
+    )]
+    NotAllowed(String),
+    #[error(
+        "cannot read {0}: elrio found no AWS login on this computer. Log in with the AWS command line (aws configure, or aws sso login), then try again"
+    )]
+    NoLogin(String),
+    #[error(
+        "cannot read {url}: the AWS login on this computer doesn't work. If it has ended, run aws sso login and try again. {message}"
+    )]
+    BadLogin { url: String, message: String },
     #[error("store configuration: {0}")]
     Config(String),
     #[error("background task failed: {0}")]

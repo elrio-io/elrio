@@ -31,7 +31,8 @@ project doesn't seem to exist. **A run in no project is visible to everybody who
 in.**
 
 Open the project and its **Members and folders** tab to add people. You can also list the
-project's S3 folders there, so that only its members can browse them.
+project's S3 folders there, so that only its members can browse them, and [connect your
+team's own buckets](your-buckets.md) to it.
 
 If you remove someone from a project, or remove their account, they lose access within a few
 seconds.

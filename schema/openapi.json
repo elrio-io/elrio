@@ -152,6 +152,11 @@
             "type": "string"
           },
           {
+            "const": "connect-data",
+            "description": "Say which projects may use a team's own buckets (ARCHITECTURE.md §18).",
+            "type": "string"
+          },
+          {
             "const": "sign-off",
             "description": "Sign a run off within its analysis: accept it, reject it, mark it\nsuperseded, or clear its verdict (ARCHITECTURE.md §18).",
             "type": "string"
@@ -581,6 +586,47 @@
           "id",
           "started_ms",
           "handed_back"
+        ],
+        "type": "object"
+      },
+      "BucketConnection": {
+        "additionalProperties": false,
+        "description": "A place in one of the team's own buckets, and whose runs may use it.",
+        "properties": {
+          "place": {
+            "description": "`s3://<bucket>/` or `s3://<bucket>/<folder>/`.",
+            "type": "string"
+          },
+          "to": {
+            "$ref": "#/components/schemas/Reach"
+          }
+        },
+        "required": [
+          "place",
+          "to"
+        ],
+        "type": "object"
+      },
+      "Buckets": {
+        "description": "The team's own buckets on this server, and what of them the caller's\nprojects may use (ARCHITECTURE.md §18).",
+        "properties": {
+          "buckets": {
+            "description": "Their names (`elrio serve --data-buckets`), for whoever may connect\nthem; otherwise empty.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "connected": {
+            "items": {
+              "$ref": "#/components/schemas/BucketConnection"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "buckets",
+          "connected"
         ],
         "type": "object"
       },
@@ -3577,6 +3623,16 @@
             },
             "type": "object"
           },
+          "only_projects": {
+            "description": "Of the caller's projects, the only ones it can go in, because it\nreads files in a bucket that is connected to those alone. Absent when\nany will do, and when it already has a project that will.",
+            "items": {
+              "$ref": "#/components/schemas/ProjectKey"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "pipeline": {
             "type": "string"
           },
@@ -5445,6 +5501,42 @@
           "digest"
         ],
         "type": "object"
+      },
+      "Reach": {
+        "description": "Who may use what an admin connected to elrio (ARCHITECTURE.md §18).",
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "description": "Every project, and runs in none.",
+            "properties": {
+              "type": {
+                "const": "everyone",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "$ref": "#/components/schemas/ProjectKey"
+              },
+              "type": {
+                "const": "project",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "key"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "Reading": {
         "additionalProperties": false,
@@ -9200,6 +9292,183 @@
           }
         },
         "summary": "With --allow-launch: files an analysis, and so its runs, in a project, moves it, or takes it out. An agent's waits for a person (file-analysis), `202 LaunchWaiting`"
+      }
+    },
+    "/api/v1/buckets": {
+      "get": {
+        "operationId": "buckets",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Buckets"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "The places in the team's own buckets that runs in the caller's projects may use, on a server with logins; and for an admin (connect-data) the buckets' names (§18)"
+      }
+    },
+    "/api/v1/buckets/connect": {
+      "post": {
+        "operationId": "connect_bucket",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BucketConnection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketConnection"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          }
+        },
+        "summary": "With --allow-launch, for an admin (connect-data): lets runs in a project, or in any and in none, use a place in one of the team's own buckets"
+      }
+    },
+    "/api/v1/buckets/disconnect": {
+      "post": {
+        "operationId": "disconnect_bucket",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BucketConnection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BucketConnection"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The error, in plain words"
+          }
+        },
+        "summary": "With --allow-launch, for an admin (connect-data): takes that connection away. Runs that have started go on"
       }
     },
     "/api/v1/builds": {

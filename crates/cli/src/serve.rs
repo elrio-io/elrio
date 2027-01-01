@@ -81,6 +81,9 @@ struct App {
     sign_in: Option<SignIn>,
     /// `--cognito-user-pool`: adding a person invites them there.
     cognito: Option<crate::cognito::Cognito>,
+    /// `--data-buckets`: the team's own buckets, closed until an admin
+    /// connects them (ARCHITECTURE.md §18).
+    data_buckets: Vec<String>,
 }
 
 /// Who is asking: anyone on this machine, on a server without logins, a
@@ -466,8 +469,237 @@ async fn closed_folders(app: &App, seen: &Seeing) -> Result<Vec<String>, Fail> {
 /// so it needs the role that may.
 async fn browsable(app: &App, caller: &Caller) -> Result<cas::S3Sources, Fail> {
     caller.may(&[(Action::StartRun, Place::Somewhere)])?;
-    let closed = closed_folders(app, &seeing(app, caller).await?).await?;
-    Ok(cas::S3Sources::default().without(&closed))
+    let seen = seeing(app, caller).await?;
+    let closed = closed_folders(app, &seen).await?;
+    let connected = connected(app, &seen, &Goes::NotSaid).await?;
+    Ok(cas::S3Sources::default()
+        .without(&closed)
+        .only_connected(&connected))
+}
+
+/// The names in `--data-buckets`. elrio's own bucket can't be one: everyone's
+/// results are in it.
+fn own_buckets(given: &[String], store: Option<&str>) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    for name in given.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+        let place = cas::s3_folder(&format!("s3://{name}/"));
+        if place != Some(format!("s3://{name}/")) {
+            anyhow::bail!("--data-buckets takes buckets' names, such as lab-data, not {name}");
+        }
+        if store.is_some_and(|s| cas::s3_inside(s, &format!("s3://{name}/"))) {
+            anyhow::bail!(
+                "--data-buckets names {name}, where elrio keeps its own files: give only buckets with the team's data"
+            );
+        }
+        names.push(name.to_owned());
+    }
+    Ok(names)
+}
+
+/// Where a run would go.
+enum Goes {
+    /// Nobody has said yet: someone browses, or fills in the launch form.
+    NotSaid,
+    /// In this project, or in none.
+    In(Option<core_types::project::ProjectKey>),
+}
+
+/// What may be used of the team's own buckets by someone who sees `seen`,
+/// for a run that goes there (ARCHITECTURE.md §18). Admins are bound too:
+/// everyone in the run's project can open what the run read.
+async fn connected(app: &App, seen: &Seeing, goes: &Goes) -> Result<cas::Connected, Fail> {
+    if app.data_buckets.is_empty() {
+        return Ok(cas::Connected::default());
+    }
+    let all = app.engine.log().projects().buckets().await?;
+    let open = all
+        .into_iter()
+        .filter(|c| match goes {
+            Goes::NotSaid => reaches(seen, &c.to),
+            Goes::In(project) => c.to.includes(project.as_ref()),
+        })
+        .map(|c| c.place)
+        .collect();
+    Ok(cas::Connected {
+        buckets: app.data_buckets.clone(),
+        open,
+    })
+}
+
+/// Whether someone who sees `seen` is in what a connection is for.
+fn reaches(seen: &Seeing, to: &core_types::project::Reach) -> bool {
+    match to {
+        core_types::project::Reach::Everyone => true,
+        core_types::project::Reach::Project { key } => seen.project(Some(key)),
+    }
+}
+
+/// Refuses a run that reads `files`, or has read them, in a project that
+/// their bucket is not connected to. `seen` is who is told why.
+async fn may_go_in(
+    app: &App,
+    seen: &Seeing,
+    files: impl Iterator<Item = &String>,
+    project: Option<&core_types::project::ProjectKey>,
+) -> Result<(), Fail> {
+    let open = connected(app, seen, &Goes::In(project.cloned())).await?;
+    let Some(file) = files.into_iter().find(|f| {
+        // A file on this machine is in no bucket.
+        f.starts_with("s3://") && !open.allows(f)
+    }) else {
+        return Ok(());
+    };
+    let to: BTreeSet<String> = (app.engine.log().projects().buckets().await?.iter())
+        .filter(|c| reaches(seen, &c.to) && cas::s3_inside(file, &c.place))
+        .filter_map(|c| match &c.to {
+            core_types::project::Reach::Project { key } => Some(key.to_string()),
+            core_types::project::Reach::Everyone => None,
+        })
+        .collect();
+    let place = project.map_or("in no project".into(), |p| format!("in {p}"));
+    let why = match to.is_empty() {
+        true => "its bucket isn't connected to a project you are in".to_owned(),
+        false => format!(
+            "its bucket is connected only to {}",
+            to.into_iter().collect::<Vec<_>>().join(", ")
+        ),
+    };
+    Err(Fail::Forbidden(format!(
+        "a run that reads {file} can't go {place}: {why}. Choose a project that the bucket is connected to, or ask an elrio admin to connect it"
+    )))
+}
+
+/// The files and samplesheets that a plan reads, where they are.
+fn files_of(lock: &Lockfile) -> impl Iterator<Item = &String> + Clone {
+    lock.bindings.values().chain(lock.samplesheets.values())
+}
+
+/// Refuses to move a run to a project that may not use the files it read,
+/// since everyone there could open them from the run.
+async fn may_move(
+    app: &App,
+    seen: &Seeing,
+    run: RunId,
+    to: Option<&core_types::project::ProjectKey>,
+) -> Result<(), Fail> {
+    if app.data_buckets.is_empty() {
+        return Ok(());
+    }
+    for e in app.engine.log().run_events(run).await? {
+        if let core_types::event::Event::RunStarted {
+            bindings,
+            samplesheets,
+            ..
+        } = &e.event
+        {
+            may_go_in(
+                app,
+                seen,
+                bindings.values().chain(samplesheets.values()),
+                to,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// [`may_move`], for an analysis and so all of its runs.
+async fn may_move_analysis(
+    app: &App,
+    seen: &Seeing,
+    number: core_types::project::AnalysisNumber,
+    to: Option<&core_types::project::ProjectKey>,
+) -> Result<(), Fail> {
+    for run in app.engine.log().analyses().runs(number).await? {
+        may_move(app, seen, run, to).await?;
+    }
+    Ok(())
+}
+
+/// Of the projects someone sees, those a run may go in that reads `files`.
+/// None if it may go in any, and in none.
+async fn only_projects(
+    app: &App,
+    seen: &Seeing,
+    files: impl Iterator<Item = &String> + Clone,
+) -> Result<Option<Vec<core_types::project::ProjectKey>>, Fail> {
+    let open = connected(app, seen, &Goes::In(None)).await?;
+    if files
+        .clone()
+        .all(|f| !f.starts_with("s3://") || open.allows(f))
+    {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    for p in app.engine.log().projects().list().await? {
+        let open = connected(app, seen, &Goes::In(Some(p.key.clone()))).await?;
+        if seen.project(Some(&p.key))
+            && (files.clone()).all(|f| !f.starts_with("s3://") || open.allows(f))
+        {
+            out.push(p.key);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// What is connected of the team's own buckets, as far as the caller's
+/// projects go; and the buckets themselves, for whoever may connect them.
+async fn buckets(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, Fail> {
+    let seen = seeing(&app, &caller).await?;
+    let mut connected = app.engine.log().projects().buckets().await?;
+    connected.retain(|c| reaches(&seen, &c.to) && cas::s3_inside_one(&c.place, &app.data_buckets));
+    let may = caller.may(&[(Action::ConnectData, Place::Server)]).is_ok();
+    Ok(Json(engine::launch::Buckets {
+        buckets: if may {
+            app.data_buckets.clone()
+        } else {
+            Vec::new()
+        },
+        connected,
+    })
+    .into_response())
+}
+
+/// An admin lets runs use a place in one of the team's own buckets.
+async fn connect_bucket(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Json(c): Json<engine::projects::BucketConnection>,
+) -> Result<Response, Fail> {
+    caller.may(&[(Action::ConnectData, Place::Server)])?;
+    if !cas::s3_inside_one(&c.place, &app.data_buckets) {
+        return Err(Fail::Bad(format!(
+            "{} isn't in one of this server's data buckets, which are: {}. Whoever looks after the server adds a bucket with --data-buckets",
+            c.place,
+            match app.data_buckets.is_empty() {
+                true => "none".to_owned(),
+                false => app.data_buckets.join(", "),
+            }
+        )));
+    }
+    let projects = app.engine.log().projects();
+    let (kept, _) = projects
+        .connect_bucket(&c.place, c.to, caller.by(None)?)
+        .await?;
+    Ok(Json(kept).into_response())
+}
+
+/// An admin takes a connection away. Runs that have started go on.
+async fn disconnect_bucket(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Json(c): Json<engine::projects::BucketConnection>,
+) -> Result<Response, Fail> {
+    caller.may(&[(Action::ConnectData, Place::Server)])?;
+    let projects = app.engine.log().projects();
+    let (kept, _) = projects
+        .disconnect_bucket(&c.place, c.to, caller.by(None)?)
+        .await?;
+    Ok(Json(kept).into_response())
 }
 
 /// A run the caller may see, or "no run", so that one in a project they do
@@ -610,6 +842,9 @@ fn handler(id: &str) -> Option<MethodRouter<Shared>> {
         "project_folders" => get(project_folders),
         "add_project_folder" => post(add_project_folder),
         "remove_project_folder" => post(remove_project_folder),
+        "buckets" => get(buckets),
+        "connect_bucket" => post(connect_bucket),
+        "disconnect_bucket" => post(disconnect_bucket),
         "add_project_member" => post(add_project_member),
         "remove_project_member" => post(remove_project_member),
         "directory" => get(directory),
@@ -2113,6 +2348,7 @@ async fn step_readings(
     .into_response())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn serve(
     cli: &Cli,
     listen: &str,
@@ -2121,7 +2357,9 @@ pub async fn serve(
     allow_catalogue: bool,
     sign_in: Option<login::Options>,
     cognito: Option<crate::cognito::Cognito>,
+    data_buckets: &[String],
 ) -> Result<ExitCode> {
+    let data_buckets = own_buckets(data_buckets, cli.cas.as_deref())?;
     let engine = crate::commands::open_engine(cli, 1).await?;
     let pages = ui.map_or(Pages::Built, Pages::Dir);
     let listener = match tokio::net::TcpListener::bind(listen).await {
@@ -2163,6 +2401,7 @@ pub async fn serve(
         answering: tokio::sync::Mutex::new(()),
         sign_in,
         cognito,
+        data_buckets,
     })?;
     tokio::spawn(crate::pool::tend(cli.db.clone()));
     axum::serve(listener, app).await?;
@@ -2426,11 +2665,12 @@ fn welcome(app: &App, spec: &core_types::spec::Spec) -> Result<(), String> {
 /// A samplesheet given as text is kept in the store first.
 /// It reaches only what the person behind it may (ARCHITECTURE.md §19):
 /// every way to preview, approve or start one comes through here, so each
-/// checks again.
+/// checks again. In a preview, a launch may not say yet where it goes.
 async fn launch_args(
     app: &App,
     req: &LaunchRequest,
     by: &Actor,
+    preview: bool,
 ) -> Result<(crate::launch::Target, crate::launch::LaunchArgs), Fail> {
     let target = catalogue_target(app, &req.pipeline).await?;
     let name = &req.pipeline;
@@ -2438,7 +2678,8 @@ async fn launch_args(
     let options =
         crate::launch::options_for(&target.spec).map_err(|e| Fail::Bad(format!("{name}: {e}")))?;
     let seen = seeing_as(app, person_behind(app, by).await?.as_ref()).await?;
-    if !seen.project(launched_into(app, req).await?.as_ref()) {
+    let into = launched_into(app, req).await?;
+    if !seen.project(into.as_ref()) {
         return Err(Fail::Bad(match (&req.project, req.analysis) {
             (Some(p), _) => format!("there is no project {p}; GET /api/v1/projects lists them"),
             (None, Some(n)) => format!("there is no analysis {n}; GET /api/v1/analyses lists them"),
@@ -2448,10 +2689,18 @@ async fn launch_args(
     for run in reused(req) {
         run_seen(app, &seen, run).await?;
     }
+    let goes = match preview && req.project.is_none() && req.analysis.is_none() {
+        true => Goes::NotSaid,
+        false => Goes::In(into),
+    };
+    if let Goes::In(into) = &goes {
+        may_go_in(app, &seen, req.options.values(), into.as_ref()).await?;
+    }
     let mut launch = crate::launch::LaunchArgs {
         // This server's disk is not the disk of whoever launches.
         s3_only: app.sign_in.is_some(),
         closed: closed_folders(app, &seen).await?,
+        connected: connected(app, &seen, &goes).await?,
         ..Default::default()
     };
     for (key, location) in &req.options {
@@ -2636,7 +2885,7 @@ async fn table_from_folder(
 
 /// Every problem with a launch's inputs, before it is resolved.
 async fn problems(app: &App, req: &LaunchRequest, by: &Actor) -> Result<Vec<LaunchProblem>, Fail> {
-    let (target, launch) = launch_args(app, req, by).await?;
+    let (target, launch) = launch_args(app, req, by, true).await?;
     crate::commands::check_launch(&app.cli, &target, &launch, &app.engine)
         .await
         .map_err(|e| Fail::Bad(format!("{e:#}")))
@@ -2650,6 +2899,7 @@ async fn prepare(
     app: &App,
     req: &LaunchRequest,
     asked_by: &Actor,
+    preview: bool,
 ) -> Result<
     (
         Lockfile,
@@ -2658,7 +2908,7 @@ async fn prepare(
     ),
     Fail,
 > {
-    let (target, launch) = launch_args(app, req, asked_by).await?;
+    let (target, launch) = launch_args(app, req, asked_by, preview).await?;
     let reuse = match &req.reuse {
         Some(r) => crate::commands::reuse_plan(
             &crate::ReuseArgs {
@@ -2705,7 +2955,7 @@ async fn start_or_wait(
     approved_by: Option<Actor>,
 ) -> Result<LaunchStarted, Fail> {
     let asked_by = started_by.clone().unwrap_or(Actor::Operator);
-    let (lock, _, waiting_for) = prepare(app, req, &asked_by).await?;
+    let (lock, _, waiting_for) = prepare(app, req, &asked_by, false).await?;
     same_files(before, &lock)?;
     let held = crate::machine::launches_held();
     let answer = LaunchStarted {
@@ -2820,14 +3070,14 @@ async fn wait_then_start(app: &Shared, w: &engine::waiting::Waiting) {
     // Nobody waits for an answer here, so it outlasts a database that is away.
     let engine = app.engine.patient(CancellationToken::new());
     let started = async {
-        let (target, launch) = launch_args(app, &w.request, &by).await?;
+        let (target, launch) = launch_args(app, &w.request, &by, false).await?;
         let progress = |line: &str| tracing::info!(target: "elrio::build", "{line}");
         crate::commands::build_images(&app.cli, &target, &launch, &engine, &by, &progress)
             .await
             .map_err(|e| Fail::Bad(format!("{e:#}")))?;
         engine.log().install_id().await?;
         // Again: what its person may use can change during a long build.
-        let (target, launch) = launch_args(app, &w.request, &by).await?;
+        let (target, launch) = launch_args(app, &w.request, &by, false).await?;
         let lock = crate::commands::load_spec_and_resolve(
             &app.cli, &target, &launch, &engine, &by, &progress,
         )
@@ -2977,7 +3227,7 @@ async fn launch_preview(
         )
             .into_response());
     }
-    let (lock, reuse, waiting_for) = prepare(&app, &req, &by).await?;
+    let (lock, reuse, waiting_for) = prepare(&app, &req, &by, true).await?;
     // Workers have their own machines; only a run here is checked.
     let mut warnings = match app.launching {
         Some(Launching { workers: true, .. }) => Vec::new(),
@@ -3016,6 +3266,10 @@ async fn launch_preview(
         })
         .collect();
     let steps = engine::launch::step_counts(&lock.plan);
+    let only_projects = match filed_in {
+        Some(_) => None,
+        None => only_projects(&app, &seeing(&app, &caller).await?, files_of(&lock)).await?,
+    };
     let id = ulid::Ulid::generate().to_string();
     let preview = LaunchPreview {
         preview: id.clone(),
@@ -3032,6 +3286,7 @@ async fn launch_preview(
         can_start: app.launching.is_some(),
         project: filed_in,
         analysis: req.analysis,
+        only_projects,
         title: req.title.clone(),
         warnings,
         waiting_for,
@@ -3115,6 +3370,8 @@ async fn launch(
         None
     };
     caller.may(&starting(&Place::of(into.as_ref()), reusing))?;
+    let seen = seeing(&app, &caller).await?;
+    may_go_in(&app, &seen, files_of(&kept.lock), into.as_ref()).await?;
     let by = caller.by(start.started_by)?;
     let lock = unchanged(&app, &kept.request, &kept.lock, &by).await?;
     let run_id = RunId::new();
@@ -3232,7 +3489,7 @@ async fn unchanged(
     before: &Lockfile,
     asked_by: &Actor,
 ) -> Result<Lockfile, Fail> {
-    let (lock, _, _) = prepare(app, request, asked_by).await?;
+    let (lock, _, _) = prepare(app, request, asked_by, false).await?;
     same_files(before, &lock)?;
     Ok(lock)
 }
@@ -3280,7 +3537,7 @@ async fn summary(
             text.push_str(&format!(", {} running {w}", w.name));
         }
     }
-    let (_, plan, _) = prepare(app, req, agent).await?;
+    let (_, plan, _) = prepare(app, req, agent, false).await?;
     if let Some(plan) = plan {
         let reused = app.engine.preview(lock, plan.clone()).await?.reused;
         text.push_str(&format!(
@@ -3328,6 +3585,9 @@ async fn start_checked(
     started_by: Option<Actor>,
     approved_by: Option<Actor>,
 ) -> Result<(), Fail> {
+    // The last check, and the only one of every file, whoever asked.
+    let into = launched_into(app, req).await?;
+    may_go_in(app, &Seeing::All, files_of(lock), into.as_ref()).await?;
     let workers = app.launching.is_some_and(|l| l.workers);
     let started = start_run(
         app,
@@ -4288,12 +4548,23 @@ async fn answer(
             Ok(Json(answer).into_response())
         }
         Pending::File { run, filing, .. } => {
+            let to = match &filing {
+                engine::eventlog::Filing::Project(p) => p.clone(),
+                engine::eventlog::Filing::Analysis(Some(n)) => {
+                    project_of_analysis(&app, *n).await?
+                }
+                engine::eventlog::Filing::Analysis(None) => log.run_place(run).await?.project,
+            };
+            if log.run_place(run).await?.project != to {
+                may_move(&app, &seen, run, to.as_ref()).await?;
+            }
             history.append(&yes).await?;
             log.file_run(run, filing, Some(w.agent)).await?;
             let place = log.run_place(run).await?;
             Ok(Json(answered(Some(run), place.project, place.analysis)).into_response())
         }
         Pending::FileAnalysis { number, project } => {
+            may_move_analysis(&app, &seen, number, project.as_ref()).await?;
             history.append(&yes).await?;
             log.analyses()
                 .file(number, project.as_ref(), Some(w.agent))
@@ -4750,6 +5021,10 @@ async fn file_run(
         caller.may(&moving(Action::FileRun, &from, &to))?;
     }
     check_project(&app, &caller, f.project.as_ref()).await?;
+    if now.project != f.project {
+        let seen = seeing(&app, &caller).await?;
+        may_move(&app, &seen, id, f.project.as_ref()).await?;
+    }
     if !by.is_agent() || now.project == f.project || now.analysis.is_some() {
         log.file_run(id, Filing::Project(f.project.clone()), Some(by))
             .await?;
@@ -4836,6 +5111,10 @@ async fn run_analysis(
             need.extend(moving(Action::FileRun, &from, &to));
         }
         caller.may(&need)?;
+        if from != to {
+            let seen = seeing(&app, &caller).await?;
+            may_move(&app, &seen, id, to_project.as_ref()).await?;
+        }
     }
     if !by.is_agent() || now.analysis == f.analysis {
         log.file_run(id, filing, Some(by)).await?;
@@ -4948,6 +5227,9 @@ async fn file_analysis(
         caller.may(&moving(Action::FileAnalysis, &from, &to))?;
     }
     check_project(&app, &caller, f.project.as_ref()).await?;
+    if now.project != f.project {
+        may_move_analysis(&app, &seeing(&app, &caller).await?, n, f.project.as_ref()).await?;
+    }
     let by = caller.by(f.by)?;
     let analyses = app.engine.log().analyses();
     if !by.is_agent() || now.project == f.project {

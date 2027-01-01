@@ -885,6 +885,8 @@ pub struct ApiTypes {
     pub project_member: crate::launch::ProjectMember,
     pub project_folders: Vec<crate::projects::ProjectFolder>,
     pub folder_of_project: crate::launch::FolderOfProject,
+    pub buckets: crate::launch::Buckets,
+    pub bucket_connection: crate::projects::BucketConnection,
     pub open_directory: crate::launch::OpenDirectory,
 }
 
