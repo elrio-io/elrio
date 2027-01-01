@@ -242,10 +242,12 @@ test("a_stopped_run_is_cancelled_in_the_list_like_the_others_and_has_a_filter", 
 test("a_runs_name_and_title_are_whole_on_a_laptop_and_dates_have_their_year", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const title = "Compound 12, corrected annotation, batch 3";
+  // A fixed day, because the tests' own runs can be from last year at New Year.
+  const started_ms = new Date(2025, 11, 31, 23, 59).getTime();
   await page.route("**/api/v1/runs?*", async (route) => {
     const response = await route.fetch();
     const got = (await response.json()) as { run_id: string }[];
-    await route.fulfill({ response, json: got.map((r) => (r.run_id === fixture().runs.wide_ok ? { ...r, title, number: "EXPRESSION-DRAFT-13" } : r)) });
+    await route.fulfill({ response, json: got.map((r) => (r.run_id === fixture().runs.wide_ok ? { ...r, title, number: "EXPRESSION-DRAFT-13", started_ms, ended_ms: started_ms + 67_000 } : r)) });
   });
   await page.goto("/");
   const wide = page.locator(row(fixture().runs.wide_ok));
@@ -257,7 +259,7 @@ test("a_runs_name_and_title_are_whole_on_a_laptop_and_dates_have_their_year", as
   expect(heights).toBe(1);
   const lines = await wide.locator('[data-field="number"]').evaluate((el) => el.getClientRects().length);
   expect(lines).toBe(1);
-  await expect(wide.locator('[data-field="started"]')).toHaveText(new RegExp(`^\\d+ \\w+ ${new Date().getFullYear()}, \\d\\d:\\d\\d$`));
+  await expect(wide.locator('[data-field="started"]')).toHaveText("31 Dec 2025, 23:59");
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 

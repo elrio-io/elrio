@@ -68,8 +68,8 @@ elrio is early in development. [Status](https://elrio.io/status.html) says what 
 checked it, and every limit we know of. The main ones:
 
 - It doesn't read Nextflow, Snakemake or WDL pipelines.
-- It comes with only two small example pipelines, and the RNA-seq pipeline we used to
-  [compare our gene counts with nf-core's](https://elrio.io/rnaseq-nfcore.html).
+- There is only one ready-made pipeline for real data, which
+  [counts genes in RNA-seq samples](https://github.com/elrio-io/pipelines/blob/main/rnaseq/README.md).
 - A run stops if the computer that started it does. Finished steps are kept,
   and you resume the run yourself.
 - The only cloud is AWS.
