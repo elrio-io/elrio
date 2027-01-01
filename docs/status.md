@@ -24,6 +24,7 @@ page says what works, what we have only tried in tests, and what is missing.
 | Install, upgrade and take down on AWS | Upgrades are used on our own install. Setting up from nothing with `elrio cloud up`, and `elrio cloud down`, have only been tested without AWS |
 | [Delete the files between a run's steps](free-space.md), by hand or some days after it succeeds | Works in tests, with files on one computer and on an imitation of S3. Not tried on AWS yet, nor that AWS removes those files for good after 7 days |
 | Let a new internet address reach elrio on AWS, with `elrio cloud allow` | Built, and tested without AWS. Not tried on AWS yet |
+| Open elrio on AWS to everyone who signs in with an authenticator app, with `--allow-from anywhere` | Built, and tested without AWS. Not tried on AWS yet. A lost authenticator app is reset with an AWS command, not in elrio |
 | Get deleted files back on AWS, for 90 days | Built, and tried on an imitation of S3. Not tried on AWS yet, nor is the database's protection against being deleted |
 | Many machines on AWS | Works. On our own install, on 27 December 2026, a machine that failed was replaced during a run, and a small run ended while a big one was still going. A run also carried on when the database restarted. A machine's limits of 24 hours and 3 days, and replacing one that freezes, have only been tested without AWS |
 

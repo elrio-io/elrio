@@ -766,15 +766,21 @@ async fn guarded_change(app: &App, req: Request, next: Next) -> Response {
         .into_response()
 }
 
-/// An agent's key, from `Authorization: Bearer <key>`.
+/// An agent's key, from `Authorization: Bearer <key>`, or from `elrio-key`
+/// where the other holds an access token of the sign-in service, for the load
+/// balancer in front.
 fn bearer(headers: &HeaderMap) -> Option<String> {
+    if let Some(key) = headers.get(crate::login::KEY_HEADER) {
+        return key.to_str().ok().map(|k| k.trim().to_owned());
+    }
     headers
         .get(header::AUTHORIZATION)?
         .to_str()
         .ok()?
         .strip_prefix("Bearer ")
         .map(|k| k.trim().to_owned())
-        .filter(|k| !k.is_empty())
+        // No key has a dot, and every access token (a JWT) has two.
+        .filter(|k| !k.is_empty() && !k.contains('.'))
 }
 
 /// Whether `path` fits `template`, where `{name}` stands for one segment.
@@ -3462,7 +3468,8 @@ async fn hand_off_key(
             engine::live::now_ms(),
         )
         .await?;
-    let handed = engine::launch::HandedOff { code };
+    let front = app.sign_in.as_ref().and_then(|s| s.front.clone());
+    let handed = engine::launch::HandedOff { code, front };
     Ok((StatusCode::CREATED, Json(handed)).into_response())
 }
 
@@ -3634,13 +3641,21 @@ async fn sign_out(State(app): State<Shared>, headers: HeaderMap) -> Result<Respo
     if let Some(token) = login::cookie(&headers, login::LOGIN_COOKIE) {
         app.engine.log().accounts().end_login(&token).await?;
     }
-    Ok((
+    let mut res = (
         [(header::SET_COOKIE, gone(login::LOGIN_COOKIE))],
         Json(engine::launch::SignedOut {
             sign_in: "/sign-in".into(),
         }),
     )
-        .into_response())
+        .into_response();
+    if app.sign_in.as_ref().is_some_and(|s| s.front.is_some()) {
+        for name in login::FRONT_COOKIES {
+            if let Ok(v) = HeaderValue::from_str(&format!("{}; Secure", gone(name))) {
+                res.headers_mut().append(header::SET_COOKIE, v);
+            }
+        }
+    }
+    Ok(res)
 }
 
 #[derive(Debug, Deserialize)]

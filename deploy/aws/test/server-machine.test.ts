@@ -75,6 +75,7 @@ test("no setting is in the server machine's start-up script", () => {
   assert.deepEqual(tags["elrio-max-workers"], { Ref: "MaxWorkers" });
   assert.deepEqual(tags["elrio-logins"], { Ref: "RequireLogins" });
   assert.match(text(tags["elrio-address"]), /"Ref":"PublicAddress"/);
+  assert.match(text(tags["elrio-sign-in-front"]), /"Fn::If":\["Anywhere",\{"Ref":"UsersCommandLine/);
   assert.deepEqual(s.Properties.MetadataOptions, { HttpTokens: "required", InstanceMetadataTags: "enabled" }, "which the machine can read");
 });
 
@@ -106,7 +107,7 @@ function settings(tags: Record<string, string>, dir = fs.mkdtempSync(path.join(o
   return { dir, ran, pool: read("pool.json"), serve: read("serve.env") };
 }
 
-const TAGS = { "elrio-max-workers": "4", "elrio-logins": "true", "elrio-address": "elrio.example.com" };
+const TAGS = { "elrio-max-workers": "4", "elrio-logins": "true", "elrio-address": "elrio.example.com", "elrio-sign-in-front": "none" };
 
 test("a changed setting takes effect on the machine that is running", () => {
   const before = settings(TAGS);
@@ -120,6 +121,11 @@ test("a changed setting takes effect on the machine that is running", () => {
   assert.match(after.serve, /^ELRIO_SERVE_LISTEN='127\.0\.0\.1:8080'$/m);
   assert.match(after.serve, /--address http:\/\/localhost:8080'$/m);
 
+  // Open to anywhere: elrio tells the command line where to sign in first.
+  assert.doesNotMatch(before.serve, /--sign-in-front/);
+  const front = settings({ ...TAGS, "elrio-sign-in-front": "client1" });
+  assert.match(front.serve, /--address https:\/\/elrio\.example\.com --sign-in-front client1'$/m);
+
   const open = settings({ ...TAGS, "elrio-logins": "false", "elrio-address": "none" });
   assert.match(open.serve, /^ELRIO_SERVE_ARGS=''$/m);
 });
@@ -131,6 +137,7 @@ test("a setting that cannot be read changes nothing, and never turns logins off"
     { ...TAGS, "elrio-logins": "" },
     { ...TAGS, "elrio-max-workers": "many" },
     { ...TAGS, "elrio-address": "x' --allow-everyone '" },
+    { ...TAGS, "elrio-sign-in-front": "x --allow-launch" },
     // An address is on the internet: never without logins.
     { ...TAGS, "elrio-logins": "false" },
   ]) {

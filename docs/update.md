@@ -17,6 +17,12 @@ If you run your own Postgres, elrio stops after an update and asks you to run
 
 ## From 0.4.0 or older to a newer version
 
+**If you run elrio on AWS with `--allow-from 0.0.0.0/0`,** the address is open to everyone.
+After this upgrade AWS asks each person to sign in with an authenticator app first. Read [Let
+people sign in from anywhere](look-after-aws.md#let-people-sign-in-from-anywhere) before you
+upgrade, or give a list of addresses with `--allow-from`. A list with a very wide range in it,
+such as `128.0.0.0/1`, is refused.
+
 **Update every computer and server that shares a database** before anyone does one of these,
 because 0.4.0 and older can't read the result:
 
