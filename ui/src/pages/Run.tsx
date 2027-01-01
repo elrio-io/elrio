@@ -35,6 +35,7 @@ import {
 } from "../api/client";
 import { ApiError } from "../api/client";
 import { useFetch, useInterval } from "../api/useFetch";
+import { CleanUpRun } from "../components/CleanUpRun";
 import { FilesBetween, Results } from "../components/Results";
 import { RunHistory } from "../components/RunHistory";
 import { RunSteps } from "../components/RunSteps";
@@ -56,7 +57,7 @@ import { PageHeader } from "../components/ui/PageHeader";
 import { ProgressBar } from "../components/ui/ProgressBar";
 import { StepRows, type StepRow } from "../components/ui/StepRows";
 import { Tabs } from "../components/ui/Tabs";
-import { agreedBy, bytes, day, duration, failure, pipelineName, runFailure, sourceFailure, toneOf, toneOfVerdict, VERDICT, when, who, type Tone } from "../lib/format";
+import { agreedBy, bytes, day, duration, failure, files, pipelineName, runFailure, sourceFailure, toneOf, toneOfVerdict, VERDICT, when, who, type Tone } from "../lib/format";
 import { pipelineAddress, Source } from "../lib/pipeline";
 import { builtSheet, countWords, missedInput, shapeOf, toneOfAll, type RunShape } from "../lib/run";
 
@@ -189,6 +190,17 @@ function Header({
       label: v.state === "cancelled" ? "Stopped" : "Asked to stop",
       field: "run-stop",
       value: `by ${who(v.stop.by, accounts)}${agreed ? `, ${agreed}` : ""}`,
+    });
+  }
+  // Its cleanup (ARCHITECTURE.md §16.9).
+  if (v.cleanup) {
+    const c = v.cleanup;
+    const agreed = agreedBy(c.approved_by, accounts);
+    const how = c.by ? `by ${who(c.by, accounts)}${agreed ? `, ${agreed}` : ""}` : "as its project is set";
+    went.push({
+      label: c.done ? "Cleaned up" : "Being cleaned up",
+      field: "run-cleanup",
+      value: `${day(c.ts_ms)}, ${how}: ${files(c.files)} deleted, ${bytes(c.bytes)}`,
     });
   }
   const id = v.number ?? v.run_id;
@@ -570,7 +582,7 @@ export function Run() {
   const [clock, setNow] = useState(Date.now());
   // A lost run's steps stopped when it was last seen.
   const now = view.data?.state === "lost" ? (view.data.lost?.last_seen_ms ?? clock) : clock;
-  const [panel, setPanel] = useState<"details" | "verdict" | "stop">();
+  const [panel, setPanel] = useState<"details" | "verdict" | "stop" | "cleanup">();
   /** Whether the run's address was copied, or why not. */
   const [copied, setCopied] = useState<"yes" | "no">();
   const toggle = (which: typeof panel) => setPanel(panel === which ? undefined : which);
@@ -636,6 +648,7 @@ export function Run() {
 
   const canRunAgain = !going && v.pipeline_version?.version != null && permissions.data !== undefined && whyNotStart(permissions.data) === undefined;
   const canStop = going && !v.stop && can("stop-run");
+  const canCleanUp = v.state === "succeeded" && !v.cleanup && can("clean-up-run");
   // A run is signed off only within its analysis.
   const canSignOff = v.analysis != null && can("sign-off");
   const canEdit =
@@ -724,6 +737,7 @@ export function Run() {
                 ...(canEdit ? [{ label: "Edit details", onChoose: () => setPanel("details") }] : []),
                 { label: "Compare with another run", onChoose: () => navigate(`${runAddress(v)}/compare`) },
                 { label: "Copy the run's address", onChoose: () => void copyAddress() },
+                ...(canCleanUp ? [{ label: "Clean up this run", onChoose: () => setPanel("cleanup") }] : []),
               ]}
             />
           </>
@@ -741,6 +755,9 @@ export function Run() {
       </div>
       {canStop && panel === "stop" && (
         <StopRun run={run} name={v.number ?? "this run"} started onStopped={view.reload} onClose={() => setPanel(undefined)} />
+      )}
+      {canCleanUp && panel === "cleanup" && (
+        <CleanUpRun run={run} name={v.number ?? "this run"} onCleaned={view.reload} onClose={() => setPanel(undefined)} />
       )}
       {canSignOff && panel === "verdict" && <SignOff v={v} onChanged={changed} onClose={() => setPanel(undefined)} />}
       {canEdit && panel === "details" && (

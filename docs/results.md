@@ -12,7 +12,7 @@ web reports open in the page. For other files, such as a PDF, press **Download**
 A long table shows its first 1,000 rows. Download it to see the rest.
 
 Files that a step made for the next one, such as trimmed reads, are under the **Results**
-tab. Search them by name or step, or press **Step** to see only the files of the steps you
+tab. If the run was [cleaned up](free-space.md), only their names and sizes are left. Search them by name or step, or press **Step** to see only the files of the steps you
 choose. Press a column's heading to order them, such as **Size** to find the largest.
 
 If a report has blank parts, it is trying to load something from the internet. elrio
@@ -54,7 +54,8 @@ on the way, a folder with `unfinished` in its name can stay behind. Delete it.
 - To choose the folder, name it: `elrio export RNASEQ-14 ~/batch-3`. It must not exist yet.
 - If the run is on your team's server, [sign in to it
   first](run-from-terminal.md#look-at-runs-on-a-shared-server).
-- To save the files between steps too, such as trimmed reads, add `--all`.
+- To save the files between steps too, such as trimmed reads, add `--all`. That doesn't work
+  once the run was [cleaned up](free-space.md).
 
 A run that failed or was stopped has no complete results, so elrio doesn't save them as a
 folder. Open its page for the files of the steps that finished.

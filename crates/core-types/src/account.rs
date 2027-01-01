@@ -102,6 +102,7 @@ impl Role {
                     | Action::FileRunInAnalysis
                     | Action::SignOff
                     | Action::StopRun
+                    | Action::CleanUpRun
             ),
             Self::Member => false,
         }
@@ -200,6 +201,7 @@ mod tests {
             Action::FileRunInAnalysis,
             Action::SignOff,
             Action::StopRun,
+            Action::CleanUpRun,
         ] {
             assert!(Role::Launch.starting_allows(a), "{a}");
         }

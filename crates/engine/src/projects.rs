@@ -26,6 +26,10 @@ pub struct ProjectView {
     /// Milliseconds since the Unix epoch.
     pub created_ms: i64,
     pub runs: u64,
+    /// Its runs are cleaned up this many days after they succeed; absent
+    /// when that is only done by hand (ARCHITECTURE.md §16.9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_after_days: Option<u32>,
 }
 
 /// An S3 folder that only its project's members may browse or launch on.
@@ -34,6 +38,16 @@ pub struct ProjectFolder {
     pub project: ProjectKey,
     /// `s3://<bucket>/<folder>/`.
     pub folder: String,
+}
+
+/// A project's setting that its runs are cleaned up by themselves
+/// (ARCHITECTURE.md §16.9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CleanupSetting {
+    /// This many days after a run succeeds.
+    pub after_days: u32,
+    /// When it was set.
+    pub since_ms: i64,
 }
 
 /// Handle to the projects.
@@ -285,6 +299,76 @@ impl Projects {
             .collect())
     }
 
+    /// The projects whose runs are cleaned up by themselves, and when.
+    pub async fn cleanups(&self) -> Result<BTreeMap<ProjectKey, CleanupSetting>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT seq, ts_ms, payload FROM elrio_project_events
+                 WHERE payload->>'type' = 'cleanup_set' ORDER BY seq",
+                &[],
+            )
+            .await
+            .map_err(db)?;
+        let mut now = BTreeMap::new();
+        for r in &rows {
+            let event = serde_json::from_value(r.get(2)).map_err(|e| EventLogError::Corrupt {
+                seq: r.get(0),
+                message: e.to_string(),
+            })?;
+            if let ProjectEvent::CleanupSet {
+                key, after_days, ..
+            } = event
+            {
+                match after_days {
+                    Some(after_days) => {
+                        let since_ms = r.get(1);
+                        now.insert(
+                            key,
+                            CleanupSetting {
+                                after_days,
+                                since_ms,
+                            },
+                        );
+                    }
+                    None => {
+                        now.remove(&key);
+                    }
+                }
+            }
+        }
+        Ok(now)
+    }
+
+    /// Cleans up the project's runs `after_days` after they succeed, or with
+    /// `None` no longer by themselves. False, with nothing appended, when it
+    /// was so already.
+    pub async fn set_cleanup(
+        &self,
+        key: &ProjectKey,
+        after_days: Option<u32>,
+        by: Actor,
+    ) -> Result<bool> {
+        if !self.exists(key).await? {
+            return Err(missing(key));
+        }
+        if after_days == Some(0) {
+            return Err(EventLogError::Refused(
+                "the number of days must be 1 or more".into(),
+            ));
+        }
+        if self.cleanups().await?.get(key).map(|s| s.after_days) == after_days {
+            return Ok(false);
+        }
+        self.append(&ProjectEvent::CleanupSet {
+            key: key.clone(),
+            after_days,
+            by,
+        })
+        .await?;
+        Ok(true)
+    }
+
     /// Closes an S3 folder to everyone but the project's members. Returns it
     /// as kept, and false, with nothing appended, when it was the project's
     /// already. Refused if it overlaps another project's, since who may read
@@ -410,15 +494,18 @@ impl Projects {
             )
             .await
             .map_err(db)?;
+        let cleanups = self.cleanups().await?;
         rows.iter()
             .map(|r| {
                 let key: String = r.get(0);
                 let runs: i64 = r.get(3);
+                let key: ProjectKey = key.parse().map_err(|_| EventLogError::Corrupt {
+                    seq: -1,
+                    message: format!("bad project key {key}"),
+                })?;
                 Ok(ProjectView {
-                    key: key.parse().map_err(|_| EventLogError::Corrupt {
-                        seq: -1,
-                        message: format!("bad project key {key}"),
-                    })?,
+                    cleanup_after_days: cleanups.get(&key).map(|s| s.after_days),
+                    key,
                     name: r.get(1),
                     created_ms: r.get(2),
                     runs: u64::try_from(runs).unwrap_or(0),

@@ -330,6 +330,10 @@
           "description": "Path under `out/`.",
           "$ref": "#/$defs/RelPath"
         },
+        "result": {
+          "description": "The file is a result to keep and show, even if a later step reads it.\nWithout this, a run's results are the files that no later step read\n(ARCHITECTURE.md §16.9). Never part of task identity.",
+          "type": "boolean"
+        },
         "table": {
           "description": "The file is a table that other steps run over: they are planned from\nits rows when this step finishes (ARCHITECTURE.md §4.5). Never part\nof task identity.",
           "anyOf": [

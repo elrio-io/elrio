@@ -14,6 +14,7 @@
 - [Find your results](results.md)
 - [Find out why a run failed](failed-runs.md)
 - [Keep track of your runs](keep-track.md)
+- [Free up storage](free-space.md)
 
 # Build pipelines
 

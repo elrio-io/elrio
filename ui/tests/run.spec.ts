@@ -1,6 +1,8 @@
 // A run's page (ARCHITECTURE.md §15): what it is and how it went, the
 // failure banner, one row per step, and each step's tasks or details on the
 // Steps tab. Real-size runs of 96 samples come from the fixture.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { editDetails, fixture, noBrowserErrors, openStep, runAt, runMenu, startRun } from "./fixture";
 
@@ -86,6 +88,57 @@ test("a_run_that_does_not_stop_says_so", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Stop this run" })).toHaveCount(0);
   release();
   await done;
+});
+
+test("a_run_is_cleaned_up_from_its_page", async ({ page }) => {
+  test.setTimeout(90_000);
+  const errors = noBrowserErrors(page);
+  // Files that no other run has: elrio would still show another run's copy.
+  const file = join(fixture().pipelines.ok, "spec.json");
+  const before = readFileSync(file, "utf8");
+  const spec = JSON.parse(before) as { steps: { repeat: { command: { script: string } } } };
+  spec.steps.repeat.command.script += `\necho ${Date.now()} >> {outputs.out}`;
+  writeFileSync(file, JSON.stringify(spec));
+  const { run, done } = await startRun("ok").finally(() => writeFileSync(file, before));
+  await done;
+  await page.goto(`/runs/${run}`);
+  await expect(page.locator('[data-field="run-state"]')).toHaveText("Succeeded");
+  const chooseCleanUp = async () => {
+    await runMenu(page);
+    await page.getByRole("button", { name: "Clean up this run" }).click();
+  };
+  // It says what goes before anything does, and "Keep them" changes nothing.
+  await chooseCleanUp();
+  const asks = page.locator('[data-field="clean-up-run"]');
+  await expect(asks.locator('[data-cleans="repeat.out"]')).toContainText("1 file");
+  await expect(asks.locator('[data-cleans="count.out"]')).toHaveCount(0);
+  await expect(asks).toContainText("can't be got back");
+  await page.getByRole("button", { name: "Keep them" }).click();
+  await expect(asks).toHaveCount(0);
+  await expect(page.locator('[data-field="run-cleanup"]')).toHaveCount(0);
+  await chooseCleanUp();
+  await page.getByRole("button", { name: "Delete these files" }).click();
+  await expect(page.locator('[data-field="run-cleanup"]')).toContainText("by someone in the web UI: 3 files deleted");
+  await expect(page.locator('[data-field="run-facts"]')).toContainText("Cleaned up");
+  // Its end result stays, and the files between its steps say they are gone.
+  await page.getByRole("link", { name: "Results" }).click();
+  await expect(page.locator('[data-field="results"]').getByRole("link", { name: /^Download/ })).toHaveCount(1);
+  const between = page.locator('[data-field="files-between"]');
+  await expect(between.getByText("Deleted")).toHaveCount(2);
+  await expect(page.locator('[data-field="cleaned-up"]')).toBeVisible();
+  // Each one's page still says what made it.
+  await between.getByRole("link", { name: "repeated.txt" }).click();
+  await expect(page.getByText(/was deleted when TOY\S* was cleaned up/)).toBeVisible();
+  await expect(page.locator('[data-field="producer-step"]').first()).toHaveText("repeat");
+  await expect(page.locator('[data-field="download"]')).toHaveCount(0);
+  await page.goBack();
+  await page.getByRole("link", { name: "History" }).click();
+  await expect(page.locator("[data-deed]").first()).toContainText("Cleaned it up");
+  // Once is enough.
+  await runMenu(page);
+  await expect(page.getByRole("button", { name: "Clean up this run" })).toHaveCount(0);
+  // The browser logs the one answer that says the file is gone.
+  expect(errors.filter((e) => !e.includes("404"))).toEqual([]);
 });
 
 test("a_finished_run_and_a_server_that_only_reads_offer_no_stop", async ({ page }) => {

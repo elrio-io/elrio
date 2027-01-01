@@ -2387,6 +2387,7 @@ fn every_tool_is_listed_with_its_schema() {
         [
             "add_analysis",
             "add_project",
+            "clean_up_run",
             "file_analysis",
             "file_run",
             "file_run_in_analysis",
@@ -2833,10 +2834,11 @@ fn the_api_shows_the_rules_and_changes_none() {
             .map(|(_, r)| r.as_str())
             .unwrap_or_else(|| panic!("{name} missing from {rules:?}"))
     };
-    assert_eq!(rules.len(), 17, "{rules:?}");
+    assert_eq!(rules.len(), 18, "{rules:?}");
     assert_eq!(rule("sign-off"), "never");
     assert_eq!(rule("start-run"), "ask");
     assert_eq!(rule("stop-run"), "ask");
+    assert_eq!(rule("clean-up-run"), "ask");
     assert_eq!(rule("file-run"), "ask");
     assert_eq!(rule("add-analysis"), "allowed");
     assert_eq!(rule("rename-analysis"), "allowed");
@@ -3618,4 +3620,134 @@ fn an_agents_launch_says_which_steps_the_run_decides_how_often_to_run() {
     let summary = requests(&server)[0]["summary"].as_str().unwrap().to_owned();
     let said = "part running up to 50 times, after list makes its table";
     assert!(summary.contains(said), "{summary}");
+}
+
+/// Waits until every file of a cleanup is gone; returns the run's view.
+fn wait_for_cleanup(server: &Server, run: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let view = server.get(&format!("/api/v1/runs/{run}")).json();
+        if view["cleanup"]["done"] == true {
+            return view;
+        }
+        assert!(Instant::now() < deadline, "not cleaned up: {view}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// An output of a finished run that only its next steps needed, and an end
+/// result.
+fn between_and_result(view: &Value) -> (Value, Value) {
+    let outputs: Vec<&Value> = view["steps"]
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|s| s["outputs"].as_array().unwrap())
+        .collect();
+    let of = |result: bool| {
+        let found = outputs.iter().find(|o| o["result"] == result);
+        (*found.unwrap()).clone()
+    };
+    (of(false), of(true))
+}
+
+#[test]
+fn a_run_is_cleaned_up_from_its_page() {
+    let sb = Sandbox::new();
+    sb.launch(&[]);
+    let path = "/api/v1/runs/COUNT-1/clean-up";
+    // Off without --allow-launch, like starting runs.
+    let off = sb.serve(&[]);
+    assert_eq!(off.post(path, &from_the_page()).status, 403);
+    drop(off);
+    let server = sb.serve(&["--allow-launch"]);
+    let preview = server.get(path).json();
+    assert!(preview["files"].as_u64().unwrap() > 0, "{preview}");
+    assert_eq!(preview["in_s3"], false, "{preview}");
+    let (between, result) = between_and_result(&server.get("/api/v1/runs/COUNT-1").json());
+    let a = server.post(path, &from_the_page());
+    assert_eq!(a.status, 200, "{}", a.error());
+    assert_eq!(a.json()["files"], preview["files"]);
+    let view = wait_for_cleanup(&server, "COUNT-1");
+    assert_eq!(view["cleanup"]["by"], json!({ "type": "web_page" }));
+    // The file says why it is gone, and where it came from.
+    let digest = between["digest"].as_str().unwrap();
+    for ask in ["", "/download"] {
+        let gone = server.get(&format!("/api/v1/files/{digest}{ask}"));
+        assert_eq!(gone.status, 404);
+        assert!(
+            gone.error().contains("deleted when COUNT-1 was cleaned up"),
+            "{}",
+            gone.error()
+        );
+    }
+    let from = server.get(&format!("/api/v1/files/{digest}/provenance"));
+    assert_eq!(from.status, 200, "{}", from.error());
+    let digest = result["digest"].as_str().unwrap();
+    assert_eq!(server.get(&format!("/api/v1/files/{digest}")).status, 200);
+    let history = server.get("/api/v1/runs/COUNT-1/history").json();
+    assert_eq!(history["deeds"][0]["type"], "cleaned_up", "{history}");
+    let again = server.post(path, &from_the_page());
+    assert_eq!(again.status, 400);
+    assert!(again.error().contains("cleaned up already"));
+    assert_eq!(server.get(path).status, 400);
+}
+
+#[test]
+fn an_agent_cleans_up_a_run_only_after_a_persons_yes() {
+    let sb = Sandbox::new();
+    sb.launch(&[]);
+    let server = sb.serve(&["--allow-launch"]);
+    let url = server.url();
+    let mut no = Mcp::connect_answering(&url, "claude-code", Some("decline"));
+    let r = no.call_raw("clean_up_run", json!({ "run": "COUNT-1" }));
+    assert!(text_of(&r).contains("nothing was deleted"), "{r:#}");
+    let view = server.get("/api/v1/runs/COUNT-1").json();
+    assert_eq!(view["cleanup"], Value::Null, "{view}");
+    let mut yes = Mcp::connect_answering(&url, "claude-code", Some("accept"));
+    let r = yes.call_raw("clean_up_run", json!({ "run": "COUNT-1" }));
+    assert!(text_of(&r).contains("COUNT-1 is being cleaned up"), "{r:#}");
+    let view = wait_for_cleanup(&server, "COUNT-1");
+    assert_eq!(
+        view["cleanup"]["by"],
+        json!({ "type": "agent", "name": "claude-code" })
+    );
+    assert_eq!(
+        view["cleanup"]["approved_by"],
+        json!({ "type": "prompt", "app": "claude-code" })
+    );
+}
+
+#[test]
+fn a_waiting_cleanup_is_approved_at_the_command_line() {
+    let sb = Sandbox::new();
+    sb.launch(&[]);
+    let server = sb.serve(&["--allow-launch"]);
+    let api = server.url();
+    let mut mcp = Mcp::connect(&api, "claude-desktop");
+    let r = mcp.call_raw("clean_up_run", json!({ "run": "COUNT-1" }));
+    assert!(text_of(&r).contains("elrio approve"), "{r:#}");
+    let request = r["structuredContent"]["request"].as_str().unwrap();
+    let out = sb.elrio(&["approve", "--api", &api]);
+    let listing = String::from_utf8_lossy(&out.stdout);
+    let line = format!("{request}  claude-desktop asks to clean up COUNT-1");
+    assert!(listing.contains(&line), "{listing}");
+    let out = sb.elrio(&["approve", request, "--api", &api]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(said, "Approved. COUNT-1 is being cleaned up.\n", "{out:?}");
+    wait_for_cleanup(&server, "COUNT-1");
+}
+
+/// A cleanup that a crash interrupted, here one whose files never went.
+#[test]
+fn elrio_serve_finishes_an_interrupted_cleanup() {
+    let sb = Sandbox::new();
+    sb.launch(&[]);
+    sb.elrio(&["runs", "clean-up", "COUNT-1", "--yes"]);
+    testkit::sql(
+        &sb.db,
+        "ALTER TABLE elrio_events DISABLE TRIGGER USER; DELETE FROM elrio_events WHERE kind = 'run_cleaned_up'",
+    );
+    let server = sb.serve(&["--allow-launch"]);
+    wait_for_cleanup(&server, "COUNT-1");
 }

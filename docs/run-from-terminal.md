@@ -130,4 +130,5 @@ export ELRIO_CAS=s3://your-bucket/elrio
 If you already have runs on your computer, elrio stops and asks you to run
 `elrio store copy-to-s3` first.
 
-elrio never deletes old runs, so this folder keeps growing.
+elrio deletes nothing by itself, so this folder keeps growing. To make room, [clean up runs
+that you are done with](free-space.md).

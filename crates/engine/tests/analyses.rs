@@ -48,6 +48,7 @@ async fn run(log: &EventLog) -> RunId {
             started_by: None,
             approved_by: None,
             pipeline_version: None,
+            results: Default::default(),
         },
     )
     .await

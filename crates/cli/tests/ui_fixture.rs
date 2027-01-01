@@ -391,6 +391,7 @@ fn lost_run(db: &str) -> String {
                 started_by: None,
                 approved_by: None,
                 pipeline_version: None,
+                results: Default::default(),
             },
         )
         .await
@@ -535,6 +536,7 @@ fn reclaimed_run(db: &str) -> String {
                 started_by: None,
                 approved_by: None,
                 pipeline_version: None,
+                results: Default::default(),
             },
             Event::TaskReady {
                 step: step.clone(),
@@ -610,6 +612,7 @@ fn old_runs(db: &str) -> String {
                     started_by: None,
                     approved_by: None,
                     pipeline_version: None,
+                    results: Default::default(),
                 },
                 Event::RunFinished {
                     status: if run == oldest {

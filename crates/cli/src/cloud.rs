@@ -2352,7 +2352,7 @@ async fn until_no_runs(
     }
 }
 
-fn confirmed(what: &str) -> Result<bool> {
+pub(crate) fn confirmed(what: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
         bail!("not {what} without a yes: run it in a terminal, or add --yes");
     }

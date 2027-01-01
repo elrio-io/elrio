@@ -261,3 +261,8 @@ export function verdictWords(v: Verdict, names: (run: string) => string = (r) =>
       return "No verdict";
   }
 }
+
+/** "1 file", "1,200 files". */
+export function files(n: number): string {
+  return `${n.toLocaleString("en-US")} ${n === 1 ? "file" : "files"}`;
+}

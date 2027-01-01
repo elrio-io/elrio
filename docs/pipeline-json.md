@@ -152,6 +152,7 @@ elrio fills in these names. For a real brace, write it twice: `{{` or `}}`.
 |---|---|
 | `path` | The file's name. Required |
 | `kind` | `"file"`, unless you write `"dir"` for a folder |
+| `result` | `true` if the file is a result of the pipeline even though a later step reads it. [Cleaning up a run](free-space.md) keeps it |
 | `determinism` | How the file should be compared between runs. Leave it out |
 | `table` | Says that the file is a table that later steps run once per row of. See below |
 

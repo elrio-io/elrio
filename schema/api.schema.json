@@ -52,6 +52,12 @@
     "built_table": {
       "$ref": "#/$defs/BuiltTable"
     },
+    "clean_up_run": {
+      "$ref": "#/$defs/CleanUpRun"
+    },
+    "cleanup_preview": {
+      "$ref": "#/$defs/CleanupPreview"
+    },
     "collect_key": {
       "$ref": "#/$defs/CollectKey"
     },
@@ -147,6 +153,9 @@
         "$ref": "#/$defs/PipelineListing"
       }
     },
+    "project_cleanup": {
+      "$ref": "#/$defs/ProjectCleanup"
+    },
     "project_folders": {
       "type": "array",
       "items": {
@@ -192,6 +201,9 @@
     },
     "run_choices": {
       "$ref": "#/$defs/RunChoices"
+    },
+    "run_cleaning": {
+      "$ref": "#/$defs/RunCleaning"
     },
     "run_comparison": {
       "$ref": "#/$defs/RunComparison"
@@ -310,6 +322,10 @@
     "sign_off",
     "stop_run",
     "run_stopping",
+    "cleanup_preview",
+    "clean_up_run",
+    "run_cleaning",
+    "project_cleanup",
     "project_member",
     "project_folders",
     "folder_of_project",
@@ -470,6 +486,11 @@
           "description": "Stop a run that is going or about to start (ARCHITECTURE.md §15.2).",
           "type": "string",
           "const": "stop-run"
+        },
+        {
+          "description": "Delete a run's intermediate files (ARCHITECTURE.md §16.9).",
+          "type": "string",
+          "const": "clean-up-run"
         }
       ]
     },
@@ -1213,6 +1234,172 @@
         }
       ]
     },
+    "CleanUpRun": {
+      "description": "Asking for a run's intermediate files to be deleted (ARCHITECTURE.md\n§16.9).",
+      "type": "object",
+      "properties": {
+        "by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "CleanupPart": {
+      "description": "An output whose files a cleanup deletes, in all tasks of its step.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "files": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "output": {
+          "type": "string"
+        },
+        "step": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "step",
+        "output",
+        "files",
+        "bytes"
+      ]
+    },
+    "CleanupPreview": {
+      "description": "What a cleanup of a run would delete.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "files": {
+          "description": "All of them together.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "frees_bytes": {
+          "description": "How much space that frees: on one computer, a file that another run\nhas too takes no space of its own.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "in_s3": {
+          "description": "Whether the files are in S3, where the bucket may keep deleted ones\nfor a while. On one computer they are gone at once.",
+          "type": "boolean"
+        },
+        "input_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "input_files": {
+          "description": "The run's own copies of its inputs. elrio keeps the imported ones.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "parts": {
+          "description": "By step and output, the largest first. A file that several of them\nmade counts for the first.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CleanupPart"
+          }
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        }
+      },
+      "required": [
+        "run_id",
+        "parts",
+        "input_files",
+        "input_bytes",
+        "files",
+        "bytes",
+        "frees_bytes",
+        "in_s3"
+      ]
+    },
+    "CleanupView": {
+      "description": "A cleanup of a run (ARCHITECTURE.md §16.9).",
+      "type": "object",
+      "properties": {
+        "after_days": {
+          "description": "The project's setting, when that did it.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "approved_by": {
+          "description": "Who agreed, when an agent asked.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "by": {
+          "description": "Who asked; absent when the project's setting did it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Actor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "done": {
+          "description": "Whether every file is gone. Until then the cleanup goes on, or was\ninterrupted and will be finished.",
+          "type": "boolean"
+        },
+        "files": {
+          "description": "How many files it deletes, and how big they are together.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "ts_ms": {
+          "description": "Milliseconds since the Unix epoch.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "ts_ms",
+        "done",
+        "files",
+        "bytes"
+      ]
+    },
     "Cloud": {
       "description": "A cloud elrio can read a reclaim notice from (ARCHITECTURE.md §14.3).",
       "type": "string",
@@ -1421,6 +1608,33 @@
           "required": [
             "type"
           ]
+        },
+        {
+          "description": "Its intermediate files were deleted, by a person or, with\n`after_days`, by its project's setting.",
+          "type": "object",
+          "properties": {
+            "after_days": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "cleaned_up"
+            }
+          },
+          "required": [
+            "type",
+            "bytes"
+          ]
         }
       ],
       "required": [
@@ -1521,6 +1735,20 @@
             },
             "plan_hash": {
               "$ref": "#/$defs/Digest"
+            },
+            "results": {
+              "description": "The outputs that the pipeline marks as results, by step\n(ARCHITECTURE.md §16.9). Absent when it marks none, and in older\nhistories.",
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Name"
+                  },
+                  "uniqueItems": true
+                }
+              }
             },
             "reuse": {
               "description": "The run's reuse plan, if it reuses results from an earlier run\n(ARCHITECTURE.md §16.5). Absent in older histories.",
@@ -2241,6 +2469,93 @@
           "required": [
             "type",
             "by"
+          ]
+        },
+        {
+          "description": "The run's intermediate files are being deleted (ARCHITECTURE.md\n§16.9): from here on they count as gone, even if the deleting is\ninterrupted. Not a state transition.",
+          "type": "object",
+          "properties": {
+            "after_days": {
+              "description": "The project's setting, when that did it: this many days after the\nrun succeeded.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "approved_by": {
+              "description": "Who agreed, when an agent asked.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Actor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "by": {
+              "description": "Who asked. Absent when the project's setting did it.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Actor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "files": {
+              "description": "How many files, the run's copies of its inputs included.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "outputs": {
+              "description": "The outputs whose files are deleted, by task.",
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Name"
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "run_cleanup_started"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "outputs",
+            "files",
+            "bytes"
+          ]
+        },
+        {
+          "description": "Every file that `RunCleanupStarted` named is gone.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "run_cleaned_up"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
           ]
         },
         {
@@ -4291,6 +4606,10 @@
       "description": "One output of a step.",
       "type": "object",
       "properties": {
+        "deleted": {
+          "description": "Whether its files were deleted when the run was cleaned up.",
+          "type": "boolean"
+        },
         "digest": {
           "$ref": "#/$defs/Digest"
         },
@@ -4307,6 +4626,11 @@
         },
         "read_by_a_step": {
           "description": "Whether another step of the run read it, or a file in it. What no\nstep read is an end result of the run, once the run has succeeded.",
+          "type": "boolean",
+          "default": false
+        },
+        "result": {
+          "description": "Whether it is a result of the run: no step read it, or the pipeline\nmarks it as one (ARCHITECTURE.md §16.9). True too before the run has\nsucceeded, for what no step has read yet.",
           "type": "boolean",
           "default": false
         },
@@ -5023,6 +5347,22 @@
         }
       ]
     },
+    "ProjectCleanup": {
+      "description": "When a project's runs are cleaned up by themselves (ARCHITECTURE.md\n§16.9).",
+      "type": "object",
+      "properties": {
+        "after_days": {
+          "description": "This many days after each succeeds; absent for only by hand.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "ProjectFolder": {
       "description": "An S3 folder that only its project's members may browse or launch on.",
       "type": "object",
@@ -5062,6 +5402,15 @@
       "description": "A project, with how many runs are in it now.",
       "type": "object",
       "properties": {
+        "cleanup_after_days": {
+          "description": "Its runs are cleaned up this many days after they succeed; absent\nwhen that is only done by hand (ARCHITECTURE.md §16.9).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "created_ms": {
           "description": "Milliseconds since the Unix epoch.",
           "type": "integer",
@@ -5410,7 +5759,7 @@
           "type": "boolean"
         },
         "kind": {
-          "description": "What was answered: `start`, `stop_run`, `file_run`,\n`file_run_in_analysis`, `file_analysis` or `add_version`.",
+          "description": "What was answered: `start`, `stop_run`, `clean_up_run`, `file_run`,\n`file_run_in_analysis`, `file_analysis` or `add_version`.",
           "type": "string"
         },
         "project": {
@@ -5798,6 +6147,41 @@
       "required": [
         "pipelines",
         "started_by"
+      ]
+    },
+    "RunCleaning": {
+      "description": "A run that is being cleaned up. Its page and `GET /api/v1/runs/{run}` say\nwhen every file is gone.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "files": {
+          "description": "How many files it deletes, and how big they are together.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "number": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunNumber"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_id": {
+          "$ref": "#/$defs/RunId"
+        }
+      },
+      "required": [
+        "run_id",
+        "files",
+        "bytes"
       ]
     },
     "RunComparison": {
@@ -6470,6 +6854,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/Actor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cleanup": {
+          "description": "Its cleanup, if its intermediate files were deleted.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CleanupView"
             },
             {
               "type": "null"

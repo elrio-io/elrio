@@ -58,6 +58,11 @@ pub enum Event {
         /// older histories and for a spec file run directly.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pipeline_version: Option<crate::catalogue::PipelineRef>,
+        /// The outputs that the pipeline marks as results, by step
+        /// (ARCHITECTURE.md §16.9). Absent when it marks none, and in older
+        /// histories.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        results: BTreeMap<Name, std::collections::BTreeSet<Name>>,
     },
     /// A source input is in the store (always mirrored, ARCHITECTURE.md §14.4).
     SourceMirrored {
@@ -233,6 +238,28 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         approved_by: Option<Actor>,
     },
+    /// The run's intermediate files are being deleted (ARCHITECTURE.md
+    /// §16.9): from here on they count as gone, even if the deleting is
+    /// interrupted. Not a state transition.
+    RunCleanupStarted {
+        /// Who asked. Absent when the project's setting did it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Actor>,
+        /// Who agreed, when an agent asked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approved_by: Option<Actor>,
+        /// The project's setting, when that did it: this many days after the
+        /// run succeeded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_days: Option<u32>,
+        /// The outputs whose files are deleted, by task.
+        outputs: BTreeMap<StepId, std::collections::BTreeSet<Name>>,
+        /// How many files, the run's copies of its inputs included.
+        files: u64,
+        bytes: u64,
+    },
+    /// Every file that `RunCleanupStarted` named is gone.
+    RunCleanedUp {},
     /// An input copy failed with a retryable cause; another try follows
     /// after `retry_in_ms`. `attempt` is the try that failed, from 1.
     SourceRetried {
@@ -378,6 +405,8 @@ impl Event {
             Self::RunTitled { .. } => "run_titled",
             Self::RunSignedOff { .. } => "run_signed_off",
             Self::RunStopAsked { .. } => "run_stop_asked",
+            Self::RunCleanupStarted { .. } => "run_cleanup_started",
+            Self::RunCleanedUp {} => "run_cleaned_up",
             Self::SourceRetried { .. } => "source_retried",
             Self::SourceFailed { .. } => "source_failed",
             Self::TaskVerified { .. } => "task_verified",

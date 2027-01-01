@@ -7,6 +7,7 @@ pub mod api;
 pub mod builds;
 pub mod catalogue;
 pub mod checks;
+pub mod cleanup;
 pub mod cloud;
 pub mod compare;
 pub mod dag;

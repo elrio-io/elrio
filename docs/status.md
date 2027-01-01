@@ -21,6 +21,7 @@ page says what works, what we have only tried in tests, and what is missing.
 | Look at a shared server's runs, logs and files from your own terminal, with only a login | Works |
 | Files in S3 | Works |
 | Install, upgrade and take down on AWS | Upgrades are used on our own install. Setting up from nothing with `elrio cloud up`, and `elrio cloud down`, have only been tested without AWS |
+| [Delete the files between a run's steps](free-space.md), by hand or some days after it succeeds | Works in tests, with files on one computer and on an imitation of S3. Not tried on AWS yet, nor that AWS removes those files for good after 7 days |
 | Get deleted files back on AWS, for 90 days | Built, and tried on an imitation of S3. Not tried on AWS yet, nor is the database's protection against being deleted |
 | Many machines on AWS | Works. On our own install, on 27 December 2026, a machine that failed was replaced during a run, and a small run ended while a big one was still going. A run also carried on when the database restarted. A machine's limits of 24 hours and 3 days, and replacing one that freezes, have only been tested without AWS |
 
@@ -57,7 +58,8 @@ merged, with real containers, a real Postgres and an imitation of S3.
 - There is no ready-made program for ARM Linux.
 - In the browser, results are downloaded one file at a time. From a terminal, you can save them
   all as [a folder](results.md#save-all-the-results-as-a-folder).
-- Old runs are never deleted, so storage keeps growing.
+- You can delete the files between a run's steps, but not a whole run or the inputs that elrio
+  imported, so storage still grows.
 - `elrio compare` says that two files differ, and not by how much.
 - From a terminal you can look at a shared server, and add a pipeline version after a
   click in the browser. Anything else that changes something there is done in the browser

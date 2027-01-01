@@ -612,6 +612,7 @@ async fn status_says_how_much_of_the_inputs_was_new_to_the_store() {
             started_by: None,
             approved_by: None,
             pipeline_version: None,
+            results: Default::default(),
         },
     )
     .await
@@ -665,6 +666,7 @@ async fn watch_shows_input_copying_and_retries() {
             started_by: None,
             approved_by: None,
             pipeline_version: None,
+            results: Default::default(),
         },
     )
     .await

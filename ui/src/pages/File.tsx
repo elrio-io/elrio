@@ -43,7 +43,7 @@ function programOf(p: Producer): Program {
 function inRun(v: RunView, digest: string, step: string | null) {
   const made = Object.values(v.steps).flatMap((s) => s.outputs.filter((o) => o.digest === digest).map((o) => ({ s, o })));
   const one = made.find(({ s }) => s.name === step) ?? made[0];
-  if (one) return { step: one.s.name, name: one.o.file_name || one.o.name };
+  if (one) return { step: one.s.name, name: one.o.file_name || one.o.name, deleted: one.o.deleted === true };
   const source = v.sources?.find((s) => s.digest === digest);
   if (source) return { name: lastPart(source.location), source };
   // A samplesheet built in the launch form is kept under its fingerprint.
@@ -142,6 +142,7 @@ export function File() {
   const here = outer && names.every((n) => n !== undefined) ? outer : undefined;
   const v = here && cameFrom.data.run;
   const madeHere = here?.step;
+  const deleted = here !== undefined && "deleted" in here && here.deleted === true;
   // The one a person came from first: it made the file in that run, or in
   // the one that run reused it from.
   const mine = (p: Producer) => v !== undefined && (p.run_id === v.run_id || p.reused_by.includes(v.run_id));
@@ -176,7 +177,7 @@ export function File() {
         title={name ? <span className="font-mono wrap-anywhere">{name}</span> : "File"}
         tab={[name ?? "File", at && runName(at)].filter(Boolean).join(" · ")}
         actions={
-          !isFolder && (
+          !isFolder && !file.error && (
             <span data-field="download">
               <Button href={downloadUrl(digest, name)} download>
                 Download
@@ -196,7 +197,9 @@ export function File() {
           title={`The run that made this file, ${unwanted.name}, was ${unwanted.verdict.type}${unwanted.verdict.type === "superseded" ? " by another run" : unwanted.verdict.reason ? `: ${unwanted.verdict.reason}` : ""}`}
         />
       )}
+      {isFolder && deleted && v && <Banner tone="warn" title={`The files in this folder were deleted when ${runName(v)} was cleaned up`} />}
       <FileContents
+        deleted={deleted}
         key={digest}
         file={file}
         digest={digest}

@@ -17,6 +17,7 @@ import {
   projectAddress,
   removeMember,
   removeProjectFolder,
+  setProjectCleanup,
   type Account,
 } from "../api/client";
 import { useFetch } from "../api/useFetch";
@@ -235,6 +236,67 @@ function Folders({ projectKey, manage }: { projectKey: string; manage: boolean }
   );
 }
 
+/** When the project's runs are cleaned up by themselves (ARCHITECTURE.md
+ * §16.9), which an admin changes. */
+function Storage({ projectKey, afterDays, manage, onChanged }: { projectKey: string; afterDays: number | undefined; manage: boolean; onChanged: () => void }) {
+  const [itself, setItself] = useState(afterDays !== undefined);
+  const [days, setDays] = useState(String(afterDays ?? 30));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error>();
+  const [saved, setSaved] = useState(false);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(undefined);
+    setSaved(false);
+    try {
+      await setProjectCleanup(projectKey, itself ? Number(days) : undefined);
+      setSaved(true);
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title="Clean up runs">
+      <div data-field="project-cleanup" className="grid gap-3">
+        <p className="max-w-prose text-ink-2">
+          Cleaning up a run deletes the files that its steps made for each other, to save storage. Its results, history and logs stay.
+        </p>
+        <p data-field="cleanup-now">
+          {afterDays === undefined
+            ? "Runs of this project are cleaned up only by hand, from each run's page."
+            : `Runs of this project are cleaned up ${afterDays} ${afterDays === 1 ? "day" : "days"} after they succeed. Accepted runs stay as they are, and so do those of a pipeline that marks no output as a result.`}
+        </p>
+        {manage && (
+          <form className="grid gap-3" onSubmit={(e) => void save(e)}>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={itself} onChange={(e) => setItself(e.target.checked)} />
+              Clean up this project's runs by themselves
+            </label>
+            {itself && (
+              <Field id="cleanup-days" label="Days after a run succeeds" hint="Runs that have succeeded already get this many days from now.">
+                <input id="cleanup-days" type="number" min={1} step={1} required className={inputClass} value={days} onChange={(e) => setDays(e.target.value)} />
+              </Field>
+            )}
+            <div>
+              <Button type="submit" disabled={busy}>
+                Save
+              </Button>
+            </div>
+            <div role="status" className="empty:hidden">
+              {saved && "Saved."}
+            </div>
+            {error && <Problem error={error} />}
+          </form>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 /** The analyses of a project, or with "-" those in none. */
 function Analyses({ projectKey, mayAdd }: { projectKey: string; /** Absent until the server has said. */ mayAdd: boolean | undefined }) {
   const analyses = useFetch("analyses", (signal) => listAnalyses(signal));
@@ -260,7 +322,7 @@ function Analyses({ projectKey, mayAdd }: { projectKey: string; /** Absent until
   );
 }
 
-const TABS = { runs: "Runs", analyses: "Analyses", members: "Members and folders" };
+const TABS = { runs: "Runs", analyses: "Analyses", members: "Members and folders", storage: "Storage" };
 type TabName = keyof typeof TABS;
 
 export function Project() {
@@ -283,7 +345,7 @@ export function Project() {
     return <ErrorPage what="project" name={key} on={{ label: "See all projects", to: "/projects" }} />;
   }
   // Without logins, everyone sees every project.
-  const shown = (Object.keys(TABS) as TabName[]).filter((t) => t !== "members" || (!none && !!permissions.data?.account));
+  const shown = (Object.keys(TABS) as TabName[]).filter((t) => (t !== "members" || !!permissions.data?.account) && (!none || (t !== "members" && t !== "storage")));
   const tab = shown.find((t) => t === at.get("tab")) ?? "runs";
   const manage = allowed(permissions.data, "manage-accounts");
   return (
@@ -303,6 +365,9 @@ export function Project() {
       <WhichPipeline adding={adding} into={none ? undefined : `project=${encodeURIComponent(key)}`} />
       {tab === "runs" && <RunList key={key} project={key} />}
       {tab === "analyses" && <Analyses key={key} projectKey={key} mayAdd={allowed(permissions.data, "add-analysis")} />}
+      {tab === "storage" && project && (
+        <Storage key={key} projectKey={key} afterDays={project.cleanup_after_days ?? undefined} manage={manage} onChanged={projects.reload} />
+      )}
       {tab === "members" && (
         <>
           <Members projectKey={key} manage={manage} accounts={accounts.data ?? []} />

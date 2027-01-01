@@ -6,7 +6,7 @@ import { Link } from "react-router";
 import { analysisAddress, getRunHistory, projectAddress, runAddress, runName, type Account, type AnalysisSummary, type ProjectView, type RunView } from "../api/client";
 import type { Deed, RunNumber } from "../api/types";
 import { useFetch } from "../api/useFetch";
-import { agreedBy, day, who } from "../lib/format";
+import { agreedBy, bytes, day, who } from "../lib/format";
 import { Loading, Problem } from "./common";
 import { Card } from "./ui/Card";
 
@@ -28,6 +28,8 @@ function What({
       return d.title ? `Gave it the title “${d.title}”` : "Took away its title";
     case "stop_asked":
       return "Asked it to stop";
+    case "cleaned_up":
+      return `Cleaned it up, deleting ${bytes(d.bytes)}${d.after_days ? `: its project cleans up runs after ${d.after_days} ${d.after_days === 1 ? "day" : "days"}` : ""}`;
     case "filed": {
       if (d.hidden) return "Moved it to a project that you can't see";
       const project = d.project && (

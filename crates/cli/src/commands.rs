@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use core_types::exec::{CancellationToken, ImageResolver, NoImages, PinnedImage};
 use core_types::ids::RunId;
 use core_types::plan::Lockfile;
 use core_types::reuse::{Actor, ReusePlan, Selection, StepSelector};
+use engine::images::human_bytes;
 use engine::resolve::{ResolveOptions, resolve_launch};
 use engine::run::Engine;
 use executor_local::{
@@ -611,6 +612,7 @@ async fn approve(api: &str, request: Option<&str>, no: bool) -> Result<ExitCode>
         let what = match kind {
             "start" => "started",
             "stop_run" => "stopped",
+            "clean_up_run" => "deleted",
             _ => "filed",
         };
         outln!("Declined. Nothing was {what}.")?;
@@ -633,6 +635,7 @@ async fn approve(api: &str, request: Option<&str>, no: bool) -> Result<ExitCode>
     };
     match kind {
         "stop_run" => outln!("Approved. {} is stopping.", run_name().await?)?,
+        "clean_up_run" => outln!("Approved. {} is being cleaned up.", run_name().await?)?,
         "file_run" => outln!("Approved. {} is now in {project}.", run_name().await?)?,
         "file_run_in_analysis" => {
             let name = run_name().await?;
@@ -814,6 +817,16 @@ async fn warn_results_gone(cli: &Cli, engine: &Engine, from: RunId) -> Result<()
         };
         eprintln!(
             "warning: the files of {gone} of the {finished} steps {name} finished are not in this store, so those steps run again.{elsewhere}"
+        );
+    }
+    let cleaned = engine.cleaned_tasks(from).await?;
+    if !cleaned.is_empty() {
+        let name = run_name(engine.log(), from).await?;
+        let steps: BTreeSet<&str> = cleaned.iter().map(|task| task.base()).collect();
+        let steps: Vec<&str> = steps.into_iter().collect();
+        eprintln!(
+            "warning: {name} was cleaned up, so these of its steps run again: {}",
+            steps.join(", ")
         );
     }
     Ok(())
@@ -1185,6 +1198,9 @@ struct StatusReport {
     /// Who asked for it to stop, if anyone did.
     #[serde(skip_serializing_if = "Option::is_none")]
     stop: Option<engine::view::StopView>,
+    /// Its cleanup, if its intermediate files were deleted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cleanup: Option<engine::view::CleanupView>,
     steps: BTreeMap<String, &'static str>,
     /// Why each failed step failed.
     failures: BTreeMap<String, core_types::event::FailureReason>,
@@ -1276,6 +1292,7 @@ async fn status(cli: &Cli, server: Option<&Server>, run: Option<&str>) -> Result
         sources,
         reason: view.reason.clone(),
         stop: view.stop.clone(),
+        cleanup: view.cleanup.clone(),
         steps: view
             .steps
             .iter()
@@ -1320,6 +1337,9 @@ async fn status(cli: &Cli, server: Option<&Server>, run: Option<&str>) -> Result
         }
         if let Some(stop) = &report.stop {
             outln!("  {}", stop.words(report.status))?;
+        }
+        if let Some(cleanup) = &report.cleanup {
+            outln!("  {}", cleanup.words())?;
         }
         let p = &report.sources;
         if p.total > 0 {
@@ -1649,11 +1669,101 @@ async fn runs(
     Ok(ExitCode::SUCCESS)
 }
 
+/// "2 files (5 GB)".
+fn files_words(files: u64, bytes: u64) -> String {
+    let word = if files == 1 { "file" } else { "files" };
+    format!("{files} {word} ({})", human_bytes(bytes))
+}
+
+/// `elrio runs clean-up` (ARCHITECTURE.md §16.9), recorded as the operator.
+async fn clean_up(cli: &Cli, engine: &Engine, run: &str, yes: bool) -> Result<ExitCode> {
+    use engine::cleanup::{Cleaned, Cleaner};
+    let id = resolve_run(engine.log(), run).await?;
+    let name = run_name(engine.log(), id).await?;
+    let before = engine::view::load_run(engine, id)
+        .await?
+        .and_then(|v| v.cleanup);
+    // One that was interrupted was agreed to already.
+    if before.is_none() {
+        let p = engine.cleanup_preview(id).await?;
+        if cli.json && !yes {
+            print_json(&p)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        if !cli.json {
+            outln!(
+                "Cleaning up {name} deletes {}:",
+                files_words(p.files, p.bytes)
+            )?;
+            let inputs = (p.input_files > 0).then(|| {
+                let what = "its copies of its inputs".to_owned();
+                (what, files_words(p.input_files, p.input_bytes))
+            });
+            let parts = p.parts.iter().map(|part| {
+                let what = format!("{}.{}", part.step, part.output);
+                (what, files_words(part.files, part.bytes))
+            });
+            let lines: Vec<(String, String)> = parts.chain(inputs).collect();
+            let width = lines.iter().map(|(what, _)| what.len()).max().unwrap_or(0);
+            for (what, files) in &lines {
+                outln!("  {what:<width$}  {files}")?;
+            }
+            if p.frees_bytes < p.bytes {
+                outln!(
+                    "That frees {}: other runs or elrio's imported files share the rest.",
+                    human_bytes(p.frees_bytes)
+                )?;
+            }
+            outln!(
+                "Its results, history and logs stay. A later run that reuses {name} runs these steps again."
+            )?;
+            outln!(
+                "{}",
+                if p.in_s3 {
+                    "An install on AWS can get a deleted file back for 7 days. In any other bucket, that depends on the bucket."
+                } else {
+                    "The files are deleted from this computer at once, and can't be got back."
+                }
+            )?;
+        }
+        if !yes && !crate::cloud::confirmed(&format!("cleaning up {name}"))? {
+            outln!("Nothing was deleted.")?;
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
+    let by = Cleaner::Asked {
+        by: Actor::Operator,
+        approved_by: None,
+    };
+    let cleaned = engine.clean_up(id, by).await?;
+    if cli.json {
+        let (files, bytes) = match cleaned {
+            Cleaned::Now { files, bytes } => (files, bytes),
+            Cleaned::Before => (0, 0),
+        };
+        print_json(&serde_json::json!({
+            "run_id": id, "deleted_files": files, "deleted_bytes": bytes
+        }))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    match cleaned {
+        Cleaned::Now { files, bytes } => outln!(
+            "{name} is cleaned up: {} deleted.",
+            files_words(files, bytes)
+        )?,
+        Cleaned::Before => outln!("{name} is cleaned up already.")?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `elrio runs title` and `elrio runs file` (ARCHITECTURE.md §18).
 async fn runs_action(cli: &Cli, action: &crate::RunsAction) -> Result<ExitCode> {
     let engine = open_engine(cli, 1).await?;
     let log = engine.log();
     match action {
+        crate::RunsAction::CleanUp { run, yes } => {
+            return clean_up(cli, &engine, run, *yes).await;
+        }
         crate::RunsAction::SignOff {
             run,
             accept,
@@ -1989,7 +2099,7 @@ async fn projects(
         return print_projects(cli, &list);
     };
     if let Some(s) = server {
-        return project_through(s, action).await;
+        return project_through(cli, s, action).await;
     }
     let engine = open_engine(cli, 1).await?;
     let projects = engine.log().projects();
@@ -2003,6 +2113,19 @@ async fn projects(
         crate::ProjectsAction::Rename { key, name } => {
             projects.rename(key, name, Some(Actor::Operator)).await?;
             outln!("Project {key} is now called {}.", name.trim())?;
+        }
+        crate::ProjectsAction::CleanUp {
+            key,
+            after_days,
+            never,
+        } => {
+            if after_days.is_some() || *never {
+                projects
+                    .set_cleanup(key, *after_days, Actor::Operator)
+                    .await?;
+            }
+            let list = projects.list().await?;
+            print_cleanup(cli, key, &list)?;
         }
         crate::ProjectsAction::Folders { key, action } => {
             if !projects.exists(key).await? {
@@ -2072,7 +2195,11 @@ async fn projects(
 
 /// A project's members or folders, from a server. What changes either never
 /// gets here ([`crate::through::server_for`]).
-async fn project_through(server: &Server, action: &crate::ProjectsAction) -> Result<ExitCode> {
+async fn project_through(
+    cli: &Cli,
+    server: &Server,
+    action: &crate::ProjectsAction,
+) -> Result<ExitCode> {
     match action {
         crate::ProjectsAction::Members { key, action: None } => {
             let path = ["projects", key.as_str(), "members"];
@@ -2082,12 +2209,40 @@ async fn project_through(server: &Server, action: &crate::ProjectsAction) -> Res
             let path = ["projects", key.as_str(), "folders"];
             print_folders(&server.get::<Vec<_>>(&path, &[]).await?)?;
         }
+        crate::ProjectsAction::CleanUp { key, .. } => {
+            let list: Vec<engine::projects::ProjectView> = server.get(&["projects"], &[]).await?;
+            print_cleanup(cli, key, &list)?;
+        }
         _ => bail!(crate::through::only_looks(
             server.address(),
             "elrio projects"
         )),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Whether the runs of the project `key` are cleaned up by themselves.
+fn print_cleanup(
+    cli: &Cli,
+    key: &core_types::project::ProjectKey,
+    list: &[engine::projects::ProjectView],
+) -> Result<()> {
+    let Some(p) = list.iter().find(|p| p.key == *key) else {
+        bail!("there is no project {key}; `elrio projects` lists them");
+    };
+    if cli.json {
+        return print_json(p);
+    }
+    match p.cleanup_after_days {
+        Some(n) => {
+            let days = if n == 1 { "day" } else { "days" };
+            outln!(
+                "{key}'s runs are cleaned up {n} {days} after they succeed, while `elrio serve --allow-launch` runs. Accepted runs stay as they are, and so do those of a pipeline that marks no output as a result."
+            )?;
+        }
+        None => outln!("{key}'s runs are cleaned up only by hand, with `elrio runs clean-up`.")?,
+    }
+    Ok(())
 }
 
 fn print_members(members: &[engine::accounts::Account]) -> Result<()> {
@@ -2117,8 +2272,13 @@ fn print_projects(cli: &Cli, list: &[engine::projects::ProjectView]) -> Result<E
         .unwrap_or(0);
     for p in list {
         let runs = if p.runs == 1 { "run" } else { "runs" };
+        let cleaned = match p.cleanup_after_days {
+            Some(1) => ", cleaned up after 1 day".to_owned(),
+            Some(n) => format!(", cleaned up after {n} days"),
+            None => String::new(),
+        };
         outln!(
-            "{:<kw$}  {:<nw$}  {} {runs}",
+            "{:<kw$}  {:<nw$}  {} {runs}{cleaned}",
             p.key.as_str(),
             p.name,
             p.runs
@@ -2707,7 +2867,16 @@ async fn cat(cli: &Cli, server: Option<&Server>, blob: &str) -> Result<ExitCode>
         return cat_through(s, digest).await;
     }
     let engine = open_engine(cli, 1).await?;
-    let mut reader = engine.store_for(digest).await?.open(&digest).await?;
+    let mut reader = match engine.store_for(digest).await?.open(&digest).await {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(&run) = engine.cleaned_up_with(digest).await?.first() {
+                let name = run_name(engine.log(), run).await?;
+                bail!("{digest} was deleted when {name} was cleaned up");
+            }
+            return Err(e.into());
+        }
+    };
     let mut stdout = tokio::io::stdout();
     let copied = async {
         tokio::io::copy(&mut reader, &mut stdout).await?;

@@ -17,6 +17,7 @@ pub const KINDS: &[&str] = &[
     "run_titled",
     "run_signed_off",
     "run_stop_asked",
+    "run_cleanup_started",
 ];
 
 /// What people and agents did to a run, newest first
@@ -69,6 +70,13 @@ pub enum What {
         verdict: Verdict,
     },
     StopAsked,
+    /// Its intermediate files were deleted, by a person or, with
+    /// `after_days`, by its project's setting.
+    CleanedUp {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_days: Option<u32>,
+        bytes: u64,
+    },
 }
 
 /// The deeds among a run's events, newest first. `sees` says whether the
@@ -97,6 +105,13 @@ pub fn deeds(events: Vec<LoggedEvent>, sees: impl Fn(&ProjectKey) -> bool) -> Ve
             Event::RunTitled { title, by } => (by, None, What::Titled { title }),
             Event::RunSignedOff { verdict, by, .. } => (by, None, What::SignedOff { verdict }),
             Event::RunStopAsked { by, approved_by } => (Some(by), approved_by, What::StopAsked),
+            Event::RunCleanupStarted {
+                by,
+                approved_by,
+                after_days,
+                bytes,
+                ..
+            } => (by, approved_by, What::CleanedUp { after_days, bytes }),
             _ => return None,
         };
         Some(Deed {

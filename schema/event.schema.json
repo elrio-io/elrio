@@ -250,6 +250,20 @@
             "plan_hash": {
               "$ref": "#/$defs/Digest"
             },
+            "results": {
+              "description": "The outputs that the pipeline marks as results, by step\n(ARCHITECTURE.md §16.9). Absent when it marks none, and in older\nhistories.",
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]{0,63}$": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Name"
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
             "reuse": {
               "description": "The run's reuse plan, if it reuses results from an earlier run\n(ARCHITECTURE.md §16.5). Absent in older histories.",
               "anyOf": [
@@ -969,6 +983,93 @@
           "required": [
             "type",
             "by"
+          ]
+        },
+        {
+          "description": "The run's intermediate files are being deleted (ARCHITECTURE.md\n§16.9): from here on they count as gone, even if the deleting is\ninterrupted. Not a state transition.",
+          "type": "object",
+          "properties": {
+            "after_days": {
+              "description": "The project's setting, when that did it: this many days after the\nrun succeeded.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "approved_by": {
+              "description": "Who agreed, when an agent asked.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Actor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "by": {
+              "description": "Who asked. Absent when the project's setting did it.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Actor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "bytes": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "files": {
+              "description": "How many files, the run's copies of its inputs included.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "outputs": {
+              "description": "The outputs whose files are deleted, by task.",
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]{0,63}(\\[[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}(,[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63})*\\])?$": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/Name"
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "run_cleanup_started"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "outputs",
+            "files",
+            "bytes"
+          ]
+        },
+        {
+          "description": "Every file that `RunCleanupStarted` named is gone.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "run_cleaned_up"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
           ]
         },
         {
