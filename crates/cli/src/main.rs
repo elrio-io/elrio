@@ -27,6 +27,7 @@ mod serve_ui;
 mod sign_in;
 mod store;
 mod this_machine;
+mod through;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -70,6 +71,11 @@ struct Cli {
     /// Container runtime for container steps: auto (docker, then podman), docker, podman or none.
     #[arg(long, global = true, env = "ELRIO_RUNTIME", default_value = "auto")]
     runtime: String,
+    /// Look at the runs of this `elrio serve`, such as
+    /// https://elrio.example.com, instead of this computer's, signed in as
+    /// `elrio login` left it. `ELRIO_API` sets it for every such command.
+    #[arg(long, global = true, value_name = "ADDRESS")]
+    api: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -375,9 +381,9 @@ enum Command {
     },
     /// Sign this command line in to a server with logins, through your
     /// browser, or connect an agent with `--agent`. The key is kept in the
-    /// Keychain (or a file only you can read). The command line reads
-    /// as you, in `--api` commands, and what it changes waits for your click
-    /// in the browser; an agent acts for you, through `elrio mcp`.
+    /// Keychain (or a file only you can read). The command line then looks at
+    /// the server as you, with `--api`, and adds a pipeline version after your
+    /// click in the browser; an agent acts for you, through `elrio mcp`.
     Login {
         /// The server's address, such as https://elrio.example.com.
         address: String,
@@ -475,7 +481,7 @@ enum PipelinesAction {
         api: Option<String>,
         /// With `--api`, on a server with logins: print the page where you
         /// approve it instead of opening a browser.
-        #[arg(long, requires = "api")]
+        #[arg(long)]
         no_browser: bool,
         /// The pipeline's code, if this is its first version and it is not
         /// in the catalogue yet. Suggested from the name when not given.

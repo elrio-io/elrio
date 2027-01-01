@@ -2728,6 +2728,90 @@ async fn the_command_line_adds_a_version_once_its_person_approves_it_in_the_brow
     assert!(saved.get(&server.base).is_none(), "{saved}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_with_only_a_login_sees_what_its_person_may_see() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    // The server's own runs start there, whatever its settings name.
+    let elsewhere = [("ELRIO_API", "http://127.0.0.1:1")];
+    let server = sb.serve_with_logins_and(&sign_in, &[], &elsewhere);
+    let sam = log_in(&server, "sam@example.com").await;
+    let (status, started) = start_run(&server, &sam).await;
+    assert_eq!(status, StatusCode::CREATED, "{started}");
+    let run = started["run_id"].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !sb.elrio(&["watch", &run]).status.success() {
+        assert!(Instant::now() < deadline, "the run did not succeed");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    sb.ok(&["runs", "file", "COUNT-1", "--project", "ATLAS"]);
+
+    let empty = tempfile::tempdir().unwrap();
+    let laptop = |config: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_elrio"))
+            .args(["--db", "postgres://nobody@127.0.0.1:1/none"])
+            .args(args)
+            .current_dir(empty.path())
+            .env("HOME", empty.path())
+            .env("ELRIO_API", &server.base)
+            .env("XDG_CONFIG_HOME", config)
+            .env("ELRIO_KEY_STORE", "file")
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    let sign_in_first = format!("run `elrio login {}`", server.base);
+    let (code, _, said) = laptop(empty.path(), &["runs"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains(&sign_in_first), "{said}");
+
+    // Lee is no member of ATLAS, so its run does not seem to exist.
+    let lee = log_in(&server, "lee@example.com").await;
+    let config = command_line_as(&server, &lee).await;
+    assert_eq!(
+        laptop(config.path(), &["runs"]),
+        (Some(0), String::new(), String::new())
+    );
+    assert_eq!(laptop(config.path(), &["projects"]).1, "");
+    for args in [
+        &["status", "--run", "COUNT-1"][..],
+        &["watch", "COUNT-1"],
+        &["logs", "report", "--run", "COUNT-1"],
+        &["compare", "COUNT-1", "COUNT-1"],
+    ] {
+        let (code, shown, said) = laptop(config.path(), args);
+        assert_eq!((code, shown.as_str()), (Some(2), ""), "{args:?}");
+        assert!(said.contains("no run COUNT-1"), "{args:?}: {said}");
+    }
+    sb.ok(&["projects", "members", "ATLAS", "add", "lee@example.com"]);
+    let (_, shown, said) = laptop(config.path(), &["runs"]);
+    assert!(shown.starts_with("COUNT-1 "), "{shown}{said}");
+    let (code, shown, _) = laptop(config.path(), &["watch", "COUNT-1"]);
+    assert_eq!(code, Some(0));
+    assert!(shown.ends_with("Succeeded\n"), "{shown}");
+
+    // Nearly over, then over: it says how to get another login.
+    let ends = |ms: i64| {
+        testkit::sql(
+            &sb.db,
+            &format!(
+                "UPDATE elrio_agent_keys SET expires_ms = extract(epoch FROM now()) * 1000 + {ms}"
+            ),
+        );
+    };
+    ends(60_000);
+    let (code, _, said) = laptop(config.path(), &["runs"]);
+    assert_eq!(code, Some(0));
+    assert!(said.contains("this command line's login ends on"), "{said}");
+    assert_eq!(said.lines().count(), 1, "once: {said}");
+    ends(-1000);
+    let (code, _, said) = laptop(config.path(), &["runs"]);
+    assert_eq!(code, Some(2));
+    assert!(said.contains(&sign_in_first), "{said}");
+    assert!(!said.contains("--agent"), "{said}");
+}
+
 /// Starts `elrio pipelines add count 2.0 --api` with the key in `config`,
 /// and returns it once it waits, with the request it waits for.
 #[allow(clippy::zombie_processes)] // the caller waits for it

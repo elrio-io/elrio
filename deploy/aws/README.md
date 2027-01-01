@@ -151,6 +151,21 @@ You have to be an admin of the install. It shows which version you are moving to
 changes in AWS, and which runs are going, and then asks. Usually the pages are away for
 about ten seconds.
 
+Read the preview before you confirm. Each line gives the AWS resource type and its
+name in the stack. `[+]` adds a resource, `[-]` removes one, `[~]` updates one and
+`[!]` replaces one. If AWS hasn't settled whether an update will replace a resource,
+look for `may replace`. For example, elrio waits for active runs to finish even if
+replacing the server is only a possibility. New runs wait until the upgrade finishes.
+
+When the bucket first starts keeping deleted and replaced files, elrio waits for
+active runs to finish and holds new runs while S3 takes 15 minutes to enable
+versioning. Later upgrades skip that wait if versioning is already enabled.
+
+Check lines marked `[review access]` for changes to permissions or firewall rules.
+The preview shows selected values such as ports, address ranges and security group IDs when AWS supplies
+them. It hides scripts, policy documents and other potentially sensitive values.
+A review flag alone doesn't tell you whether access will expand.
+
 Runs that are going carry on, and finish on the version they started with. If a run
 changed version halfway, you couldn't say which version made its results.
 

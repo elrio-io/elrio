@@ -39,6 +39,9 @@ because 0.3.0 and older can't read the result:
 the input used to get the old one. elrio says which input it is. Give the new file for both,
 or have the step read [the whole samplesheet](write-a-pipeline.md#common-problems-with-scripts).
 
+**Rename a pipeline's input or samplesheet if it is called `api`.** A pipeline with that name
+in it no longer starts, because `--api` is now an option of every command.
+
 ## From 0.2.4 or older
 
 On a server with logins, elrio now refuses a pipeline that has a step without a container, or
