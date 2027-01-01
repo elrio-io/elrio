@@ -1901,12 +1901,13 @@ fn a_launch_with_a_large_image_is_given_time_to_start() {
     let args = ["--runtime", "docker", "serve", "--listen", "127.0.0.1:0"];
     let mut serve = sb.cmd(&args);
     let server = Server::start(serve.arg("--allow-launch").env("PATH", path));
-    let p = server
-        .post(
-            "/api/v1/launches/preview",
-            &json!({ "pipeline": "large", "options": { "words": sb.abs("data/words.txt") } }),
-        )
-        .json();
+    let previewed = server.post(
+        "/api/v1/launches/preview",
+        &json!({ "pipeline": "large", "options": { "words": sb.abs("data/words.txt") } }),
+    );
+    // It asks Docker Hub for the image, which can refuse.
+    assert_eq!(previewed.status, 200, "{}", previewed.error());
+    let p = previewed.json();
     let asked = Instant::now();
     let a = server.post("/api/v1/runs", &json!({ "preview": p["preview"] }));
     assert_eq!(a.status, 201, "{}", a.error());
