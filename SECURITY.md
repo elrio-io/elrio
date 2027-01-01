@@ -19,8 +19,12 @@ Please test only on your own copy of elrio, never on someone else's.
 ## What to know before you put elrio on the internet
 
 elrio has not had an independent security review yet. Until it has, let only
-the internet addresses you list reach your server, which is how `elrio cloud`
-sets it up, and require logins.
+the internet addresses you list reach your server, and require logins.
+
+If you can't use a list, `elrio cloud` on AWS can open the address to everyone
+who signs in. AWS's own load balancer then checks the sign-in, with an
+authenticator app, before a request reaches elrio. So someone without an
+account can't try out faults in elrio itself.
 
 ## Which versions get fixes
 

@@ -46,6 +46,16 @@ pub const CLIENT_SECRET: &str = "not-a-real-secret";
 
 const KEY: &str = include_str!("sign_in_key.pem");
 
+/// The client id of a laptop's own sign-in, which has no secret.
+pub const COMMAND_LINE_CLIENT: &str = "elrio-command-line";
+
+/// Whether an access token is one that the stand-in gave a laptop, as a load
+/// balancer in front of elrio checks: anything else, such as the one it gives
+/// elrio itself, is not.
+pub fn lets_a_laptop_in(access_token: &str) -> bool {
+    access_token.starts_with("stand-in.laptop.")
+}
+
 /// A running stand-in service.
 #[derive(Debug, Clone)]
 pub struct SignIn {
@@ -241,8 +251,13 @@ async fn approve(State(s): St, Query(a): Query<Approve>) -> Response {
 
 #[derive(Debug, Deserialize)]
 struct TokenForm {
+    #[serde(default)]
     code: String,
+    #[serde(default)]
     redirect_uri: String,
+    /// For a new access token: what `/token` gave with the first.
+    #[serde(default)]
+    refresh_token: Option<String>,
     #[serde(default)]
     code_verifier: Option<String>,
 }
@@ -256,6 +271,23 @@ fn refuse(error: &str) -> Response {
 }
 
 async fn token(State(s): St, headers: HeaderMap, Form(f): Form<TokenForm>) -> Response {
+    let laptop = || {
+        let mut n = s.next.lock().expect("lock");
+        *n += 1;
+        format!("stand-in.laptop.{n}")
+    };
+    if let Some(t) = &f.refresh_token {
+        return if t == "stand-in-refresh" {
+            Json(serde_json::json!({
+                "access_token": laptop(),
+                "token_type": "bearer",
+                "expires_in": 300,
+            }))
+            .into_response()
+        } else {
+            refuse("invalid_grant")
+        };
+    }
     let Some(grant) = s.codes.lock().expect("lock").remove(&f.code) else {
         return refuse("invalid_grant");
     };
@@ -277,6 +309,15 @@ async fn token(State(s): St, headers: HeaderMap, Form(f): Form<TokenForm>) -> Re
     // The client authenticates with its id and secret.
     if !headers.contains_key(header::AUTHORIZATION) && a.request.client_id.is_none() {
         return refuse("invalid_client");
+    }
+    if a.request.client_id.as_deref() == Some(COMMAND_LINE_CLIENT) {
+        return Json(serde_json::json!({
+            "access_token": laptop(),
+            "refresh_token": "stand-in-refresh",
+            "token_type": "bearer",
+            "expires_in": 300,
+        }))
+        .into_response();
     }
     let now = chrono::Utc::now();
     let microsoft = a.edov.as_deref() == Some("on");

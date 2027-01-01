@@ -73,6 +73,113 @@ test("only the listed addresses reach the load balancer", () => {
   assert.ok(template().Transform === "AWS::LanguageExtensions", "AWS expands Fn::ForEach");
 });
 
+type Action = { Type: string; Order?: number; [config: string]: unknown };
+type RuleProperties = { Priority: number; Conditions: unknown[]; Actions: Action[] };
+
+/** The https listener's default actions: open to anywhere, and with a list. */
+function byDefault(): { anywhere: Action[]; list: Action[] } {
+  const listeners = Object.values(resources()).filter((r) => r.Type === "AWS::ElasticLoadBalancingV2::Listener");
+  const https = listeners.map((l) => l.Properties as unknown as { Port: number; DefaultActions: { "Fn::If": [string, Action[], Action[]] } }).find((l) => l.Port === 443);
+  const [condition, anywhere, list] = https!.DefaultActions["Fn::If"];
+  assert.equal(condition, "Anywhere");
+  return { anywhere, list };
+}
+
+test("open to anywhere, every request is checked by AWS before it reaches elrio", () => {
+  const conditions = template().Conditions as Record<string, unknown>;
+  assert.equal(text(conditions.Anywhere), text({ "Fn::Equals": [{ "Fn::Join": [",", { Ref: "AllowFrom" }] }, "0.0.0.0/0"] }));
+  assert.equal(text(conditions.Checking), text({ "Fn::And": [{ Condition: "Serving" }, { Condition: "Anywhere" }] }));
+  const rules = Object.values(resources()).filter((r) => r.Type === "AWS::ElasticLoadBalancingV2::ListenerRule");
+  assert.deepEqual(rules.map((r) => r.Condition), ["Checking", "Checking"]);
+  const sorted = rules.map((r) => r.Properties as unknown as RuleProperties).sort((a, b) => a.Priority - b.Priority);
+  for (const actions of [...sorted.map((r) => r.Actions), byDefault().anywhere]) {
+    assert.equal(actions.length, 2);
+    assert.match(actions[0].Type, /^(jwt-validation|authenticate-cognito)$/);
+    assert.equal(actions[1].Type, "forward");
+    assert.ok(actions[0].Order! < actions[1].Order!, "checked first");
+  }
+  // A page signs in again; what a page asks for in the background cannot.
+  assert.match(text(byDefault().anywhere), /"OnUnauthenticatedRequest":"authenticate"/);
+  assert.match(text(sorted[1].Conditions), /\/api\/\*/);
+  assert.match(text(sorted[1].Actions), /"OnUnauthenticatedRequest":"deny"/);
+  // The command line and agents: only an access token of their own client.
+  assert.match(text(sorted[0].Conditions), /"HttpHeaderName":"Authorization","Values":\["Bearer \*"\]/);
+  const jwt = sorted[0].Actions[0].JwtValidationConfig as { AdditionalClaims: { Name: string; Values: unknown[] }[] };
+  assert.deepEqual(jwt.AdditionalClaims.map((c) => c.Name), ["token_use", "client_id"]);
+  assert.deepEqual(jwt.AdditionalClaims[0].Values, ["access"]);
+  assert.match(text(jwt.AdditionalClaims[1].Values), /UsersCommandLine/);
+  const { Issuer, JwksEndpoint } = jwt as unknown as { Issuer: unknown; JwksEndpoint: unknown };
+  const issuer = ["https://cognito-idp.", { Ref: "AWS::Region" }, ".amazonaws.com/", { Ref: "Users0A0EEA89" }];
+  assert.deepEqual(Issuer, { "Fn::Join": ["", issuer] });
+  assert.deepEqual(JwksEndpoint, { "Fn::Join": ["", [...issuer, "/.well-known/jwks.json"]] });
+  // Browsers: the load balancer's own client, which has a secret.
+  for (const actions of [sorted[1].Actions, byDefault().anywhere]) {
+    const config = actions[0].AuthenticateCognitoConfig as { UserPoolClientId: { Ref: string }; UserPoolDomain: unknown };
+    assert.match(config.UserPoolClientId.Ref, /^UsersLoadBalancer/);
+    assert.match(text(config.UserPoolDomain), /UsersDomain/);
+    const client = resources()[config.UserPoolClientId.Ref].Properties as Record<string, unknown>;
+    assert.equal(client.GenerateSecret, true);
+    assert.match(text(client.CallbackURLs), /\/oauth2\/idpresponse/);
+  }
+});
+
+test("with a list of addresses, the load balancer passes requests on as before", () => {
+  assert.deepEqual(byDefault().list.map((a) => a.Type), ["forward"]);
+  // The listener keeps its name: another would be a second one on port 443, which AWS refuses.
+  assert.ok(resources().AddressLbHttps1652EDD1);
+});
+
+test("the checks are there before the load balancer is opened to anywhere", () => {
+  const each = resources()["Fn::ForEach::AllowedAddresses"] as unknown as [string, unknown, Record<string, { Metadata: { After: unknown } }>];
+  for (const rule of Object.values(each[2])) {
+    assert.deepEqual(rule.Metadata.After, {
+      Listener: { "Fn::If": ["Serving", { Ref: "AddressLbHttps1652EDD1" }, ""] },
+      Agents: { "Fn::If": ["Checking", { Ref: "AgentsSignIn" }, ""] },
+      Api: { "Fn::If": ["Checking", { Ref: "ApiSignIn" }, ""] },
+    });
+  }
+  // And the checks can reach Cognito by then.
+  const all = resources() as Record<string, Resource & { DependsOn?: string[]; Properties: Record<string, unknown> }>;
+  assert.deepEqual(all.AgentsSignIn.DependsOn, ["ToCognito"]);
+  assert.deepEqual(all.ApiSignIn.DependsOn, ["ToCognito"]);
+  const { Condition, Properties: out } = all.ToCognito;
+  assert.deepEqual([Condition, out.CidrIp, out.IpProtocol, out.FromPort, out.ToPort], ["Checking", "0.0.0.0/0", "tcp", 443, 443]);
+  assert.match(text(out.GroupId), /AddressSg/);
+});
+
+test("nothing depends on a resource that is not there, which AWS would not make either", () => {
+  const conditions = template().Conditions as Record<string, unknown>;
+  type Ways = Record<string, boolean>;
+  const holds = (c: unknown, way: Ways): boolean => {
+    const [[kind, of]] = Object.entries(c as Record<string, unknown>);
+    if (kind === "Condition") return (of as string) in way ? way[of as string] : holds(conditions[of as string], way);
+    if (kind === "Fn::And") return (of as unknown[]).every((x) => holds(x, way));
+    throw new Error(`${text(c)} is not understood here`);
+  };
+  const all = resources();
+  const loop = all["Fn::ForEach::AllowedAddresses"] as unknown as [string, unknown, Record<string, Resource>];
+  const each = Object.entries({ ...all, ...loop[2] }) as [string, Resource & { DependsOn?: string | string[] }][];
+  let checked = 0;
+  for (let n = 0; n < 8; n++) {
+    const way = { HasAddress: !!(n & 1), IsRunning: !!(n & 2), Anywhere: !!(n & 4) };
+    const made = (r: Resource) => !r.Condition || holds({ Condition: r.Condition }, way);
+    for (const [id, r] of each) {
+      if (id.startsWith("Fn::") || !made(r)) continue;
+      for (const needs of [r.DependsOn ?? []].flat()) {
+        assert.ok(made(all[needs]), `${id} depends on ${needs}, which is not there with ${text(way)}`);
+        checked += 1;
+      }
+    }
+  }
+  assert.ok(checked > 8);
+});
+
+test("open to anywhere, everyone needs an authenticator app", () => {
+  const pool = Object.values(resources()).find((r) => r.Type === "AWS::Cognito::UserPool")!.Properties as Record<string, unknown>;
+  assert.deepEqual(pool.MfaConfiguration, { "Fn::If": ["Anywhere", "ON", "OFF"] });
+  assert.deepEqual(pool.EnabledMfas, { "Fn::If": ["Anywhere", ["SOFTWARE_TOKEN_MFA"], { Ref: "AWS::NoValue" }] });
+});
+
 test("no loop shares a name with anything else in the template, which AWS refuses", () => {
   // AWS refused the template on 2026-12-21 for a loop named AllowFrom, like
   // a setting, then for one named Address, like an output; synth alone

@@ -55,6 +55,51 @@ open your sign-in page:
 elrio cloud allow --remove 203.0.113.7
 ```
 
+## Let people sign in from anywhere
+
+If people's addresses change often, you can drop the list. AWS then asks everyone for a
+password and a code from an authenticator app before they reach elrio:
+
+```sh
+elrio cloud upgrade --allow-from anywhere
+```
+
+This also moves elrio to the newest release. Your network and your files stay as they are.
+Afterwards, each person:
+
+1. opens elrio and signs in. AWS shows a code to scan with an authenticator app, such as
+   Google Authenticator or 1Password. AWS says that it may let a new person in without the
+   app the first time, so make sure that only they can read their invite email,
+2. runs `elrio login` again on each computer, and
+   [for each AI agent](ai-agent.md#connect-it), because older logins no longer get in.
+
+Programs that have only a key in `ELRIO_KEY` can't get in from then on. If you need them,
+keep the list.
+
+To go back to a list, give the addresses:
+
+```sh
+elrio cloud allow 203.0.113.7
+```
+
+Like any `elrio cloud allow`, this needs only your AWS login, so it also works if nobody can
+sign in to elrio. AWS stops asking for the app some minutes before it closes the other
+addresses. Until then, a password is enough from anywhere.
+
+### If someone loses their authenticator app
+
+elrio has no button for this yet. Someone with admin rights in the AWS account can reset it.
+The `elrio-install` role isn't enough. In the CloudFormation console, open the install and copy
+`UserPoolId` from its **Outputs**. Then run this with the person's email address:
+
+```sh
+aws cognito-idp admin-delete-software-token --region us-east-1 \
+  --user-pool-id us-east-1_EXAMPLE --username ada@example.com
+```
+
+AWS asks them to set up an app again at their next sign-in. They keep their password, their
+role and their projects.
+
 ## Upgrade
 
 First [update elrio on your own computer](update.md), and read there whether the new release

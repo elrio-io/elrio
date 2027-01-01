@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,185 @@ const WAIT: Duration = Duration::from_secs(10 * 60);
 pub struct Saved {
     pub agent: String,
     pub key: String,
+    /// Where something in front of the server checks sign-ins too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<FrontLogin>,
+}
+
+/// The header an elrio key travels in when `Authorization` holds the access
+/// token that the load balancer in front checks.
+pub const KEY_HEADER: &str = "elrio-key";
+
+/// This computer's own sign-in at the service that the load balancer in front
+/// of elrio trusts (ARCHITECTURE.md §19): what gets a new access token, each of
+/// which lasts minutes.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct FrontLogin {
+    token_url: String,
+    client: String,
+    refresh: String,
+}
+
+impl std::fmt::Debug for FrontLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FrontLogin")
+            .field("token_url", &self.token_url)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The sign-in service's answer to a code or a refresh token.
+#[derive(Deserialize)]
+struct Tokens {
+    access_token: String,
+    /// Only the answer to a code has one.
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    expires_in: u64,
+}
+
+/// The access tokens this process has, by refresh token, and until when each
+/// is used: a minute before it ends.
+static ACCESS: tokio::sync::Mutex<BTreeMap<String, (String, Instant)>> =
+    tokio::sync::Mutex::const_new(BTreeMap::new());
+
+impl FrontLogin {
+    /// The request with an access token. Without one, such as once the person
+    /// was removed, it goes as it is, and what stands in front refuses it.
+    pub async fn pass(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match self.access().await {
+            Ok(token) => req.bearer_auth(token),
+            Err(e) => {
+                tracing::warn!(error = format!("{e:#}"), "could not renew this sign-in");
+                req
+            }
+        }
+    }
+
+    async fn access(&self) -> Result<String> {
+        let mut all = ACCESS.lock().await;
+        if let Some((token, until)) = all.get(&self.refresh)
+            && Instant::now() < *until
+        {
+            return Ok(token.clone());
+        }
+        let got = tokens(
+            &self.token_url,
+            &[
+                ("grant_type", "refresh_token"),
+                ("client_id", &self.client),
+                ("refresh_token", &self.refresh),
+            ],
+        )
+        .await?;
+        let until = Instant::now() + Duration::from_secs(got.expires_in.saturating_sub(60));
+        all.insert(self.refresh.clone(), (got.access_token.clone(), until));
+        Ok(got.access_token)
+    }
+}
+
+async fn tokens(url: &str, form: &[(&str, &str)]) -> Result<Tokens> {
+    // Encoded as an address's query is, which is how a form is sent.
+    let body = reqwest::Url::parse_with_params("http://form.invalid", form)?
+        .query()
+        .unwrap_or_default()
+        .to_owned();
+    let res = reqwest::Client::new()
+        .post(url)
+        .timeout(Duration::from_secs(30))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(body)
+        .send()
+        .await
+        .with_context(|| format!("reaching the sign-in service at {url}"))?;
+    let status = res.status();
+    if !status.is_success() {
+        let body: serde_json::Value = res.json().await.unwrap_or_default();
+        let why = body["error"].as_str().unwrap_or("no reason given");
+        bail!("the sign-in service answered {status}: {why}");
+    }
+    res.json()
+        .await
+        .context("the sign-in service's answer was not understood")
+}
+
+/// A sign-in of this computer's own at the service, on its way through the
+/// person's browser, which is signed in there already.
+struct FrontFlow {
+    /// The service's page to send the browser to.
+    page: String,
+    token_url: String,
+    client: String,
+    redirect: String,
+    state: String,
+    verifier: String,
+}
+
+impl FrontFlow {
+    async fn start(issuer: &str, client: &str, port: u16) -> Result<Self> {
+        let issuer = issuer.trim_end_matches('/');
+        // Its tokens travel to it, so only over HTTPS, but for a test's own.
+        if !issuer.starts_with("https://") && !issuer.starts_with("http://127.0.0.1:") {
+            bail!("the sign-in service {issuer} is not reached over https");
+        }
+        let about: serde_json::Value = reqwest::Client::new()
+            .get(format!("{issuer}/.well-known/openid-configuration"))
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .with_context(|| format!("reaching the sign-in service at {issuer}"))?
+            .error_for_status()?
+            .json()
+            .await?;
+        let named = |k: &str| {
+            about[k]
+                .as_str()
+                .map(str::to_owned)
+                .with_context(|| format!("the sign-in service {issuer} names no {k}"))
+        };
+        let (challenge, verifier) = openidconnect::PkceCodeChallenge::new_random_sha256();
+        let state = random_hex()?;
+        let redirect = format!("http://127.0.0.1:{port}/signed-in");
+        let mut page = reqwest::Url::parse(&named("authorization_endpoint")?)?;
+        page.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", client)
+            .append_pair("redirect_uri", &redirect)
+            .append_pair("scope", "openid")
+            .append_pair("state", &state)
+            .append_pair("code_challenge", challenge.as_str())
+            .append_pair("code_challenge_method", "S256");
+        Ok(Self {
+            page: page.into(),
+            token_url: named("token_endpoint")?,
+            client: client.to_owned(),
+            redirect,
+            state,
+            verifier: verifier.secret().clone(),
+        })
+    }
+
+    async fn finish(self, code: &str) -> Result<FrontLogin> {
+        let got = tokens(
+            &self.token_url,
+            &[
+                ("grant_type", "authorization_code"),
+                ("client_id", &self.client),
+                ("code", code),
+                ("redirect_uri", &self.redirect),
+                ("code_verifier", &self.verifier),
+            ],
+        )
+        .await?;
+        Ok(FrontLogin {
+            token_url: self.token_url,
+            client: self.client,
+            refresh: got
+                .refresh_token
+                .context("the sign-in service gave nothing to renew this sign-in with")?,
+        })
+    }
 }
 
 /// The name keys are kept under in the operating system's keychain; each
@@ -141,8 +320,8 @@ pub fn saved(address: &str, agent: Option<&str>) -> Option<Saved> {
 }
 
 /// The command line's own key that `elrio login` saved for this server.
-pub fn command_line_key(address: &str) -> Option<String> {
-    saved_in(&command_line_slot(address)).map(|s| s.key)
+fn command_line_key(address: &str) -> Option<Saved> {
+    saved_in(&command_line_slot(address))
 }
 
 fn saved_in(slot: &str) -> Option<Saved> {
@@ -243,14 +422,16 @@ pub fn open_browser(url: &str) {
 /// What the browser brought back to the laptop.
 enum Answer {
     /// The code, and the browser's connection, kept open until the key is
-    /// collected so that its tab can say how it went.
-    Code(String, TcpStream),
+    /// collected so that its tab can say how it went. Also the issuer and
+    /// client of the service to sign in at first, if something in front of
+    /// the server asks for that.
+    Code(String, TcpStream, Option<(String, String)>),
     Cancelled,
 }
 
 /// Answers one request to the laptop's port: `Some` once the browser has
-/// brought this login's answer, `None` for anything else.
-async fn answer(mut stream: TcpStream, state: &str) -> Result<Option<Answer>> {
+/// brought this login's answer to `path`, `None` for anything else.
+async fn answer(mut stream: TcpStream, path: &str, state: &str) -> Result<Option<Answer>> {
     let mut buf = vec![0u8; 8192];
     let mut len = 0;
     while len < buf.len() {
@@ -275,7 +456,7 @@ async fn answer(mut stream: TcpStream, state: &str) -> Result<Option<Answer>> {
         .as_ref()
         .map(|u| u.query_pairs().into_owned().collect())
         .unwrap_or_default();
-    let ours = url.as_ref().is_some_and(|u| u.path() == "/done")
+    let ours = url.as_ref().is_some_and(|u| u.path() == path)
         && pairs.get("state").map(String::as_str) == Some(state);
     if !ours {
         let text = "This is not the answer elrio login is waiting for.";
@@ -283,7 +464,11 @@ async fn answer(mut stream: TcpStream, state: &str) -> Result<Option<Answer>> {
         return Ok(None);
     }
     if let Some(code) = pairs.get("code") {
-        return Ok(Some(Answer::Code(code.to_owned(), stream)));
+        let front = pairs
+            .get("issuer")
+            .cloned()
+            .zip(pairs.get("client").cloned());
+        return Ok(Some(Answer::Code(code.to_owned(), stream, front)));
     }
     let text = "Cancelled: no key was made. You can close this tab.";
     respond(&mut stream, "200 OK", text).await;
@@ -343,24 +528,24 @@ pub async fn login(address: &str, agent: Option<&str>, browser: bool) -> Result<
     if browser {
         open_browser(page.as_str());
     }
-    let got = tokio::time::timeout(WAIT, async {
-        loop {
-            let (stream, _) = listener.accept().await?;
-            if let Some(a) = answer(stream, &state).await? {
-                return anyhow::Ok(a);
-            }
-        }
-    })
-    .await
-    .map_err(|_| anyhow::anyhow!("nobody allowed it in the browser within 10 minutes"))??;
-    let (code, mut stream) = match got {
-        Answer::Code(c, s) => (c, s),
+    let (code, mut stream, front) = match brought(&listener, "/done", &state).await? {
+        Answer::Code(c, s, f) => (c, s, f),
         Answer::Cancelled => {
             eprintln!("error: cancelled in the browser, so no key was made");
             return Ok(ExitCode::FAILURE);
         }
     };
-    let collected = collect(&address, &code, &verifier).await;
+    let mut passes = None;
+    if let Some((issuer, client)) = front {
+        match sign_in_in_front(&listener, stream, port, &issuer, &client).await? {
+            Some((login, s)) => (passes, stream) = (Some(login), s),
+            None => {
+                eprintln!("error: cancelled in the browser, so no key was made");
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+    }
+    let collected = collect(&address, &code, &verifier, passes.as_ref()).await;
     let text = match (&collected, agent) {
         (Ok(_), Some(a)) => format!("{a} is connected. You can close this tab."),
         (Ok(_), None) => "Your command line is signed in. You can close this tab.".to_owned(),
@@ -368,11 +553,12 @@ pub async fn login(address: &str, agent: Option<&str>, browser: bool) -> Result<
     };
     respond(&mut stream, "200 OK", &text).await;
     let made = collected?;
-    let token = made.token.clone();
     let key = Saved {
         agent: made.key.agent.clone(),
         key: made.token,
+        front: passes,
     };
+    let key_to_ask = key.clone();
     let kept = match agent {
         None => keep(&command_line_slot(&address), key)?,
         Some(_) => {
@@ -390,7 +576,7 @@ pub async fn login(address: &str, agent: Option<&str>, browser: bool) -> Result<
         Kept::File(f) => format!("{}, which only you can read", f.display()),
     };
     if agent.is_none() {
-        let name = whose(&address, &token)
+        let name = whose(&address, &key_to_ask)
             .await
             .unwrap_or_else(|_| "you".into());
         eprintln!(
@@ -415,11 +601,69 @@ pub async fn login(address: &str, agent: Option<&str>, browser: bool) -> Result<
     Ok(ExitCode::SUCCESS)
 }
 
+/// Waits for the browser to bring this login's answer to `path`.
+async fn brought(listener: &TcpListener, path: &str, state: &str) -> Result<Answer> {
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let (stream, _) = listener.accept().await?;
+            if let Some(a) = answer(stream, path, state).await? {
+                return anyhow::Ok(a);
+            }
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("nobody allowed it in the browser within 10 minutes"))?
+}
+
+/// Signs this computer in at the service that what stands in front of the
+/// server trusts, by sending the browser on from `stream`. The person signed
+/// in there a moment ago, so they see nothing of it. None if they cancelled.
+async fn sign_in_in_front(
+    listener: &TcpListener,
+    mut stream: TcpStream,
+    port: u16,
+    issuer: &str,
+    client: &str,
+) -> Result<Option<(FrontLogin, TcpStream)>> {
+    let flow = match FrontFlow::start(issuer, client, port).await {
+        Ok(f) => f,
+        Err(e) => {
+            respond(&mut stream, "200 OK", &format!("Not connected: {e:#}")).await;
+            return Err(e);
+        }
+    };
+    let on = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        flow.page
+    );
+    stream.write_all(on.as_bytes()).await?;
+    let _ = stream.shutdown().await;
+    let state = flow.state.clone();
+    match brought(listener, "/signed-in", &state).await? {
+        Answer::Cancelled => Ok(None),
+        Answer::Code(code, mut stream, _) => match flow.finish(&code).await {
+            Ok(login) => Ok(Some((login, stream))),
+            Err(e) => {
+                respond(&mut stream, "200 OK", &format!("Not connected: {e:#}")).await;
+                Err(e)
+            }
+        },
+    }
+}
+
+/// A request with a key, and with what gets it past what stands in front.
+async fn with_key(req: reqwest::RequestBuilder, key: &Saved) -> reqwest::RequestBuilder {
+    match &key.front {
+        Some(f) => f.pass(req).await.header(KEY_HEADER, &key.key),
+        None => req.bearer_auth(&key.key),
+    }
+}
+
 /// The name of the person a key acts as.
-async fn whose(address: &str, token: &str) -> Result<String> {
-    let p: engine::launch::Permissions = reqwest::Client::new()
-        .get(format!("{address}/api/v1/permissions"))
-        .bearer_auth(token)
+async fn whose(address: &str, key: &Saved) -> Result<String> {
+    let req = reqwest::Client::new().get(format!("{address}/api/v1/permissions"));
+    let p: engine::launch::Permissions = with_key(req, key)
+        .await
         .send()
         .await?
         .error_for_status()?
@@ -432,16 +676,24 @@ async fn whose(address: &str, token: &str) -> Result<String> {
 
 /// A request to an `elrio serve` from a command, signed in as the person
 /// if `elrio login` signed this command line in to it.
-pub fn signed_in(req: reqwest::RequestBuilder, api: &str) -> reqwest::RequestBuilder {
+pub async fn signed_in(req: reqwest::RequestBuilder, api: &str) -> reqwest::RequestBuilder {
     match command_line_key(api) {
-        Some(key) => req.bearer_auth(key),
+        Some(key) => with_key(req, &key).await,
         None => req,
     }
 }
 
-async fn collect(address: &str, code: &str, verifier: &str) -> Result<engine::launch::MadeKey> {
-    let res = reqwest::Client::new()
-        .post(format!("{address}/api/v1/keys/collect"))
+async fn collect(
+    address: &str,
+    code: &str,
+    verifier: &str,
+    front: Option<&FrontLogin>,
+) -> Result<engine::launch::MadeKey> {
+    let mut req = reqwest::Client::new().post(format!("{address}/api/v1/keys/collect"));
+    if let Some(f) = front {
+        req = f.pass(req).await;
+    }
+    let res = req
         .json(&engine::launch::CollectKey {
             code: code.to_owned(),
             verifier: verifier.to_owned(),

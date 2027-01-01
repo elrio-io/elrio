@@ -364,6 +364,12 @@ enum Command {
         /// https://elrio.example.com.
         #[arg(long, requires = "sign_in")]
         address: Option<String>,
+        /// A load balancer in front of elrio lets in only people who signed in
+        /// at the sign-in service. This is the command line's own client
+        /// identifier there, without a secret: `elrio login` then signs in with
+        /// it too, and the load balancer checks its access tokens.
+        #[arg(long, requires = "sign_in")]
+        sign_in_front: Option<String>,
         /// Let launched pipelines run steps without a container on a server
         /// with logins. Such a step can read what the server can, its
         /// passwords included, so use it only if you trust everyone who
