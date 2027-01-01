@@ -413,12 +413,51 @@ async fn a_run_is_not_cleaned_up_while_another_reuses_from_it() {
         .await
         .unwrap();
     let e = env.engine.clean_up(first, me()).await.unwrap_err();
-    assert!(e.to_string().contains("is running and reuses steps"), "{e}");
+    assert!(
+        e.to_string().contains("has not ended and reuses steps"),
+        "{e}"
+    );
     assert_eq!(env.texts(first).len(), 5);
     let ended = started.last().unwrap().event.clone();
     assert!(matches!(ended, Event::RunFinished { .. }));
     env.engine.log().append(going, ended).await.unwrap();
     env.engine.clean_up(first, me()).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_run_is_not_cleaned_up_while_an_interrupted_one_that_reuses_it_may_go_on() {
+    let env = Env::new().await;
+    let first = env.run(&spec()).await;
+    let second = env.reuse(&spec(), first).await.run_id;
+    let started = env.engine.log().run_events(second).await.unwrap();
+    // A run whose orchestrator is gone, and which waits an hour for another
+    // to take it over.
+    let waits = RunId::new();
+    env.engine.log().run_alive(waits, "here").await.unwrap();
+    env.engine
+        .log()
+        .append(waits, started[0].event.clone())
+        .await
+        .unwrap();
+    let silent_for = |minutes: u32| {
+        let sql = format!(
+            "UPDATE elrio_runs SET held_for_s = 3600,
+                    last_seen = now() - interval '{minutes} minutes'
+             WHERE run_id = '{waits}' RETURNING run_id"
+        );
+        assert_eq!(testkit::sql(&env.db, &sql).len(), 1);
+    };
+    silent_for(59);
+    let e = env.engine.clean_up(first, me()).await.unwrap_err();
+    assert!(
+        e.to_string().contains("has not ended and reuses steps"),
+        "{e}"
+    );
+    assert_eq!(env.texts(first).len(), 5);
+    // Nobody can take it over any more.
+    silent_for(61);
+    env.engine.clean_up(first, me()).await.unwrap();
+    assert_eq!(env.texts(first), ["10\n"]);
 }
 
 #[tokio::test]

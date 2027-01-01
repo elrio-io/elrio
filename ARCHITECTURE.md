@@ -2720,7 +2720,8 @@ each other. Nothing else deletes from the store, apart from caches.
   inputs, each only while `imports/` has its own. Only the run's own area is
   touched: another run that reused a file has its own copy or link (§16.5).
 - **Which runs.** Only one that succeeded, because another may still be resumed.
-  Not while a run in progress reuses from it.
+  Not while a run that reuses from it is in progress, or is interrupted and may
+  still be taken over (§14.8).
 - **In the history first.** `RunCleanupStarted { by, approved_by, after_days,
   outputs, files, bytes }` names the outputs before the first file goes, and
   from then on they count as gone. `RunCleanedUp` follows the last file. A

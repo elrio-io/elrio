@@ -883,12 +883,13 @@ impl EventLog {
         Ok(row.get(0))
     }
 
-    /// The runs in progress that may still reuse files from `run`.
+    /// The runs that may still reuse files from `run`: those in progress, and
+    /// those that are interrupted and may be taken over.
     pub async fn reusing_from(&self, run: RunId) -> Result<Vec<RunId>> {
         self.runs_of(
             "SELECT s.run_id FROM elrio_events s JOIN elrio_runs r ON r.run_id = s.run_id
              WHERE s.kind = 'run_started' AND s.payload->'reuse'->>'from_run' = $1
-               AND r.last_seen > now() - make_interval(secs => $2)
+               AND r.last_seen > now() - make_interval(secs => GREATEST($2::float8, r.held_for_s))
                AND NOT EXISTS (SELECT 1 FROM elrio_events e WHERE e.run_id = s.run_id
                                AND e.kind IN ('run_finished', 'run_lost'))
              ORDER BY s.seq",

@@ -141,6 +141,7 @@ impl Engine {
             RunState::Running => Some("is still running"),
             RunState::Failed => Some("failed"),
             RunState::Cancelled => Some("was stopped"),
+            RunState::Interrupted => Some("was interrupted"),
             _ => Some("did not finish"),
         };
         if let Some(why) = why {
@@ -153,7 +154,7 @@ impl Engine {
             let number = self.log().run_number(*first).await?;
             let other = number.map_or_else(|| first.to_string(), |n| n.to_string());
             return Err(refused(format!(
-                "{other} is running and reuses steps from {name}: clean up {name} once it has ended"
+                "{other} has not ended and reuses steps from {name}: clean up {name} once it has ended"
             )));
         }
         Ok(())

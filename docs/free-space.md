@@ -59,7 +59,8 @@ files are gone run again. elrio says which ones before it starts. A run that alr
 them has its own copies, and keeps them.
 
 elrio refuses to clean up a run that failed or was stopped, because you may want to resume it
-from those files. It also waits for any run that is reusing it at that moment.
+from those files. It also refuses while a run that reuses it
+is going, or is [interrupted](failed-runs.md#the-run-says-interrupted) and may still go on.
 
 ## Keep a file that a later step reads
 
