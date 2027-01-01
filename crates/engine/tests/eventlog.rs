@@ -88,6 +88,7 @@ async fn commit_events_index_their_blobs_and_logs_are_shared() {
             started_by: None,
             approved_by: None,
             pipeline_version: None,
+            results: Default::default(),
         },
     )
     .await

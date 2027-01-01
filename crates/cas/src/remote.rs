@@ -373,6 +373,29 @@ impl BlobStore for RemoteStore {
         })
     }
 
+    async fn remove(&self, d: &Digest) -> Result<()> {
+        let key = self.blob_key(d);
+        if let Some(raw) = &self.raw {
+            return raw.remove(key.as_ref()).await;
+        }
+        match self.store.delete(&key).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(e) => Err(remote("delete", &key)(e)),
+        }
+    }
+
+    async fn held(&self, d: &Digest) -> Result<Option<crate::OwnCopy>> {
+        let key = self.blob_key(d);
+        match self.store.head(&key).await {
+            Ok(meta) => Ok(Some(crate::OwnCopy {
+                size: meta.size,
+                frees: meta.size,
+            })),
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(e) => Err(remote("head", &key)(e)),
+        }
+    }
+
     async fn has(&self, d: &Digest) -> Result<bool> {
         Ok(self.read_key(d).await?.is_some())
     }

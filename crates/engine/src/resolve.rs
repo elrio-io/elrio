@@ -612,7 +612,19 @@ pub fn resolve_launch(
         pipeline: spec.pipeline.clone(),
         samplesheets,
         pipeline_version: None,
+        results: marked_results(spec),
     })
+}
+
+/// The outputs that the pipeline marks as results, by step.
+fn marked_results(spec: &Spec) -> BTreeMap<Name, BTreeSet<Name>> {
+    let marked = spec.steps.iter().map(|(name, step)| {
+        let outputs = step.outputs.iter().filter(|(_, o)| o.result);
+        (name.clone(), outputs.map(|(o, _)| o.clone()).collect())
+    });
+    marked
+        .filter(|(_, outputs): &(_, BTreeSet<_>)| !outputs.is_empty())
+        .collect()
 }
 
 /// A step's tasks over `sheets`: one, or one for each key of its `for_each`.
@@ -1301,14 +1313,15 @@ fn resolve_instance(
         command,
         inputs,
         params: step.params.clone(),
-        // Which outputs are tables is elrio's to know, not the task's, so
-        // it stays out of the task's identity.
+        // Which outputs are tables or results is elrio's to know, not the
+        // task's, so it stays out of the task's identity.
         outputs: step
             .outputs
             .iter()
             .map(|(name, o)| {
                 let o = core_types::spec::OutputDecl {
                     table: None,
+                    result: false,
                     ..o.clone()
                 };
                 (name.clone(), o)

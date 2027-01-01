@@ -36,7 +36,9 @@ import type {
   ProjectView,
   Provenance,
   Readings,
+  CleanupPreview,
   RunChanged,
+  RunCleaning,
   RunChoices,
   RunCounts,
   RunStopping,
@@ -606,6 +608,27 @@ export async function stopRun(run: string): Promise<RunStopping> {
   return (await res.json()) as RunStopping;
 }
 
+/** What cleaning up a run would delete. */
+export function getCleanup(run: string, signal?: AbortSignal) {
+  return getJson<CleanupPreview>(`/runs/${encodeURIComponent(run)}/clean-up`, signal);
+}
+
+/** Deletes the files that a run's steps made for each other. They go after
+ * the answer. */
+export async function cleanUpRun(run: string): Promise<RunCleaning> {
+  const res = await postJson(`/runs/${encodeURIComponent(run)}/clean-up`, { by: FROM_THE_PAGE });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as RunCleaning;
+}
+
+/** Cleans up a project's runs this many days after they succeed; with
+ * nothing, only by hand. */
+export async function setProjectCleanup(key: string, afterDays?: number): Promise<ProjectView> {
+  const res = await postJson(`/projects/${encodeURIComponent(key)}/clean-up`, afterDays === undefined ? {} : { after_days: afterDays });
+  if (!res.ok) throw await failure(res);
+  return (await res.json()) as ProjectView;
+}
+
 /** Signs a run off within its analysis, recorded as done from the page;
  * with logins, as the person. */
 export async function signOff(run: string, verdict: Verdict): Promise<RunChanged> {
@@ -663,7 +686,7 @@ export async function getFile(
   signal?: AbortSignal,
 ): Promise<{ folder: FolderListing } | FileStart> {
   const res = await fetch(`${BASE}/files/${encodeURIComponent(digest)}`, { signal });
-  if (!res.ok) throw new ApiError(res.status, `${res.status} ${res.statusText}`);
+  if (!res.ok) throw await failure(res);
   if ((res.headers.get("content-type") ?? "").startsWith("application/json")) {
     return { folder: (await res.json()) as FolderListing };
   }

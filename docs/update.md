@@ -17,13 +17,21 @@ If you run your own Postgres, elrio stops after an update and asks you to run
 
 ## From 0.4.0 or older to a newer version
 
-**Update every computer and server that shares a database together.** If a server machine
-restarts, a newer elrio [carries its runs on](failed-runs.md#the-run-says-interrupted). An
-older one can't show such a run, or a list with it in, and says
-``unknown variant `run_taken_over` ``.
+**Update every computer and server that shares a database** before anyone does one of these,
+because 0.4.0 and older can't read the result:
+
+- Starts a run on worker machines. If its server machine restarts, a newer elrio [carries the
+  run on](failed-runs.md#the-run-says-interrupted), and the older one can't show that run, or a
+  list with it in. It says ``unknown variant `run_taken_over` ``.
+- [Cleans up a run](free-space.md). The older elrio can't show that run, or a list with it in.
+- Adds a pipeline that marks an output with `"result": true`. The older elrio can't list or
+  start any pipeline.
 
 **Runs that are going during the update are lost if their machine restarts,** as before. Only
 runs that the newer elrio started are carried on.
+
+**On AWS, run `elrio cloud upgrade` before you clean up runs.** It sets how long AWS keeps the
+files that a cleanup deletes: 7 days, and 90 for all others.
 
 ## From 0.3.0 or older to a newer version
 

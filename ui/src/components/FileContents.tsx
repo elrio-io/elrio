@@ -9,7 +9,7 @@ import { useFetch } from "../api/useFetch";
 import { cx } from "../lib/cx";
 import { bytes } from "../lib/format";
 import { tableOf } from "../lib/table";
-import { Loading, Problem } from "./common";
+import { Loading, Mono, Problem } from "./common";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
 import { Chips } from "./ui/Chips";
@@ -87,12 +87,15 @@ export function FileContents({
   digest,
   name,
   addressOf,
+  deleted = false,
 }: {
   file: ReturnType<typeof useFile>;
   digest: string;
   name: string;
   /** The page of a file in this folder. */
   addressOf: (digest: string) => string;
+  /** Whether the files in this folder were deleted: only its list is left. */
+  deleted?: boolean;
 }) {
   const [asText, setAsText] = useState(false);
   const got = file.data;
@@ -108,10 +111,14 @@ export function FileContents({
         <ul data-field="folder" className="grid max-h-text gap-0.5 overflow-y-auto">
           {got.folder.entries.map((e) => (
             <li key={e.name}>
-              <Link to={addressOf(e.digest)} className="font-mono text-link">
-                {e.name}
-                {e.kind === "dir" ? "/" : ""}
-              </Link>{" "}
+              {deleted && e.kind === "file" ? (
+                <Mono>{e.name}</Mono>
+              ) : (
+                <Link to={addressOf(e.digest)} className="font-mono text-link">
+                  {e.name}
+                  {e.kind === "dir" ? "/" : ""}
+                </Link>
+              )}{" "}
               <span className="text-muted">{e.kind === "dir" ? "folder" : bytes(e.size)}</span>
             </li>
           ))}

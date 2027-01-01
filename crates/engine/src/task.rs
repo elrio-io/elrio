@@ -389,6 +389,8 @@ pub fn event_step(event: &Event) -> Option<&StepId> {
         | Event::RunTitled { .. }
         | Event::RunSignedOff { .. }
         | Event::RunStopAsked { .. }
+        | Event::RunCleanupStarted { .. }
+        | Event::RunCleanedUp {}
         | Event::SourceMirrored { .. }
         | Event::SourceRetried { .. }
         | Event::SourceFailed { .. }

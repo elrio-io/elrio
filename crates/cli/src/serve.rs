@@ -32,6 +32,7 @@ use core_types::reuse::Actor;
 use core_types::spec::OutputKind;
 use engine::accounts::KeyCheck;
 use engine::checks::{LaunchProblem, LaunchProblems};
+use engine::cleanup::Cleaner;
 use engine::launch::{
     AnalysisFiling, AnalysisName, AnalysisView, LaunchPreview, LaunchRequest, LaunchStart,
     LaunchStarted, LaunchState, LaunchWaiting, NewAnalysis, NewProject, Permissions, PreviewFile,
@@ -236,6 +237,8 @@ enum Pending {
     AddVersion { add: engine::launch::AddPipeline },
     /// Stops a run (ARCHITECTURE.md §15.2).
     Stop { run: RunId },
+    /// Deletes a run's intermediate files (ARCHITECTURE.md §16.9).
+    CleanUp { run: RunId },
 }
 
 impl Pending {
@@ -246,6 +249,7 @@ impl Pending {
             Self::FileAnalysis { .. } => "file_analysis",
             Self::AddVersion { .. } => "add_version",
             Self::Stop { .. } => "stop_run",
+            Self::CleanUp { .. } => "clean_up_run",
         }
     }
 }
@@ -266,6 +270,9 @@ struct Kept {
     lock: Lockfile,
     made: Instant,
 }
+
+/// How often the server looks for runs to clean up.
+const CLEAN_UP_EVERY: Duration = Duration::from_secs(3600);
 
 /// How long a preview can be started.
 const PREVIEW_LIFE: Duration = Duration::from_secs(3600);
@@ -324,6 +331,7 @@ impl From<EngineError> for Fail {
     fn from(e: EngineError) -> Self {
         match e {
             EngineError::RunNotFound(run) => Fail::NotFound(format!("run {run} not found")),
+            EngineError::EventLog(e) => e.into(),
             other => Fail::Internal(other.to_string()),
         }
     }
@@ -460,6 +468,26 @@ async fn run_seen(app: &App, seen: &Seeing, s: &str) -> Result<RunId, Fail> {
     Ok(run)
 }
 
+/// A cleaned-up run that had the file, as its fingerprint and the run's name,
+/// if the caller sees one.
+async fn cleaned_up_with(
+    app: &App,
+    caller: &Caller,
+    digest: &str,
+) -> Result<Option<(Digest, String)>, Fail> {
+    let Ok(d) = digest.parse() else {
+        return Ok(None);
+    };
+    let seen = seeing(app, caller).await?;
+    for run in app.engine.cleaned_up_with(d).await? {
+        let place = app.engine.log().run_place(run).await?;
+        if seen.project(place.project.as_ref()) {
+            return Ok(Some((d, run_words(app, run).await?)));
+        }
+    }
+    Ok(None)
+}
+
 /// A stored file the caller may see: one that a run they see made or
 /// read; otherwise "not found".
 async fn visible_file(
@@ -467,7 +495,17 @@ async fn visible_file(
     caller: &Caller,
     digest: &str,
 ) -> Result<(Digest, Arc<dyn cas::BlobStore>), Fail> {
-    let (d, store) = stored(app, digest).await?;
+    let (d, store) = match stored(app, digest).await {
+        Err(Fail::NotFound(m)) => {
+            return Err(Fail::NotFound(
+                match cleaned_up_with(app, caller, digest).await? {
+                    Some((_, name)) => format!("this file was deleted when {name} was cleaned up"),
+                    None => m,
+                },
+            ));
+        }
+        found => found?,
+    };
     let seen = seeing(app, caller).await?;
     if matches!(seen, Seeing::All) {
         return Ok((d, store));
@@ -524,6 +562,9 @@ fn handler(id: &str) -> Option<MethodRouter<Shared>> {
         "new_project" => post(new_project),
         "title_run" => post(title_run),
         "stop_run" => post(stop_run),
+        "cleanup_preview" => get(cleanup_preview),
+        "clean_up_run" => post(clean_up_run),
+        "set_project_cleanup" => post(set_project_cleanup),
         "sign_off" => post(sign_off),
         "file_run" => post(file_run),
         "run_analysis" => post(run_analysis),
@@ -569,6 +610,7 @@ fn router(app: App) -> Result<Router> {
     let state = Arc::new(app);
     if state.launching.is_some() {
         tokio::spawn(start_waiting(state.clone()));
+        tokio::spawn(clean_up_by_itself(state.clone()));
     }
     if state.launching.is_some_and(|l| l.workers) {
         tokio::spawn(carry_on_interrupted(state.clone()));
@@ -1610,7 +1652,15 @@ async fn provenance(
     Path(digest): Path<String>,
     Query(q): Query<ProvenanceQuery>,
 ) -> Result<Response, Fail> {
-    let (d, _) = visible_file(&app, &caller, &digest).await?;
+    // Where a file came from outlives a cleanup of its run.
+    let d = match visible_file(&app, &caller, &digest).await {
+        Ok((d, _)) => d,
+        Err(f @ Fail::NotFound(_)) => match cleaned_up_with(&app, &caller, &digest).await? {
+            Some((d, _)) => d,
+            None => return Err(f),
+        },
+        Err(f) => return Err(f),
+    };
     let trace = app.engine.trace(d, q.recursive).await?;
     let seen = seeing(&app, &caller).await?;
     let mut visible = trace.runs();
@@ -3955,7 +4005,9 @@ async fn request_seen(
         {
             vec![project_of_analysis(app, number).await?, project]
         }
-        (Some(Pending::Stop { run }), _) => vec![project_of_run(app, run).await?],
+        (Some(Pending::Stop { run } | Pending::CleanUp { run }), _) => {
+            vec![project_of_run(app, run).await?]
+        }
         // One the rules allowed at once, about a run: a start, or a title.
         (None, Some(run))
             if r.state == RequestState::Allowed && !log.run_events(run).await?.is_empty() =>
@@ -4122,9 +4174,22 @@ async fn answer(
             Ok(Json(answered(None, project, Some(number))).into_response())
         }
         Pending::Stop { run } => {
-            still_stops(&app, &w.agent, run).await?;
+            still_may(&app, &w.agent, Action::StopRun, run).await?;
             history.append(&yes).await?;
             log.stop_run(run, w.agent, Some(a.by)).await?;
+            Ok(Json(answered(Some(run), None, None)).into_response())
+        }
+        Pending::CleanUp { run } => {
+            still_may(&app, &w.agent, Action::CleanUpRun, run).await?;
+            // Checked first: if it can't be done now, such as while a run
+            // reuses it, the request still waits.
+            app.engine.cleanup_preview(run).await?;
+            history.append(&yes).await?;
+            let by = Cleaner::Asked {
+                by: w.agent,
+                approved_by: Some(a.by),
+            };
+            clean_up_now(&app, run, by).await?;
             Ok(Json(answered(Some(run), None, None)).into_response())
         }
         Pending::AddVersion { add } => {
@@ -4142,22 +4207,24 @@ async fn answer(
     }
 }
 
-/// Refuses a stop that the person behind `by` may no longer ask for: since
+/// Refuses what the person behind `by` may no longer ask for: since
 /// they did, they may have been taken off the run's project, or given
 /// another role. Nobody else's yes changes that.
-async fn still_stops(app: &App, by: &Actor, run: RunId) -> Result<(), Fail> {
+async fn still_may(app: &App, by: &Actor, action: Action, run: RunId) -> Result<(), Fail> {
     let Some(p) = person_behind(app, by).await? else {
         return Ok(());
     };
     let seen = seeing_as(app, Some(&p)).await?;
-    if p.role.starting_allows(Action::StopRun)
-        && seen.project(project_of_run(app, run).await?.as_ref())
-    {
+    if p.role.starting_allows(action) && seen.project(project_of_run(app, run).await?.as_ref()) {
         return Ok(());
     }
     Err(Fail::Forbidden(format!(
-        "account {}, which this is for, may no longer stop this run",
-        p.number
+        "account {}, which this is for, may no longer {} this run",
+        p.number,
+        match action {
+            Action::CleanUpRun => "clean up",
+            _ => "stop",
+        }
     )))
 }
 
@@ -4322,6 +4389,122 @@ async fn stop_run(
         number: log.run_number(id).await?,
     };
     Ok(Json(stopping).into_response())
+}
+
+/// What cleaning up a run would delete, for whoever is asked about it.
+async fn cleanup_preview(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Path(run): Path<String>,
+) -> Result<Response, Fail> {
+    let id = visible_run(&app, &caller, &run).await?;
+    Ok(Json(app.engine.cleanup_preview(id).await?).into_response())
+}
+
+/// Deletes a run's intermediate files (ARCHITECTURE.md §16.9). An agent's
+/// waits for a person (clean-up-run).
+async fn clean_up_run(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Path(run): Path<String>,
+    Json(c): Json<engine::launch::CleanUpRun>,
+) -> Result<Response, Fail> {
+    let id = visible_run(&app, &caller, &run).await?;
+    caller.may(&[Action::CleanUpRun])?;
+    let by = caller.by(c.by)?;
+    if by.is_agent() {
+        // Checked before anyone is asked.
+        let p = app.engine.cleanup_preview(id).await?;
+        let actions = [Action::CleanUpRun];
+        let name = run_words(&app, id).await?;
+        let about = format!("clean up {name}");
+        if core_types::permissions::decide(&actions) == Decision::Ask {
+            let summary = format!(
+                "{} asks to clean up {name}{}. That deletes {} that its steps made for each other ({}).{} Its results, history and logs stay. Clean it up?",
+                who(&by),
+                what_it_runs(&app, id).await?,
+                if p.files == 1 {
+                    "1 file".to_owned()
+                } else {
+                    format!("{} files", p.files)
+                },
+                engine::images::human_bytes(p.bytes),
+                if p.parts.iter().any(|part| part.folder) {
+                    format!(" {}", engine::cleanup::WHOLE_FOLDERS)
+                } else {
+                    String::new()
+                },
+            );
+            let pending = Pending::CleanUp { run: id };
+            let said = summary.clone();
+            let request = ask_for(&app, &by, &actions, Some(id), about, said, pending).await?;
+            return Ok(waiting(&app, request, Some(id), actions.to_vec(), summary));
+        }
+        rules_for(&app, &by, &actions, Some(id), about).await?;
+    }
+    let by = Cleaner::Asked {
+        by,
+        approved_by: None,
+    };
+    Ok(Json(clean_up_now(&app, id, by).await?).into_response())
+}
+
+/// Records a run's cleanup, and deletes its files after the answer: thousands
+/// in S3 take longer than a browser waits. If this server ends before the
+/// last, [`clean_up_by_itself`] goes on with it.
+async fn clean_up_now(
+    app: &App,
+    run: RunId,
+    by: Cleaner,
+) -> Result<engine::launch::RunCleaning, Fail> {
+    let number = app.engine.log().run_number(run).await?;
+    let Some(begun) = app.engine.begin_cleanup(run, by).await? else {
+        let name = number.map_or_else(|| run.to_string(), |n| n.to_string());
+        return Err(Fail::Bad(format!("{name} is cleaned up already")));
+    };
+    let cleaning = engine::launch::RunCleaning {
+        run_id: run,
+        number,
+        files: begun.preview().files,
+        bytes: begun.preview().bytes,
+    };
+    let engine = app.engine.clone();
+    tokio::spawn(async move {
+        if let Err(e) = engine.finish_cleanup(begun).await {
+            tracing::warn!(%run, error = %cas::chain(&e), "cleaning up a run failed; it goes on within the hour");
+        }
+    });
+    Ok(cleaning)
+}
+
+/// Cleans up runs as their projects are set to, and goes on with cleanups
+/// that were interrupted (ARCHITECTURE.md §16.9).
+async fn clean_up_by_itself(app: Shared) {
+    loop {
+        if let Err(e) = app.engine.clean_up_due(engine::live::now_ms()).await {
+            tracing::warn!(error = %cas::chain(&e), "could not look for runs to clean up");
+        }
+        tokio::time::sleep(CLEAN_UP_EVERY).await;
+    }
+}
+
+/// An admin says when a project's runs are cleaned up by themselves.
+async fn set_project_cleanup(
+    State(app): State<Shared>,
+    Extension(caller): Extension<Caller>,
+    Path(key): Path<String>,
+    Json(c): Json<engine::launch::ProjectCleanup>,
+) -> Result<Response, Fail> {
+    caller.may(&[Action::ManageAccounts])?;
+    let key = project_seen(&app, &caller, &key).await?;
+    let projects = app.engine.log().projects();
+    projects
+        .set_cleanup(&key, c.after_days, caller.by(None)?)
+        .await?;
+    let all = projects.list().await?;
+    let set = all.into_iter().find(|p| p.key == key);
+    let set = set.ok_or_else(|| Fail::NotFound(format!("no project {key}")))?;
+    Ok(Json(set).into_response())
 }
 
 /// `, which runs rnaseq ("Batch 3")`, for whoever is asked about a run.

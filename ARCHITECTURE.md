@@ -276,7 +276,7 @@ and `for_each` may name it as `steps.S.outputs.O` (`TableRef::Made`) wherever
 it may name a samplesheet. `engine::made` has all of it.
 
 - **The plan.** `Plan.later: Option<Later { spec, env }>` holds the spec,
-  without paths, descriptions, resources and image names, and the pinned
+  without paths, descriptions, resources, image names and `result` marks, and the pinned
   environment of each step that waits: one that runs over such a table, and
   every step that takes something from it, however far on. So the plan hash
   covers everything that will be planned, and planning needs only the lockfile
@@ -370,6 +370,11 @@ pub trait BlobStore: Send + Sync {
     /// Copy a blob from another area into this one, checked; a mismatch is
     /// removed and refused (`CopyMismatch`). Write-if-absent.
     async fn copy_in(&self, from: Scope, d: &Digest) -> Result<PutReceipt>;
+    /// Delete this area's copy, and no other's; nothing to do if it is gone.
+    async fn remove(&self, d: &Digest) -> Result<()>;
+    /// This area's own copy, without the fallback to `cas/`: its size, and
+    /// the bytes that removing it frees.
+    async fn held(&self, d: &Digest) -> Result<Option<OwnCopy>>;
     /// Provided: read a small blob fully and verify its digest.
     async fn read_verified(&self, d: &Digest) -> Result<Vec<u8>> { … }
 }
@@ -1159,7 +1164,8 @@ from §17 and §15, absent in older histories), `TaskReady`,
 state transition), `RunFinished { status }`, and
 `ReuseRefused { from_run, reason }`, which is not a state transition.
 `RunNumbered` and `RunTitled` (§18) are not state transitions either, nor
-is `RunStopAsked { by, approved_by }` (§15.2).
+are `RunStopAsked { by, approved_by }` (§15.2), `RunCleanupStarted` and
+`RunCleanedUp` (§16.9).
 `TaskCacheHit`, `CommitDeduplicated`, `DeterminismViolation` and
 `TaskVerified` are no longer written, and still read in older histories
 (`TaskCacheHit` as reused, with no source run). And
@@ -1864,9 +1870,13 @@ until the older runs end.
 secret have `DeletionPolicy` and `UpdateReplacePolicy` set to `Retain`, and the
 database keeps 7 daily backups and has deletion protection. The bucket is
 versioned, and a lifecycle rule ends noncurrent versions after
-`OLD_COPIES_DAYS` (90, `elrio-stack.ts`). The machines' role denies
-`s3:DeleteObjectVersion`, which `grantReadWrite` would allow, so a fault in elrio
-or a worker that someone broke into can't delete a file for good. `upgrade`
+`OLD_COPIES_DAYS` (90, `elrio-stack.ts`), or `CLEANED_UP_DAYS` (7) for what a
+cleanup deleted (§16.9). The machines' role denies
+`s3:DeleteObjectVersion` and `s3:PutObjectVersionTagging`, which
+`grantReadWrite` would allow, so a fault in elrio
+or a worker that someone broke into can't delete a file for good, or bring
+forward the end of one that is deleted. It could tag a file and then delete it,
+which leaves 7 days to get it back. `upgrade`
 applies a new template as a change set, and refuses one that would replace or
 remove any of them. Never change their logical IDs, because CloudFormation would
 see new resources. Keep the template under 51,200 bytes, the most that
@@ -1925,6 +1935,21 @@ leaves the `elrio-install` role as the only check. The address comes from the
 install, never from `--api`. The machine is also asked over SSM whether
 `/api/v1/permissions` answers there, in which case the repair is refused, and
 which `elrio run` processes are going, which a replacement waits for.
+
+**A new internet address.** The admin check goes through the public address, so
+someone whose address is not in `AllowFrom` cannot pass it. `allow` therefore
+never asks the server: the `elrio-install` role is the only check, as for a
+repair, and that role could change the firewall anyway. It makes a change set
+from the install's own template with every parameter kept but `AllowFrom`, and
+refuses it unless it adds and removes exactly the two `AddressHttp…` ingress rules
+of each address that changes. It reads the template at the `Original` stage: in
+the `Processed` one, which AWS gives by default, `Fn::ForEach` has already run for
+the old list.
+CloudFormation looks up an `AWS::SSM::Parameter::Value` parameter again at every
+change, even with `UsePreviousValue`, so a newer Amazon Linux image would replace
+the server machine. So `allow` first writes each such parameter's
+`ResolvedValue` in place of its `Ref`s; the next upgrade's template brings the
+lookup back. Not tried on AWS.
 
 `down` updates the stack with `Running: false`, which removes the server
 machine, the load balancer and the workers' launch template. The network stays,
@@ -2058,6 +2083,9 @@ for anything missing and 400 for a malformed id.
 | `POST /api/v1/launches/preview` | `LaunchPreview` for `{pipeline, options, reuse}`, or `422 LaunchProblems` when a check fails; `can_start` says whether `--allow-launch` is on |
 | `GET /api/v1/tables/from-folder?pipeline=&option=&location=` | `BuiltTable`: a table's columns, and rows built from a folder's files, in S3 or where `local_files` allows it on this machine, for a table whose spec has `from_folder`; 400 for any other |
 | `POST /api/v1/runs` | with `--allow-launch`: starts a preview, `201 LaunchStarted {run_id, starting, …}` within about 10 s; `started_by` absent (the operator) or `web_page`; for an agent, `202 LaunchWaiting` or `403` (§15.1) |
+| `GET /api/v1/runs/{run}/clean-up` | what a cleanup would delete, `CleanupPreview` (§16.9) |
+| `POST /api/v1/runs/{run}/clean-up` | with `--allow-launch`: cleans a run up, `RunCleaning {run_id, number, files, bytes}`; for an agent, `202 LaunchWaiting` (§16.9) |
+| `POST /api/v1/projects/{key}/clean-up` | with `--allow-launch`, for an admin: `ProjectCleanup {after_days}`, when its runs are cleaned up by themselves (§16.9) |
 | `POST /api/v1/runs/{run}/stop` | with `--allow-launch`: stops a run, `RunStopping {run_id, number}`; for an agent, `202 LaunchWaiting` (§15.2) |
 | `GET /api/v1/permissions` | `Permissions`: every `Action` with its rule (§15.1) |
 | `GET /api/v1/pipelines/{name}/{version}/builds` | `VersionImages {built, missing}`: which of the images that the version builds are there |
@@ -2372,7 +2400,7 @@ enum, kebab-case on the wire: `start-run`, `reuse-earlier-work`,
 `run-draft-on-real-samples`, `publish-version`, `start-run-unasked`,
 `add-project`, `title-run`, `file-run`, `add-analysis`, `rename-analysis`,
 `file-run-in-analysis`, `file-analysis` (§18), `manage-accounts` (§19, `Never`),
-`sign-off` (§18, `Never`), `stop-run` (§15.2, `Ask`); parsing any other name fails. `Rule` = `Allowed | Ask | Never`. `starting_rule`
+`sign-off` (§18, `Never`), `stop-run` (§15.2, `Ask`), `clean-up-run` (§16.9, `Ask`); parsing any other name fails. `Rule` = `Allowed | Ask | Never`. `starting_rule`
 gives the approved table; there is no way to change it until step 2.
 `decide(&[Action])` is `Refused(action)` if any action is `Never`, else
 `Ask` if any is `Ask`, else `Allowed`.
@@ -2571,9 +2599,9 @@ seconds for a run of 40 folder results.
   file and folder listing comes from `/files/{digest}/download`. The same code
   checks and places them, and refuses a path that leaves the folder.
 
-`results::placed` alone decides which files these are, so a rule for which
-files a cleanup keeps (issue 242) must agree with it, or a cleaned-up run could
-no longer be exported.
+`OutputView::result` decides which files these are, here, on the run's page and
+for what a cleanup keeps (§16.9), so a cleaned-up run can still be exported.
+`--all` is refused for one.
 
 ## 16. Reuse only when chosen
 
@@ -2685,6 +2713,59 @@ the next run on the machine finds it. A run's own files are kept under
 `<local>/runs/<run>/` until the run ends: workers check after each job, and
 an orchestrator after each run. Inventory reports imports with `run_id ''`
 and run files with their run; placement joins on either.
+
+### 16.9 Cleaning up a run
+
+A cleanup (`engine::cleanup`) deletes the files that a run's steps made for
+each other. Nothing else deletes from the store, apart from caches.
+
+- **What stays.** Every output with `OutputView::result`: no step read it, or
+  its pipeline marks it `"result": true`. `RunStarted.results` records the marks,
+  because a spec file run directly keeps no copy of itself. The mark is left out
+  of task identity and of the plan's hash, like a description. Manifests and
+  folder listings (trees) stay too, so that `provenance`, `compare` and the
+  run's page still name every file.
+  The history has only the fingerprints of what a step read, so where a file in
+  a folder and a whole output have the same bytes, both count as not read unless
+  something else settles it (`view::Uses`).
+- **What goes.** Every other output's files, those inside folders included,
+  unless a file that stays has the same bytes. A folder goes as a whole, also
+  files in it that no step read, and the preview says so
+  (`CleanupPart.folder`). Also the run's copies of its
+  inputs, each only while `imports/` has its own. Only the run's own area is
+  touched: another run that reused a file has its own copy or link (§16.5).
+- **Which runs.** Only one that succeeded, because another may still be resumed.
+  Not while a run that reuses from it is in progress, or is interrupted and may
+  still be taken over (§14.8).
+- **In the history first.** `RunCleanupStarted { by, approved_by, after_days,
+  outputs, files, bytes }` names the outputs before the first file goes, and
+  from then on they count as gone. `RunCleanedUp` follows the last file. A
+  cleanup without it was interrupted. Asking again, or `elrio serve`, finishes
+  it from the outputs that the event names, so a rule that changed in between
+  deletes nothing more.
+- **Reuse.** `elrio plan` and the preview of a launch say that such a step runs
+  again. At dispatch its files are missing, which is an ordinary
+  `ReuseRefused` (§16.5).
+- **By itself.** `ProjectEvent::CleanupSet { key, after_days, by }` sets it for
+  a project (`manage-accounts`). `elrio serve --allow-launch` looks when it
+  starts and every hour (`CLEAN_UP_EVERY`) for runs that succeeded that many
+  days ago, were filed in the project that many days ago, by themselves or with
+  their analysis, and whose project has
+  had the setting for that long. It leaves accepted runs alone, and runs whose
+  pipeline marks no result.
+- **On S3** each object is tagged `elrio=cleaned-up` and then deleted. In a
+  versioned bucket the tag stays on the old version, and a lifecycle rule ends
+  those after 7 days (§14.7). That a real bucket's rule matches the tag of a
+  noncurrent version has not been checked; if it didn't, they would end after
+  90 days like the rest. A run's copy of a file gets no tags, so a cleanup that
+  was interrupted can't pass its tag on. A file that can't be tagged, as in a store that speaks
+  S3 without having tags, is deleted all the same. A bucket without versioning
+  frees the space at once.
+- **Through the server** the request is answered once `RunCleanupStarted` is
+  recorded, because thousands of deletions outlast a browser's patience.
+  `RunView.cleanup.done` says when the last file is gone. A deleted file answers
+  404 with the run whose cleanup deleted it, if the caller sees that run, and
+  its provenance still works.
 
 ## 17. Launching pipelines by name
 
@@ -3360,6 +3441,12 @@ say what a run had done, and hid tools that give different results each time.
 A person who trusts a step's earlier result can still name that run, for
 example when a 14-hour run fails on a late setting. The cost is compute, and
 storage that grows with each run (§16).
+
+**elrio deletes nothing by itself unless an admin sets a project to.** A run's
+intermediate files are most of what it stores, and a cleanup can't be undone on
+one computer. So cleaning up is by hand, or a setting that is off until someone
+chooses it. What to keep comes from the pipeline, whose author knows which files
+matter, and not from sizes or file types, which would be guesses (§16.9).
 
 **Differences are measured, and identical bytes are never promised.** Two runs
 of an RNA-seq pipeline on AWS with the same inputs and settings gave slightly

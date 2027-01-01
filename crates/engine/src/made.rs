@@ -50,7 +50,8 @@ pub(crate) fn makes_tables(spec: &Spec) -> bool {
 }
 
 /// The spec as a plan records it: without paths, descriptions, `accepts`,
-/// `prefill`, resources and image names, none of which a plan's hash may cover.
+/// `prefill`, resources, image names and which outputs are results, none of
+/// which a plan's hash may cover.
 pub(crate) fn unlocated(spec: &Spec) -> Spec {
     let mut spec = spec.clone();
     spec.pipeline = None;
@@ -69,6 +70,9 @@ pub(crate) fn unlocated(spec: &Spec) -> Spec {
     for step in spec.steps.values_mut() {
         step.env = SpecEnv::Process {};
         step.resources = Default::default();
+        for output in step.outputs.values_mut() {
+            output.result = false;
+        }
     }
     spec
 }

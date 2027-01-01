@@ -52,10 +52,12 @@ pub enum Action {
     SignOff,
     /// Stop a run that is going or about to start (ARCHITECTURE.md §15.2).
     StopRun,
+    /// Delete a run's intermediate files (ARCHITECTURE.md §16.9).
+    CleanUpRun,
 }
 
 impl Action {
-    pub const ALL: [Action; 17] = [
+    pub const ALL: [Action; 18] = [
         Self::StartRun,
         Self::ReuseEarlierWork,
         Self::RerunWithMoreMemory,
@@ -73,6 +75,7 @@ impl Action {
         Self::ManageAccounts,
         Self::SignOff,
         Self::StopRun,
+        Self::CleanUpRun,
     ];
 
     pub fn name(self) -> &'static str {
@@ -94,6 +97,7 @@ impl Action {
             Self::ManageAccounts => "manage-accounts",
             Self::SignOff => "sign-off",
             Self::StopRun => "stop-run",
+            Self::CleanUpRun => "clean-up-run",
         }
     }
 
@@ -121,6 +125,7 @@ impl Action {
             Self::ManageAccounts => "Add accounts, remove them, or change their role",
             Self::SignOff => "Sign a run off within its analysis: accept, reject or supersede it",
             Self::StopRun => "Stop a run",
+            Self::CleanUpRun => "Clean up a run, which deletes its intermediate files",
         }
     }
 }
@@ -155,7 +160,7 @@ pub enum Rule {
 
 /// The rule every team starts with (approved 2026-11-10; projects and
 /// titles 2026-11-17; filing and analyses 2026-12-05; accounts 2026-12-06;
-/// sign-off 2026-12-07; stopping 2026-12-27). Teams cannot change them until step 2.
+/// sign-off 2026-12-07; stopping 2026-12-27; cleaning up 2027-01-01). Teams cannot change them until step 2.
 pub fn starting_rule(action: Action) -> Rule {
     match action {
         Action::RerunWithMoreMemory
@@ -170,7 +175,8 @@ pub fn starting_rule(action: Action) -> Rule {
         | Action::PublishVersion
         | Action::FileRun
         | Action::FileAnalysis
-        | Action::StopRun => Rule::Ask,
+        | Action::StopRun
+        | Action::CleanUpRun => Rule::Ask,
         Action::RunDraftOnRealSamples
         | Action::StartRunUnasked
         | Action::ManageAccounts
@@ -293,6 +299,7 @@ mod tests {
                 ("manage-accounts", Rule::Never),
                 ("sign-off", Rule::Never),
                 ("stop-run", Rule::Ask),
+                ("clean-up-run", Rule::Ask),
             ]
         );
         for a in Action::ALL {

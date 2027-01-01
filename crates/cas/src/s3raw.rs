@@ -21,6 +21,15 @@ use crate::{CasError, Result};
 /// Header that asks S3 to compute, or to return, an object's CRC64NVME.
 const ALGORITHM: (&str, &str) = ("x-amz-checksum-algorithm", "CRC64NVME");
 
+/// The tag that a cleanup puts on a file before deleting it. The bucket keeps
+/// old copies with it for less time (`CLEANED_UP_DAYS` in
+/// `deploy/aws/lib/elrio-stack.ts`).
+const CLEANED_UP: &str =
+    "<Tagging><TagSet><Tag><Key>elrio</Key><Value>cleaned-up</Value></Tag></TagSet></Tagging>";
+
+/// The MD5 of [`CLEANED_UP`], which S3 asks for with a tag.
+const CLEANED_UP_MD5: &str = "JQWcnVMooTjmlEsLWJdX8A==";
+
 /// Seconds to wait before each retry: about half a minute in all.
 const RETRY_PAUSES: [u64; 4] = [1, 3, 9, 20];
 
@@ -232,7 +241,10 @@ impl S3Raw {
         let missing = is_head && parts.status == StatusCode::NOT_FOUND;
         if !parts.status.is_success() && !missing || text.contains("<Error>") {
             let code = xml_text(&text, "Code").unwrap_or_default();
-            let retry = parts.status.is_server_error()
+            // 501 is a store that doesn't have this, now or later.
+            let broke =
+                parts.status.is_server_error() && parts.status != StatusCode::NOT_IMPLEMENTED;
+            let retry = broke
                 || parts.status == StatusCode::TOO_MANY_REQUESTS
                 || matches!(code, "InternalError" | "SlowDown" | "ServiceUnavailable");
             return Err(Failed {
@@ -267,8 +279,28 @@ impl S3Raw {
         }))
     }
 
+    /// Deletes an object, if there is one. It gets the tag of a cleanup
+    /// first, which stays on the copy that a versioned bucket keeps.
+    pub(crate) async fn remove(&self, key: &str) -> Result<()> {
+        // Gone already, as after an interruption.
+        if self.head(key).await?.is_none() {
+            return Ok(());
+        }
+        let md5 = [("content-md5", CLEANED_UP_MD5.into())];
+        let tagged = self.send("tag", Method::PUT, key, "tagging=", &md5, CLEANED_UP.into());
+        // Without the tag, a bucket that keeps old copies keeps this one for
+        // as long as any other. It is deleted all the same.
+        if let Err(e) = tagged.await {
+            tracing::warn!(error = %e, "deleting a file that could not be tagged");
+        }
+        self.send("delete", Method::DELETE, key, "", &[], Vec::new())
+            .await?;
+        Ok(())
+    }
+
     /// Copies `src` to `dst` on the server side, whatever its size, and
-    /// returns the new object's CRC64NVME.
+    /// returns the new object's CRC64NVME. The copy has no tags: a multipart
+    /// one never gets its source's.
     pub(crate) async fn copy(&self, src: &str, dst: &str, size: u64) -> Result<Option<String>> {
         let source = format!("{}/{}", self.bucket, encode(src));
         if size <= self.limits.single {
@@ -280,6 +312,9 @@ impl S3Raw {
                     "",
                     &[
                         ("x-amz-copy-source", source),
+                        // No tags, or the copy of a file that an interrupted
+                        // cleanup has tagged would have its tag.
+                        ("x-amz-tagging-directive", "REPLACE".into()),
                         (ALGORITHM.0, ALGORITHM.1.into()),
                     ],
                     Vec::new(),
@@ -409,10 +444,12 @@ mod tests {
         /// Answers 200 with an InternalError document, as `UploadPartCopy`
         /// can.
         InternalError,
+        /// Answers 501, as a store without tags does.
+        NoTags,
     }
 
     /// A fake S3 that answers a multipart copy, applying `faults` in turn
-    /// to the requests that copy a part, and records each request's line.
+    /// to the requests that copy a part or set a tag, and records each request's line.
     async fn fake_s3(faults: Vec<Fault>) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -464,9 +501,13 @@ mod tests {
             }
             buf.drain(..end + length);
             let line = head.lines().next().unwrap_or_default().to_owned();
-            seen.lock().unwrap().push(line.clone());
+            let no_tags = head
+                .to_lowercase()
+                .contains("x-amz-tagging-directive: replace");
+            let note = if no_tags { " without tags" } else { "" };
+            seen.lock().unwrap().push(format!("{line}{note}"));
             let part = line.contains("partNumber=");
-            let fault = if part {
+            let fault = if part || line.contains("?tagging=") {
                 faults.lock().unwrap().next()
             } else {
                 None
@@ -480,6 +521,10 @@ mod tests {
                 Some(Fault::InternalError) => (
                     "200 OK",
                     "<Error><Code>InternalError</Code></Error>".to_owned(),
+                ),
+                Some(Fault::NoTags) => (
+                    "501 Not Implemented",
+                    "<Error><Code>NotImplemented</Code></Error>".to_owned(),
                 ),
                 None if line.starts_with("POST") && line.contains("uploads=") => (
                     "200 OK",
@@ -539,6 +584,56 @@ mod tests {
         assert_eq!(crc.as_deref(), Some("abc="));
         // Part 1 failed three ways, then succeeded; part 2 went first time.
         assert_eq!(parts(&seen), ["1", "1", "1", "1", "2"]);
+    }
+
+    /// S3 copies an object's tags with it, unless it is told not to. A file
+    /// that an interrupted cleanup tagged may still be reused by a run.
+    #[tokio::test]
+    async fn a_copy_does_not_get_the_tags_of_its_source() {
+        let (endpoint, seen) = fake_s3(vec![]).await;
+        let mut raw = raw(&endpoint);
+        raw.limits.single = 8;
+        raw.copy("src", "dst", 8).await.unwrap();
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.len() == 1 && seen[0].ends_with(" without tags"),
+            "{seen:?}"
+        );
+    }
+
+    /// What deleting a file asks of an S3 that answers tags with `faults`.
+    async fn asked_to_delete(faults: Vec<Fault>) -> Vec<&'static str> {
+        let (endpoint, seen) = fake_s3(faults).await;
+        raw(&endpoint).remove("p/x").await.unwrap();
+        let seen = seen.lock().unwrap();
+        seen.iter()
+            .map(|l| match l.split_once(' ').unwrap() {
+                ("PUT", rest) if rest.contains("?tagging=") => "tag",
+                ("HEAD", _) => "look",
+                ("DELETE", _) => "delete",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    /// The tag must be on the copy that the bucket keeps.
+    #[tokio::test]
+    async fn a_file_is_tagged_before_it_is_deleted() {
+        assert_eq!(asked_to_delete(vec![]).await, ["look", "tag", "delete"]);
+    }
+
+    /// Not every store that speaks S3 has tags, and not every login may set
+    /// them.
+    #[tokio::test]
+    async fn a_file_is_deleted_where_it_cannot_be_tagged() {
+        let asked = asked_to_delete(vec![Fault::NoTags]).await;
+        assert_eq!(asked, ["look", "tag", "delete"]);
+    }
+
+    #[test]
+    fn the_cleanup_tag_is_the_one_the_bucket_ends_sooner() {
+        // The rule's test is in deploy/aws/test/data-kept.test.ts.
+        assert!(super::CLEANED_UP.contains("<Key>elrio</Key><Value>cleaned-up</Value>"));
     }
 
     #[tokio::test]

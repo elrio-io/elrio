@@ -409,8 +409,8 @@ enum Command {
         #[arg(long)]
         no_browser: bool,
     },
-    /// Set up, upgrade or take down an install on AWS, through a role made
-    /// for elrio in your AWS account. Its data is never deleted, and runs in
+    /// Set up, upgrade or take down an install on AWS, or change who can
+    /// reach it, through a role made for elrio in your AWS account. Its data is never deleted, and runs in
     /// progress finish on the version they started with.
     Cloud {
         #[command(subcommand)]
@@ -583,6 +583,15 @@ enum RunsAction {
         #[arg(long)]
         clear: bool,
     },
+    /// Delete the files that a run's steps made for each other, to save
+    /// space. Its results, history and logs stay. Says first what it deletes,
+    /// and asks. Only a run that succeeded.
+    CleanUp {
+        run: String,
+        /// Delete them without asking.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// Analyses (ARCHITECTURE.md §18).
@@ -678,6 +687,19 @@ enum ProjectsAction {
         #[command(subcommand)]
         action: Option<FoldersAction>,
     },
+    /// Say whether a project's runs are cleaned up by themselves, as with
+    /// `elrio runs clean-up`, or change that. `elrio serve` does the
+    /// cleaning up. Runs that were accepted stay as they are, and so do
+    /// those of a pipeline that marks no output as a result.
+    CleanUp {
+        key: core_types::project::ProjectKey,
+        /// Clean up each run this many days after it succeeds.
+        #[arg(long, value_name = "DAYS", conflicts_with = "never")]
+        after_days: Option<u32>,
+        /// Clean up runs only by hand, as it is unless you change it.
+        #[arg(long)]
+        never: bool,
+    },
 }
 
 /// A project's S3 folders (ARCHITECTURE.md §18).
@@ -709,6 +731,10 @@ enum CloudAction {
     /// named, or change a setting: it shows what will change and asks
     /// first. Its data is never touched.
     Upgrade(cloud::UpgradeArgs),
+    /// Let the internet address you are at reach the install, such as after
+    /// it changed, or change which addresses may: it goes by your rights in
+    /// AWS, shows what will change and asks first.
+    Allow(cloud::AllowArgs),
     /// Take down the install's machines, for an admin of the install: its
     /// bucket, database and accounts stay, and `up` brings it back.
     Down(cloud::DownArgs),

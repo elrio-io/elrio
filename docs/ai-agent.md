@@ -49,7 +49,7 @@ pipeline](write-a-pipeline.md) and to check its work with `elrio plan`.
 |---|---|
 | Look at runs, logs, files and pipelines | Always |
 | Add a project or an analysis, or give a run a title | Always |
-| Start a run, stop a run, or reuse earlier results | Asks you |
+| Start a run, stop a run, clean one up, or reuse earlier results | Asks you |
 | Move a run to another project | Asks you |
 | Add a pipeline version for others to use | Asks you |
 | Add or remove accounts, or sign off results | Never |
