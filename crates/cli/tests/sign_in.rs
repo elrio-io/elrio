@@ -285,6 +285,10 @@ fn location(res: &reqwest::Response) -> String {
         .to_owned()
 }
 
+/// The cookie of a browser that signed in at a load balancer in front of
+/// elrio (`load_balancer`). Without one in front, nothing reads it.
+const LET_IN: &str = "AWSELBAuthSessionCookie-0=in";
+
 /// Signs in through the stand-in as `email`, and returns the last answer
 /// from elrio: a redirect with the login cookie, or a refusal.
 async fn sign_in_as(
@@ -296,6 +300,7 @@ async fn sign_in_as(
     let c = http();
     let start = c
         .get(format!("{}/sign-in?return={back_to}", server.base))
+        .header(COOKIE, LET_IN)
         .send()
         .await
         .unwrap();
@@ -314,7 +319,7 @@ async fn sign_in_as(
         "{done}"
     );
     c.get(done)
-        .header(COOKIE, format!("elrio_sign_in={flow}"))
+        .header(COOKIE, format!("elrio_sign_in={flow}; {LET_IN}"))
         .send()
         .await
         .unwrap()
@@ -340,7 +345,7 @@ async fn get(server: &Server, login: Option<&str>, path: &str) -> (StatusCode, V
 async fn get_text(server: &Server, login: Option<&str>, path: &str) -> (StatusCode, String) {
     let mut req = http().get(format!("{}{path}", server.base));
     if let Some(l) = login {
-        req = req.header(COOKIE, format!("elrio_login={l}"));
+        req = req.header(COOKIE, format!("elrio_login={l}; {LET_IN}"));
     }
     let res = req.send().await.unwrap();
     (res.status(), res.text().await.unwrap_or_default())
@@ -357,7 +362,7 @@ async fn post(
         .header("Content-Type", "application/json")
         .body(body.to_string());
     if let Some(l) = login {
-        req = req.header(COOKIE, format!("elrio_login={l}"));
+        req = req.header(COOKIE, format!("elrio_login={l}; {LET_IN}"));
     }
     let res = req.send().await.unwrap();
     let status = res.status();
@@ -1396,7 +1401,7 @@ async fn sign_in_with(server: &Server, form: &[(&str, &str)]) -> reqwest::Respon
     }
     let back = c.get(approve).send().await.unwrap();
     c.get(location(&back))
-        .header(COOKIE, format!("elrio_sign_in={flow}"))
+        .header(COOKIE, format!("elrio_sign_in={flow}; {LET_IN}"))
         .send()
         .await
         .unwrap()
@@ -2190,7 +2195,8 @@ fn start_login(
     config: &Path,
     agent: Option<&str>,
 ) -> (Child, BufReader<std::process::ChildStderr>, reqwest::Url) {
-    let mut args = vec!["login", &server.base, "--no-browser"];
+    let address = server.base.as_str();
+    let mut args = vec!["login", address, "--no-browser"];
     if let Some(a) = agent {
         args.extend(["--agent", a]);
     }
@@ -2209,7 +2215,7 @@ fn start_login(
     let page = loop {
         let mut line = String::new();
         assert!(stderr.read_line(&mut line).unwrap() > 0, "no page to open");
-        if let Some(at) = line.find(&format!("{}/agents/connect?", server.base)) {
+        if let Some(at) = line.find(&format!("{address}/agents/connect?")) {
             break reqwest::Url::parse(line[at..].trim()).unwrap();
         }
     };
@@ -2333,6 +2339,205 @@ async fn an_agent_gets_its_key_through_the_browser_and_elrio_mcp_uses_it() {
     drop(stdin);
     let _ = mcp.kill();
     let _ = mcp.wait();
+}
+
+/// A load balancer that checks sign-ins as AWS's does (ARCHITECTURE.md
+/// §14.7): a request with `Authorization: Bearer` needs an access token the
+/// sign-in service gave a laptop, and any other needs the browser's cookie.
+/// Returns its address and the port that it passes requests on to.
+async fn load_balancer() -> (String, u16) {
+    use axum::body::Body;
+    use axum::extract::Request;
+    use axum::response::{IntoResponse, Response};
+    let port = free_port();
+    let app = axum::Router::new().fallback(move |req: Request| async move {
+        let (parts, body) = req.into_parts();
+        let header = |n: &str| {
+            parts
+                .headers
+                .get(n)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+        };
+        let let_in = match header("authorization").strip_prefix("Bearer ") {
+            Some(token) => testkit::sign_in::lets_a_laptop_in(token),
+            None => header("cookie").contains("AWSELBAuthSessionCookie-0="),
+        };
+        if !let_in {
+            return (StatusCode::UNAUTHORIZED, "stopped by the load balancer").into_response();
+        }
+        let path = parts.uri.path_and_query().unwrap().as_str();
+        let res = http()
+            .request(
+                parts.method.clone(),
+                format!("http://127.0.0.1:{port}{path}"),
+            )
+            .headers(parts.headers.clone())
+            .body(axum::body::to_bytes(body, usize::MAX).await.unwrap())
+            .send()
+            .await
+            .unwrap();
+        let mut out = Response::builder().status(res.status());
+        *out.headers_mut().unwrap() = res.headers().clone();
+        out.body(Body::from_stream(res.bytes_stream())).unwrap()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (address, port)
+}
+
+/// `elrio serve` behind `load_balancer`.
+async fn serve_behind_a_load_balancer(sb: &Sandbox, sign_in: &testkit::sign_in::SignIn) -> Server {
+    let (address, port) = load_balancer().await;
+    let mut server = sb
+        .try_serve(&[
+            "serve",
+            "--listen",
+            &format!("127.0.0.1:{port}"),
+            "--allow-launch",
+            "--allow-process-steps",
+            "--sign-in",
+            &sign_in.issuer,
+            "--sign-in-client",
+            testkit::sign_in::CLIENT_ID,
+            "--sign-in-front",
+            testkit::sign_in::COMMAND_LINE_CLIENT,
+            "--address",
+            &address,
+        ])
+        .unwrap();
+    server.base = address;
+    server
+}
+
+/// Allows a login in the browser, and follows it through the sign-in service
+/// until the laptop has its answer.
+async fn allow_through_the_service(
+    server: &Server,
+    login: &str,
+    page: &reqwest::Url,
+) -> reqwest::Response {
+    let as_person = page.query_pairs().any(|(k, v)| k == "as" && v == "person");
+    let mut body = json!({ "challenge": query(page, "challenge"), "agent": "command-line" });
+    if as_person {
+        body["as_person"] = json!(true);
+    } else {
+        body["agent"] = json!(query(page, "agent"));
+    }
+    let (status, handed) = post(server, Some(login), "/api/v1/keys/hand-off", &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{handed}");
+    let mut done =
+        reqwest::Url::parse(&format!("http://127.0.0.1:{}/done", query(page, "port"))).unwrap();
+    done.query_pairs_mut()
+        .append_pair("code", handed["code"].as_str().unwrap())
+        .append_pair("state", &query(page, "state"))
+        .append_pair("issuer", handed["front"]["issuer"].as_str().unwrap())
+        .append_pair("client", handed["front"]["client"].as_str().unwrap());
+    let sent_on = http().get(done).send().await.unwrap();
+    assert_eq!(sent_on.status(), StatusCode::FOUND);
+    // Someone signed in there already is sent straight back.
+    let mut there = reqwest::Url::parse(&location(&sent_on)).unwrap();
+    there.set_path("/approve");
+    there
+        .query_pairs_mut()
+        .append_pair("email", "sam@example.com");
+    let back = http().get(there).send().await.unwrap();
+    http().get(location(&back)).send().await.unwrap()
+}
+
+// The load balancer answers while the test waits for a command.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn elrio_login_gets_the_command_line_past_a_load_balancer_that_checks_sign_ins() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    let server = serve_behind_a_load_balancer(&sb, &sign_in).await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let config = tempfile::tempdir().unwrap();
+    let runs = || {
+        Command::new(env!("CARGO_BIN_EXE_elrio"))
+            .args(["--api", &server.base, "runs"])
+            .env_clear()
+            .env("PATH", "/bin:/usr/bin")
+            .env("XDG_CONFIG_HOME", config.path())
+            .env("ELRIO_KEY_STORE", "file")
+            .output()
+            .unwrap()
+    };
+    assert!(!runs().status.success(), "nobody signed in yet");
+
+    let (child, mut stderr, page) = start_login(&server, config.path(), None);
+    let answer = allow_through_the_service(&server, &sam, &page).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    let out = child.wait_with_output().unwrap();
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stderr, &mut rest).unwrap();
+    assert!(out.status.success(), "{rest}");
+
+    // A new process has only what renews the sign-in, and gets through.
+    let out = runs();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // An elrio key alone stops at the load balancer.
+    let key = make_key(&server, &sam, "claude-code").await;
+    let alone = http()
+        .get(format!("{}/api/v1/runs", server.base))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(alone.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(alone.text().await.unwrap(), "stopped by the load balancer");
+    // And a sign-in at the service alone stops at elrio.
+    let token = http()
+        .get(format!("{}/api/v1/runs", server.base))
+        .bearer_auth("stand-in.laptop.0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(token.status(), StatusCode::UNAUTHORIZED);
+    assert_ne!(token.text().await.unwrap(), "stopped by the load balancer");
+}
+
+// The load balancer answers while the test waits for a command.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn elrio_mcp_gets_past_a_load_balancer_that_checks_sign_ins() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    let server = serve_behind_a_load_balancer(&sb, &sign_in).await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let config = tempfile::tempdir().unwrap();
+    let (child, _stderr, page) = start_login(&server, config.path(), Some("claude-code"));
+    allow_through_the_service(&server, &sam, &page).await;
+    assert!(child.wait_with_output().unwrap().status.success());
+    mcp_asks_to_start(&server, config.path(), &["--agent", "claude-code"]);
+    let asked = requests_of(&server, &sam).await;
+    assert_eq!(asked.len(), 1, "{asked:?}");
+}
+
+// The load balancer answers while the test waits for a command.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signing_out_ends_the_load_balancers_sign_in_too() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = Sandbox::with_accounts();
+    let server = serve_behind_a_load_balancer(&sb, &sign_in).await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let res = http()
+        .post(format!("{}/api/v1/sign-out", server.base))
+        .header(COOKIE, format!("elrio_login={sam}; {LET_IN}"))
+        .header("Content-Type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "{}", res.status());
+    assert_eq!(
+        set_cookie(&res, "AWSELBAuthSessionCookie-0").as_deref(),
+        Some("")
+    );
 }
 
 #[tokio::test]

@@ -82,7 +82,8 @@ pub struct Settings {
     #[arg(long)]
     pub address: Option<String>,
     /// The internet addresses that may reach it, such as
-    /// 203.0.113.7,198.51.100.0/24.
+    /// 203.0.113.7,198.51.100.0/24, or anywhere: then AWS asks everyone to
+    /// sign in, with an authenticator app, before they reach elrio.
     #[arg(long)]
     pub allow_from: Option<String>,
     /// The most worker machines at once.
@@ -126,8 +127,15 @@ fn bare_address(a: &str) -> String {
         .to_owned()
 }
 
+/// What the list holds for an install open to anywhere: the setup's template
+/// then has AWS check sign-ins (deploy/aws/lib/elrio-stack.ts, `ANYWHERE`).
+const ANYWHERE: &str = "0.0.0.0/0";
+
 /// Each address as a CIDR block: `203.0.113.7` is `203.0.113.7/32`.
 fn cidrs(list: &str) -> String {
+    if list.trim() == "anywhere" {
+        return ANYWHERE.to_owned();
+    }
     list.split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -140,6 +148,67 @@ fn cidrs(list: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// Refuses a list that lets in everyone, or nearly, without saying
+/// "anywhere": AWS would not check sign-ins then.
+fn no_wide_ranges(list: &str) -> Result<()> {
+    if list == ANYWHERE {
+        return Ok(());
+    }
+    for entry in list.split(',').map(str::trim) {
+        let bits = entry
+            .split_once('/')
+            .and_then(|(_, b)| b.parse::<u32>().ok());
+        if entry == "anywhere" || entry == "anywhere/32" || bits.is_some_and(|b| b < 8) {
+            bail!(
+                "{entry} in the list lets in far more than the people who use the install. Give the addresses they use, or open it to everyone who signs in: --allow-from anywhere, with nothing else in the list"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether an install set up from `template` with these settings is open to
+/// anywhere. An error if it would be and the template, one of an older
+/// release, has no check of sign-ins.
+fn open_to_anywhere(
+    template: &[u8],
+    params: &BTreeMap<String, Value>,
+    current: Option<&BTreeMap<String, String>>,
+) -> Result<bool> {
+    let now = |k: &str| match params.get(k) {
+        Some(Value::Set(v)) => Some(v.as_str()),
+        _ => current.and_then(|c| c.get(k)).map(String::as_str),
+    };
+    if now("AllowFrom") != Some(ANYWHERE) || now("PublicAddress").is_none_or(str::is_empty) {
+        return Ok(false);
+    }
+    let t: serde_json::Value =
+        serde_json::from_slice(template).context("the release's template is not JSON")?;
+    if t["Conditions"]["Anywhere"].is_null() {
+        bail!(
+            "that release can't check sign-ins at the load balancer, so it can't be open to anywhere: choose a newer one, or give --allow-from the addresses that people use"
+        );
+    }
+    Ok(true)
+}
+
+/// What opening an install to anywhere, or closing it again, means for the
+/// people who use it. None if neither happens.
+fn anywhere_words(was: bool, is: bool) -> Option<&'static str> {
+    match (was, is) {
+        (false, true) => Some(
+            "  It opens to every internet address. AWS then asks everyone to sign in before they\n\
+             \x20 reach elrio, with an authenticator app, such as one on a phone. People set it up\n\
+             \x20 at their next sign-in, and run elrio login again on each computer.\n",
+        ),
+        (true, false) => Some(
+            "  Only the addresses in the list can reach it from now on, and AWS no longer asks\n\
+             \x20 for an authenticator app.\n",
+        ),
+        _ => None,
+    }
 }
 
 /// Where AWS says which address a request came from, unless
@@ -182,8 +251,15 @@ fn listed(given: &str) -> Result<String> {
             "{given} is an address inside your own network, which the install never sees. Without an address, elrio cloud allow finds the right one"
         );
     }
-    if bits == 0 {
-        bail!("{given} is the whole internet: list only the addresses that people use");
+    if bits < 8 {
+        bail!(
+            "{given} is {} internet: list only the addresses that people use, or open the install to everyone who signs in with elrio cloud upgrade --allow-from anywhere",
+            if bits == 0 {
+                "the whole"
+            } else {
+                "a large part of the"
+            }
+        );
     }
     Ok(format!("{}/{bits}", network(ip, bits)))
 }
@@ -431,6 +507,7 @@ fn parameters(
                 "a public address needs the internet addresses that may reach it: give --allow-from, such as 203.0.113.7"
             );
         }
+        no_wide_ranges(allow.map_or("", String::as_str))?;
     }
     Ok(out)
 }
@@ -754,10 +831,18 @@ fn up_preview(
                 set("MaxWorkers").unwrap_or("4")
             );
             if let Some(a) = address {
-                s.push_str(&format!(
-                    "  A public address, https://{a}, reached only from {}.\n",
-                    set("AllowFrom").unwrap_or_default().replace(',', ", ")
-                ));
+                let from = set("AllowFrom").unwrap_or_default();
+                if from == ANYWHERE {
+                    s.push_str(&format!(
+                        "  A public address, https://{a}, open to every internet address: AWS asks\n\
+                         \x20 everyone to sign in, with an authenticator app, before they reach elrio.\n"
+                    ));
+                } else {
+                    s.push_str(&format!(
+                        "  A public address, https://{a}, reached only from {}.\n",
+                        from.replace(',', ", ")
+                    ));
+                }
             } else {
                 s.push_str(
                     "  No public address: people reach it through a Session Manager tunnel.\n",
@@ -1212,6 +1297,7 @@ pub async fn up(a: &UpArgs) -> Result<ExitCode> {
         None,
         plan == UpPlan::BringBack,
     )?;
+    open_to_anywhere(template, &first, current)?;
     eprint!(
         "{}",
         up_preview(&plan, &a.at.stack, &aws.region, &target, &first)
@@ -1278,8 +1364,10 @@ pub async fn up(a: &UpArgs) -> Result<ExitCode> {
     match &setup.address {
         Some(api) => {
             eprintln!("Waiting for {api} to answer; a new server machine takes a few minutes.");
-            wait_for(api, &target, Duration::from_secs(20 * 60)).await?;
-            if plan == UpPlan::BringBack {
+            let answered = wait_for(api, &target, Duration::from_secs(20 * 60)).await?;
+            if answered == Answered::SignIn {
+                eprintln!("{}", sign_in_again(api));
+            } else if plan == UpPlan::BringBack {
                 record_change(api, engine::launch::Change::Up, &target).await;
             }
             eprintln!("elrio {target} is up at {api}.");
@@ -1376,6 +1464,9 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
     let files = releases.download(&target).await?;
     // The setup's next version, if the release carries one: previewed as a
     // change set, which is only carried out after a yes.
+    let was_open = stack.params.get("AllowFrom").map(String::as_str) == Some(ANYWHERE)
+        && setup.address.is_some();
+    let mut open = was_open;
     let changes = match files.template.as_deref() {
         Some(template) => {
             let names = template_parameters(template)?;
@@ -1396,6 +1487,7 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
                 zones.as_deref(),
                 true,
             )?;
+            open = open_to_anywhere(template, &params, Some(&stack.params))?;
             aws.change_set(&u.at.stack, template, &params).await?
         }
         None => None,
@@ -1447,6 +1539,9 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
             effect
         )
     );
+    if let Some(words) = anywhere_words(was_open, open) {
+        eprint!("{words}");
+    }
     let new_server = effect.new_server;
     if silent {
         eprint!("{}", repair_words(&machine, new_server));
@@ -1501,18 +1596,21 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
         aws.drop_change_set(&c.arn).await;
     }
     changed?;
+    let mut answered = Answered::Elrio;
     if new_server {
         eprintln!("A new server machine is starting on {target}; waiting for it to answer.");
-        wait_for(&api, &target, Duration::from_secs(20 * 60)).await?;
+        answered = wait_for(&api, &target, Duration::from_secs(20 * 60)).await?;
     } else if silent
         || current.as_deref() != Some(target.as_str())
         || setup_changes.is_some_and(changes_settings)
     {
         restart_server(&ssm, &setup, &target, &aws.region).await?;
         eprintln!("Restarted the server on {target}; waiting for it to answer.");
-        wait_for(&api, &target, Duration::from_secs(120)).await?;
+        answered = wait_for(&api, &target, Duration::from_secs(120)).await?;
     }
-    if current.as_deref() != Some(target.as_str()) {
+    if answered == Answered::SignIn {
+        eprintln!("{}", sign_in_again(&api));
+    } else if current.as_deref() != Some(target.as_str()) {
         let kept = record(&api, current.as_deref(), &target).await;
         match kept {
             // Whoever repaired it may be no admin, or not signed in.
@@ -1564,6 +1662,14 @@ async fn change_the_list(
             "the install {name} was made before elrio cloud: run elrio cloud upgrade --allow-from once first"
         )
     })?;
+    if current == ANYWHERE {
+        eprintln!(
+            "{api} is open to every internet address, for people who sign in, so there is no list to change.\n\
+             If it doesn't let you in, sign in again: elrio login {api}\n\
+             To let in only some addresses: elrio cloud upgrade --allow-from 203.0.113.7"
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     let add: Vec<String> = match here {
         Some(h) => vec![h.to_owned()],
         None => a.addresses.clone(),
@@ -2408,6 +2514,8 @@ enum Silence {
     Nothing(String),
     /// It answers that it, or the server behind it, fails.
     Failing(String),
+    /// AWS's load balancer asks for a sign-in first.
+    Front,
 }
 
 /// Only an admin of the install, a person signed in with `elrio login`.
@@ -2441,6 +2549,9 @@ async fn admin_or_silent(api: &str, repair: bool) -> Result<bool> {
 fn silent_words(api: &str, why: &Silence) -> String {
     match why {
         Silence::Failing(why) => format!("cannot reach {api}: {why}"),
+        Silence::Front => format!(
+            "AWS asks for a sign-in before {api}: sign this command line in with `elrio login {api}`, then try again"
+        ),
         Silence::Nothing(why) if api.starts_with("https://") => format!(
             "cannot reach {api}: {why}. If your internet address changed, elrio cloud allow lets the new one in"
         ),
@@ -2456,6 +2567,7 @@ async fn ask_admin(api: &str, what: &str) -> Result<Asked> {
             .timeout(Duration::from_secs(30)),
         api,
     )
+    .await
     .send()
     .await;
     let res = match sent {
@@ -2470,6 +2582,9 @@ async fn ask_admin(api: &str, what: &str) -> Result<Asked> {
         ))));
     }
     if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+        if from_the_front(res.status(), &res.text().await.unwrap_or_default()) {
+            return Ok(Asked::Silent(Silence::Front));
+        }
         bail!(
             "{api} has logins: sign this command line in with `elrio login {api}`, then try again"
         );
@@ -2675,6 +2790,7 @@ async fn runs_in_progress(api: &str) -> Result<Vec<String>> {
             reqwest::Client::new().get(format!("{api}/api/v1/runs?limit={PAGE}{before}")),
             api,
         )
+        .await
         .send()
         .await?
         .error_for_status()?;
@@ -2848,21 +2964,51 @@ async fn restart_server(
     .map(drop)
 }
 
-/// Waits until the server answers, running `version`.
-async fn wait_for(api: &str, version: &str, within: Duration) -> Result<()> {
+/// Who answers at an install's address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answered {
+    Elrio,
+    /// AWS's load balancer, which asks for a sign-in this computer doesn't
+    /// have.
+    SignIn,
+}
+
+fn sign_in_again(api: &str) -> String {
+    format!(
+        "AWS asks for a sign-in before {api}, and this computer has none yet, so this was not kept in the install's history. Sign in: elrio login {api}"
+    )
+}
+
+/// Whether a refusal is the load balancer's: elrio's own say why, in JSON.
+fn from_the_front(status: reqwest::StatusCode, body: &str) -> bool {
+    status == reqwest::StatusCode::UNAUTHORIZED
+        && !serde_json::from_str::<serde_json::Value>(body).is_ok_and(|b| b["error"].is_string())
+}
+
+/// Waits until the server answers, running `version`. Where AWS checks
+/// sign-ins and this computer has none, AWS's refusal has to do: the server
+/// machine has said by then that elrio runs on it.
+async fn wait_for(api: &str, version: &str, within: Duration) -> Result<Answered> {
     let deadline = Instant::now() + within;
     loop {
         let got = crate::login::signed_in(
             reqwest::Client::new().get(format!("{api}/api/v1/permissions")),
             api,
         )
+        .await
         .send()
         .await;
-        if let Ok(res) = got
-            && let Ok(p) = res.json::<engine::launch::Permissions>().await
-            && p.version == version
-        {
-            return Ok(());
+        if let Ok(res) = got {
+            let status = res.status();
+            let body = res.text().await.unwrap_or_default();
+            if from_the_front(status, &body) {
+                return Ok(Answered::SignIn);
+            }
+            if let Ok(p) = serde_json::from_str::<engine::launch::Permissions>(&body)
+                && p.version == version
+            {
+                return Ok(Answered::Elrio);
+            }
         }
         if Instant::now() > deadline {
             bail!(
@@ -2880,6 +3026,7 @@ async fn record(api: &str, from: Option<&str>, to: &str) -> Result<()> {
         reqwest::Client::new().post(format!("{api}/api/v1/install/upgrades")),
         api,
     )
+    .await
     .json(&engine::launch::NewUpgrade {
         from: from.map(str::to_owned),
         to: to.to_owned(),
@@ -2902,6 +3049,7 @@ async fn record_change(api: &str, change: engine::launch::Change, version: &str)
         reqwest::Client::new().post(format!("{api}/api/v1/install/changes")),
         api,
     )
+    .await
     .json(&engine::launch::NewInstallChange {
         change,
         version: version.to_owned(),
@@ -3940,6 +4088,89 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
     }
 
     #[test]
+    fn an_install_opens_to_anywhere_only_by_that_word_and_with_sign_ins_checked() {
+        let with = |allow: &str| {
+            let settings = Settings {
+                alert_email: Some("a@example.com".to_owned()),
+                admin_email: Some("b@example.com".to_owned()),
+                admin_name: Some("B".to_owned()),
+                address: Some("elrio.example.com".to_owned()),
+                allow_from: Some(allow.to_owned()),
+                ..Settings::default()
+            };
+            parameters(&names(), None, &settings, Some("Z1"), None, false)
+        };
+        let p = with("anywhere").unwrap();
+        assert_eq!(p["AllowFrom"], Value::Set("0.0.0.0/0".to_owned()));
+        // The template's condition is this one value: anything wider than a
+        // list, but not it, would be open with no check.
+        for wide in [
+            "0.0.0.0/0,203.0.113.7",
+            "0.0.0.0/1,128.0.0.0/1",
+            "anywhere,203.0.113.7",
+            "203.0.113.7,0.0.0.0/7",
+        ] {
+            let err = with(wide).unwrap_err().to_string();
+            assert!(err.contains("--allow-from anywhere"), "{wide}: {err}");
+        }
+        let checks = br#"{"Conditions": {"Anywhere": {}}}"#;
+        let older = br#"{"Conditions": {}}"#;
+        assert!(open_to_anywhere(checks, &p, None).unwrap());
+        let err = open_to_anywhere(older, &p, None).unwrap_err().to_string();
+        assert!(err.contains("can't check sign-ins"), "{err}");
+        assert!(!open_to_anywhere(older, &with("203.0.113.7").unwrap(), None).unwrap());
+        // Going back to an older release keeps the setting, and is refused.
+        let open: BTreeMap<String, String> = [
+            ("AllowFrom", ANYWHERE),
+            ("PublicAddress", "elrio.example.com"),
+        ]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into();
+        let keep = BTreeMap::from([("AllowFrom".to_owned(), Value::Keep)]);
+        assert!(open_to_anywhere(older, &keep, Some(&open)).is_err());
+
+        let text = up_preview(&UpPlan::Create, "Elrio", "us-east-1", "0.5.0", &p);
+        assert!(text.contains("with an authenticator app"), "{text}");
+        assert!(
+            anywhere_words(false, true)
+                .unwrap()
+                .contains("authenticator")
+        );
+        assert_eq!(anywhere_words(true, true), None);
+    }
+
+    /// What the load balancer answers when it has nobody's sign-in.
+    async fn refuses_at_the_front() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(|| async {
+            (
+                axum::http::StatusCode::UNAUTHORIZED,
+                "<html>401 Authorization Required</html>",
+            )
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        address
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_that_aws_asks_for_is_told_from_elrios_own() {
+        let api = refuses_at_the_front().await;
+        // After an upgrade that opened it: the new version can't be seen.
+        let answered = wait_for(&api, "0.5.0", Duration::ZERO).await.unwrap();
+        assert_eq!(answered, Answered::SignIn);
+        let err = admin_or_silent(&api, false).await.unwrap_err().to_string();
+        assert!(err.contains(&format!("elrio login {api}")), "{err}");
+        // A server that is broken behind it can still be repaired: whether it
+        // is, its own machine says.
+        assert!(!admin_or_silent(&api, true).await.unwrap());
+        assert!(!from_the_front(
+            reqwest::StatusCode::UNAUTHORIZED,
+            r#"{"error":"sign in first"}"#
+        ));
+    }
+
+    #[test]
     fn taking_over_an_install_keeps_the_zones_its_network_is_in() {
         // Our test install, made with scripts/deploy.sh, names its zones;
         // "the region's first zones" would make AWS replace its subnets, and
@@ -4623,6 +4854,7 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
         for (add, remove, why) in [
             (&["192.168.1.20"][..], &[][..], "inside your own network"),
             (&["0.0.0.0/0"], &[], "the whole internet"),
+            (&["128.0.0.0/1"], &[], "a large part of the internet"),
             (&["my-laptop"], &[], "is not an internet address"),
             (&["2001:db8::1"], &[], "is not an internet address"),
             (&[], &["192.0.2.4"], "is not in the list"),

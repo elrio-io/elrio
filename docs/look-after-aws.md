@@ -55,6 +55,41 @@ open your sign-in page:
 elrio cloud allow --remove 203.0.113.7
 ```
 
+## Let people sign in from anywhere
+
+If people's addresses change often, you can drop the list. AWS then asks everyone for a
+password and a code from an authenticator app before they reach elrio:
+
+```sh
+elrio cloud upgrade --allow-from anywhere
+```
+
+This also moves elrio to the newest release. Your network and your files stay as they are.
+Afterwards, each person:
+
+1. opens elrio and signs in. AWS shows a code to scan with an authenticator app, such as
+   Google Authenticator or 1Password,
+2. runs `elrio login` again on each computer, and
+   [for each AI agent](ai-agent.md#connect-it), because older logins no longer get in.
+
+Programs that have only a key in `ELRIO_KEY` can't get in from then on. If you need them,
+keep the list.
+
+To go back to a list, give the addresses, such as
+`elrio cloud upgrade --allow-from 203.0.113.7`.
+
+### If someone loses their authenticator app
+
+elrio has no button for this yet. An admin does three things:
+
+1. On the **People** page, remove the person.
+2. In the AWS console, open Cognito, choose the user pool and the person under **Users**, and
+   delete them. This needs more rights than the `elrio-install` role has.
+3. On the **People** page, add them again. They get a new first password by email.
+
+Then add them to their projects again. Their earlier runs keep their name. Have at least
+two admins, because nobody can remove the only one.
+
 ## Upgrade
 
 First [update elrio on your own computer](update.md), and read there whether the new release

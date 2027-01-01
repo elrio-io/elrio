@@ -21,6 +21,14 @@ use openidconnect::{
 pub const LOGIN_COOKIE: &str = "elrio_login";
 /// The cookie that ties a sign-in to the browser that started it.
 pub const FLOW_COOKIE: &str = "elrio_sign_in";
+/// The cookies that hold a sign-in at AWS's load balancer, which splits a
+/// long one in up to four.
+pub const FRONT_COOKIES: [&str; 4] = [
+    "AWSELBAuthSessionCookie-0",
+    "AWSELBAuthSessionCookie-1",
+    "AWSELBAuthSessionCookie-2",
+    "AWSELBAuthSessionCookie-3",
+];
 /// How long someone has to finish signing in at the service.
 const FLOW_LIFE: Duration = Duration::from_secs(600);
 
@@ -36,6 +44,9 @@ pub struct Options {
     /// The address people use to reach this server, such as
     /// `https://elrio.example.com`.
     pub address: String,
+    /// The command line's own client at the service, where a load balancer
+    /// in front of elrio checks sign-ins (`--sign-in-front`).
+    pub front: Option<String>,
 }
 
 type Client = CoreClient<
@@ -117,6 +128,8 @@ pub struct SignIn {
     http: Http,
     /// The address people use, without a trailing `/`.
     pub address: String,
+    /// What a laptop signs in with to get past what stands in front.
+    pub front: Option<engine::launch::Front>,
     flows: Mutex<BTreeMap<String, Flow>>,
 }
 
@@ -181,6 +194,10 @@ impl SignIn {
             client,
             http,
             address,
+            front: o.front.map(|client| engine::launch::Front {
+                issuer: o.issuer,
+                client,
+            }),
             flows: Mutex::new(BTreeMap::new()),
         })
     }

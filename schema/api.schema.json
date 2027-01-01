@@ -2956,6 +2956,24 @@
         }
       ]
     },
+    "Front": {
+      "description": "The sign-in service as a laptop's own client of it: what stands in front\nof elrio lets in requests that carry its access token.",
+      "type": "object",
+      "properties": {
+        "client": {
+          "description": "The client identifier for command lines. It has no secret.",
+          "type": "string"
+        },
+        "issuer": {
+          "description": "Its issuer URL.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "issuer",
+        "client"
+      ]
+    },
     "GraphEdge": {
       "description": "From what a step reads, to the step.",
       "type": "object",
@@ -3196,6 +3214,17 @@
       "properties": {
         "code": {
           "type": "string"
+        },
+        "front": {
+          "description": "Set where something in front of elrio checks who is signed in before\nelrio sees a request (ARCHITECTURE.md §19): the laptop signs in there\ntoo, in the same browser.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Front"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

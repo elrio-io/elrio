@@ -41,6 +41,9 @@ const PROMPT: &str = "approve";
 pub struct Elrio {
     api: String,
     http: reqwest::Client,
+    /// The agent's sign-in at what stands in front of the server, if
+    /// something does.
+    front: Option<crate::login::FrontLogin>,
     tool_router: ToolRouter<Self>,
     /// When the server last said this agent's key ends, and its name: in a
     /// key's last 5 days, each answer to the agent says so.
@@ -337,14 +340,23 @@ pub struct StartArgs {
 impl Elrio {
     /// `key` is the agent's own key, for a server with logins
     /// (ARCHITECTURE.md §19): sent with every request.
-    pub fn new(api: &str, key: Option<&str>) -> Self {
+    pub fn new(api: &str, key: Option<&str>, front: Option<crate::login::FrontLogin>) -> Self {
         let mut headers = reqwest::header::HeaderMap::new();
         if let Some(v) = key.filter(|k| !k.trim().is_empty()).and_then(|k| {
-            reqwest::header::HeaderValue::from_str(&format!("Bearer {}", k.trim())).ok()
+            let key = k.trim();
+            let value = match front {
+                Some(_) => key.to_owned(),
+                None => format!("Bearer {key}"),
+            };
+            reqwest::header::HeaderValue::from_str(&value).ok()
         }) {
             let mut v = v;
             v.set_sensitive(true);
-            headers.insert(reqwest::header::AUTHORIZATION, v);
+            let name = match front {
+                Some(_) => reqwest::header::HeaderName::from_static(crate::login::KEY_HEADER),
+                None => reqwest::header::AUTHORIZATION,
+            };
+            headers.insert(name, v);
         }
         Self {
             api: api.trim_end_matches('/').to_owned(),
@@ -354,6 +366,7 @@ impl Elrio {
                 .default_headers(headers)
                 .build()
                 .unwrap_or_default(),
+            front,
             tool_router: Self::tool_router(),
             key_ends: Default::default(),
             local: None,
@@ -399,6 +412,11 @@ impl Elrio {
         &self,
         req: reqwest::RequestBuilder,
     ) -> std::result::Result<reqwest::Response, String> {
+        // Its token lasts minutes, and this server runs for days.
+        let req = match &self.front {
+            Some(f) => f.pass(req).await,
+            None => req,
+        };
         let Some(local) = &self.local else {
             return req.send().await.map_err(|e| self.unreachable(&e));
         };
@@ -1451,17 +1469,22 @@ impl ServerHandler for Elrio {
 pub async fn serve(cli: &crate::Cli, api: Option<&str>, agent: Option<&str>) -> Result<ExitCode> {
     let address = api.map_or_else(crate::local::address, str::to_owned);
     // ELRIO_KEY first; otherwise the key `elrio login --agent` saved.
-    let key = std::env::var("ELRIO_KEY")
+    let given = std::env::var("ELRIO_KEY")
         .ok()
-        .filter(|k| !k.trim().is_empty())
-        .or_else(|| crate::login::saved(&address, agent).map(|s| s.key));
+        .filter(|k| !k.trim().is_empty());
+    let (key, front) = match given {
+        Some(k) => (Some(k), None),
+        None => {
+            crate::login::saved(&address, agent).map_or((None, None), |s| (Some(s.key), s.front))
+        }
+    };
     // Never another agent's key, which would put its name in the history.
     if let (Some(a), None) = (agent, &key) {
         anyhow::bail!(
             "{a} has no key for {address} on this computer: run elrio login {address} --agent {a}"
         );
     }
-    let mut elrio = Elrio::new(&address, key.as_deref());
+    let mut elrio = Elrio::new(&address, key.as_deref(), front);
     if api.is_none() && key.is_none() {
         elrio.local = Some(std::sync::Arc::new(Local {
             cli: cli.clone(),

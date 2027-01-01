@@ -15,6 +15,14 @@ and updating them fixes it.
 If you run your own Postgres, elrio stops after an update and asks you to run
 `elrio db migrate`. With any other setup it updates the database by itself.
 
+## From 0.4.0 or older to a newer version
+
+**If you run elrio on AWS with `--allow-from 0.0.0.0/0`,** the address is open to everyone.
+After this upgrade AWS asks each person to sign in with an authenticator app first. Read [Let
+people sign in from anywhere](look-after-aws.md#let-people-sign-in-from-anywhere) before you
+upgrade, or give a list of addresses with `--allow-from`. A list with a very wide range in it,
+such as `128.0.0.0/1`, is refused.
+
 ## From 0.3.0 or older to a newer version
 
 **Before you upgrade AWS, update elrio on your own computer.** Then allow 15 extra minutes.

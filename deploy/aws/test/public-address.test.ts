@@ -73,6 +73,62 @@ test("only the listed addresses reach the load balancer", () => {
   assert.ok(template().Transform === "AWS::LanguageExtensions", "AWS expands Fn::ForEach");
 });
 
+type Action = { Type: string; Order?: number; [config: string]: unknown };
+type RuleProperties = { Priority: number; Conditions: unknown[]; Actions: Action[] };
+
+/** The https listener's default actions: open to anywhere, and with a list. */
+function byDefault(): { anywhere: Action[]; list: Action[] } {
+  const listeners = Object.values(resources()).filter((r) => r.Type === "AWS::ElasticLoadBalancingV2::Listener");
+  const https = listeners.map((l) => l.Properties as unknown as { Port: number; DefaultActions: { "Fn::If": [string, Action[], Action[]] } }).find((l) => l.Port === 443);
+  const [condition, anywhere, list] = https!.DefaultActions["Fn::If"];
+  assert.equal(condition, "Anywhere");
+  return { anywhere, list };
+}
+
+test("open to anywhere, every request is checked by AWS before it reaches elrio", () => {
+  const conditions = template().Conditions as Record<string, unknown>;
+  assert.equal(text(conditions.Anywhere), text({ "Fn::Equals": [{ "Fn::Join": [",", { Ref: "AllowFrom" }] }, "0.0.0.0/0"] }));
+  assert.equal(text(conditions.Checking), text({ "Fn::And": [{ Condition: "Serving" }, { Condition: "Anywhere" }] }));
+  const rules = Object.values(resources()).filter((r) => r.Type === "AWS::ElasticLoadBalancingV2::ListenerRule");
+  assert.deepEqual(rules.map((r) => r.Condition), ["Checking", "Checking"]);
+  const sorted = rules.map((r) => r.Properties as unknown as RuleProperties).sort((a, b) => a.Priority - b.Priority);
+  for (const actions of [...sorted.map((r) => r.Actions), byDefault().anywhere]) {
+    assert.equal(actions.length, 2);
+    assert.match(actions[0].Type, /^(jwt-validation|authenticate-cognito)$/);
+    assert.equal(actions[1].Type, "forward");
+    assert.ok(actions[0].Order! < actions[1].Order!, "checked first");
+  }
+  // A page signs in again; what a page asks for in the background cannot.
+  assert.match(text(byDefault().anywhere), /"OnUnauthenticatedRequest":"authenticate"/);
+  assert.match(text(sorted[1].Conditions), /\/api\/\*/);
+  assert.match(text(sorted[1].Actions), /"OnUnauthenticatedRequest":"deny"/);
+  // The command line and agents: only an access token of their own client.
+  assert.match(text(sorted[0].Conditions), /"HttpHeaderName":"Authorization","Values":\["Bearer \*"\]/);
+  const jwt = sorted[0].Actions[0].JwtValidationConfig as { AdditionalClaims: { Name: string; Values: unknown[] }[] };
+  assert.deepEqual(jwt.AdditionalClaims.map((c) => c.Name), ["token_use", "client_id"]);
+  assert.deepEqual(jwt.AdditionalClaims[0].Values, ["access"]);
+  assert.match(text(jwt.AdditionalClaims[1].Values), /UsersCommandLine/);
+});
+
+test("with a list of addresses, the load balancer passes requests on as before", () => {
+  assert.deepEqual(byDefault().list.map((a) => a.Type), ["forward"]);
+  // The listener keeps its name: another would be a second one on port 443, which AWS refuses.
+  assert.ok(resources().AddressLbHttps1652EDD1);
+});
+
+test("the checks are there before the load balancer is opened to anywhere", () => {
+  const each = resources()["Fn::ForEach::AllowedAddresses"] as unknown as [string, unknown, Record<string, { DependsOn: string[] }>];
+  for (const rule of Object.values(each[2])) {
+    assert.deepEqual(rule.DependsOn, ["AddressLbHttps1652EDD1", "AgentsSignIn", "ApiSignIn"]);
+  }
+});
+
+test("open to anywhere, everyone needs an authenticator app", () => {
+  const pool = Object.values(resources()).find((r) => r.Type === "AWS::Cognito::UserPool")!.Properties as Record<string, unknown>;
+  assert.deepEqual(pool.MfaConfiguration, { "Fn::If": ["Anywhere", "ON", "OFF"] });
+  assert.deepEqual(pool.EnabledMfas, { "Fn::If": ["Anywhere", ["SOFTWARE_TOKEN_MFA"], { Ref: "AWS::NoValue" }] });
+});
+
 test("no loop shares a name with anything else in the template, which AWS refuses", () => {
   // AWS refused the template on 2026-12-21 for a loop named AllowFrom, like
   // a setting, then for one named Address, like an output; synth alone

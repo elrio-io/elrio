@@ -259,7 +259,8 @@ impl Server {
         query: &[(&str, &str)],
         after: Option<i64>,
     ) -> Result<std::result::Result<Response, String>> {
-        let mut req = crate::login::signed_in(self.http.get(self.url(path, query)?), &self.address);
+        let mut req =
+            crate::login::signed_in(self.http.get(self.url(path, query)?), &self.address).await;
         if let Some(seq) = after {
             req = req.header("last-event-id", seq.to_string());
         }

@@ -30,6 +30,15 @@ test("signing_in_names_the_person_and_signing_out_ends_it", async ({ page }) => 
   await expect(page.getByRole("heading", { name: "Stand-in sign-in" })).toBeVisible();
 });
 
+test("a_sign_in_that_ended_at_the_load_balancer_is_made_again", async ({ page }) => {
+  await signIn(page, "/analyses", "sam@example.com");
+  await expect(page.locator('[data-analysis="1"]')).toBeVisible();
+  // AWS's load balancer answers so once its own sign-in has ended.
+  await page.route("**/api/v1/**", (route) => route.fulfill({ status: 302, headers: { location: "https://issuer.example.com/authorize" } }));
+  await page.goto(`${fixture().url_logins}/analyses`);
+  await expect(page.getByRole("heading", { name: "Stand-in sign-in" })).toBeVisible();
+});
+
 test("a_member_sees_no_buttons_that_change_anything", async ({ page }) => {
   await signIn(page, "/analyses", "lee@example.com");
   await expect(page.locator('[data-analysis="1"]')).toBeVisible();

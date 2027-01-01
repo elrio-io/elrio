@@ -57,8 +57,13 @@ only one user or role, add `--parameter-overrides TrustedPrincipal=<their ARN>`.
 ## 2. Choose how people reach it
 
 **With a web address,** such as `https://elrio.lab.example.com`, people open elrio like any
-other site. Only the internet addresses that you list can reach it. This is the easier way
-for a team.
+other site. This is the easier way for a team. You choose who can reach it:
+
+- **Only the internet addresses that you list,** such as your office's. This is the safer
+  choice, because nobody else can even see the sign-in page.
+- **Everyone who signs in, from anywhere.** AWS then asks each person for a password and a
+  code from an authenticator app before they reach elrio. Choose this if people work from
+  places whose address changes.
 
 **Without one,** nothing can reach elrio from the internet. Each person opens [a
 tunnel](../../docs/look-after-aws.md#open-elrio-without-a-web-address) from their own
@@ -79,7 +84,7 @@ an `NS` record for `lab` with those four. Go on when this command lists the same
 dig +short NS lab.example.com
 ```
 
-Then find the internet address that your office or VPN uses, for example at
+If you chose a list, find the internet address that your office or VPN uses, for example at
 https://checkip.amazonaws.com. You need it in the next step.
 
 ## 3. Start it
@@ -94,8 +99,9 @@ elrio cloud up --region us-east-1 \
 ```
 
 Leave out the last line if you don't want a web address. `--allow-from` is the list of
-internet addresses that can reach elrio. We ask for it because elrio [hasn't had an
-independent security review](../../SECURITY.md) yet.
+internet addresses that can reach elrio. We suggest a list because elrio [hasn't had an
+independent security review](../../SECURITY.md) yet. To let people sign in from anywhere,
+write `--allow-from anywhere`.
 
 elrio shows what it will make and what that costs, and asks before it does anything:
 
@@ -113,7 +119,9 @@ After you agree, it takes about 20 minutes. At the end it says `is up at` and th
 ## 4. Sign in
 
 The admin gets an email from AWS, called "Your elrio login", with a first password. Open the
-web address, sign in with it, and choose a password of your own.
+web address, sign in with it, and choose a password of your own. If you chose
+`--allow-from anywhere`, AWS also shows a code to scan with an authenticator app, such as
+Google Authenticator or 1Password, and asks for a code from it at each sign-in.
 
 Then connect your terminal:
 
@@ -180,7 +188,7 @@ A database can be left behind, which costs about $12 a month.
 | `--alert-email` | Who gets emails about the budget | You have to give it |
 | `--admin-email`, `--admin-name` | The first admin | You have to give them |
 | `--region` | Where in the world it runs | The region of your AWS profile |
-| `--address`, `--allow-from` | The web address, and who can reach it | None |
+| `--address`, `--allow-from` | The web address, and who can reach it: a list of internet addresses, or `anywhere` | None |
 | `--max-workers` | The most worker machines at once | 4 |
 | `--budget-usd` | The monthly budget, in US dollars | 50 |
 | `--public-data` | Public S3 buckets that machines may read | `ngi-igenomes` |

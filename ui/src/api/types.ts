@@ -1513,6 +1513,26 @@ export interface FolderOfProject {
  */
 export interface HandedOff {
   code: string;
+  /**
+   * Set where something in front of elrio checks who is signed in before
+   * elrio sees a request (ARCHITECTURE.md §19): the laptop signs in there
+   * too, in the same browser.
+   */
+  front?: Front | null;
+}
+/**
+ * The sign-in service as a laptop's own client of it: what stands in front
+ * of elrio lets in requests that carry its access token.
+ */
+export interface Front {
+  /**
+   * The client identifier for command lines. It has no secret.
+   */
+  client: string;
+  /**
+   * Its issuer URL.
+   */
+  issuer: string;
 }
 /**
  * Builds asked for a pipeline version's images

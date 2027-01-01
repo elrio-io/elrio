@@ -4,6 +4,8 @@
 #   elrio-max-workers  the most worker machines at once
 #   elrio-logins       true or false
 #   elrio-address      the public address, or none
+#   elrio-sign-in-front  the command line's own client at the sign-in service,
+#                      if the load balancer checks sign-ins, or none
 # Run at first boot, and by `elrio cloud upgrade` after it changes one. It
 # writes /etc/elrio/pool.json (elrio-pool) and serve.env (elrio-serve.service).
 # Anything missing or odd stops it before it writes, so that a setting it
@@ -19,16 +21,19 @@ if [ "${1:-}" = tag ]; then tag "$2"; exit; fi
 workers=$(tag elrio-max-workers)
 logins=$(tag elrio-logins)
 address=$(tag elrio-address)
+front=$(tag elrio-sign-in-front)
 odd() { echo "elrio-settings: $1; nothing changed" >&2; exit 1; }
 [[ $workers =~ ^[0-9]+$ ]] || odd "the most workers is not a number: $workers"
 [[ $logins == true || $logins == false ]] || odd "logins is neither true nor false: $logins"
 [[ $address =~ ^[A-Za-z0-9.-]+$ ]] || odd "not an address: $address"
+[[ $front =~ ^[A-Za-z0-9]+$ ]] || odd "not a client: $front"
 [[ $address == none || $logins == true ]] || odd "a public address needs logins"
 
 listen=127.0.0.1:8080 site=http://localhost:8080
 if [ "$address" != none ]; then listen=0.0.0.0:8080 site=https://$address; fi
 args=
 if [ "$logins" = true ]; then args="$(cat "$etc/sign-in") --address $site"; fi
+if [ "$logins" = true ] && [ "$front" != none ]; then args="$args --sign-in-front $front"; fi
 python3 - "$etc" "$workers" <<'PY'
 import json, sys
 etc, workers = sys.argv[1:]

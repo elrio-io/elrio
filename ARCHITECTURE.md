@@ -3256,6 +3256,37 @@ may do is not built (issue 97).
   `127.0.0.1:8080`), and `--address` is `https://<host>`; Cognito's client
   accepts both it and the tunnel's address. An address without logins is
   refused at synth. `deploy/aws/test` checks this from the template.
+- **Open to anywhere** (`AllowFrom` is exactly `0.0.0.0/0`, which
+  `--allow-from anywhere` writes; template condition `Anywhere`). The ALB
+  then passes on only requests of people who signed in, and elrio checks its
+  own login or key after it, as everywhere. So nobody without an account can
+  send elrio a request.
+  - Three checks, by listener rule: `Authorization: Bearer …` must be an
+    access token of the pool (`jwt-validation`: issuer, signature, expiry,
+    `token_use` `access`, `client_id` the command line's client); `/api/*`
+    needs the ALB's Cognito session and gets 401 without; anything else is
+    sent to sign in. The user pool then has `MfaConfiguration: ON`, with an
+    authenticator app only.
+  - The ingress rules depend on the checks, so the address never opens first.
+    Going back to a list, the checks go before AWS removes the old ingress
+    rules, in the same update: for those minutes only elrio's own login
+    stands.
+  - `elrio cloud` refuses a range wider than /8 and `anywhere` beside other
+    entries, since the condition would not hold, and a release whose template
+    has no condition `Anywhere`.
+  - Both app clients exist with a list too, because the elrio-install role may
+    not delete one. With a list nothing else differs: no check, no MFA.
+  - `elrio serve --sign-in-front <client>` (from the machine's tag
+    `elrio-sign-in-front`) adds `front { issuer, client }` to the answer of
+    `keys/hand-off`. The page passes it on to the laptop, which sends the
+    browser on to the service (authorization code, PKCE, its own
+    `http://127.0.0.1:<port>/signed-in`), and keeps the refresh token (30
+    days) beside the elrio key. `login::signed_in` and `mcp` then send an
+    access token (15 minutes, renewed in the process) as `Authorization`, and
+    the elrio key as `elrio-key`. A bearer value with a dot is a JWT and never
+    read as a key. `ELRIO_KEY` alone has no such token and does not get in.
+  - Signing out also ends the ALB's cookies. A removed person's tokens can no
+    longer be renewed (`AdminDisableUser`); elrio refuses them at once.
 - **Agents' keys** (`elrio_agent_keys (id PK, token_hash UNIQUE, account,
   agent, created_ms)`, deletable). A key is `elrio_key_` and 32 random
   bytes in hex, shown once and stored only as `blake3(token)`; its id is 8

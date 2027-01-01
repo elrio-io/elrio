@@ -238,6 +238,17 @@ test("a_person_allows_an_agent_on_their_laptop_and_the_laptop_collects_its_key",
   expect(errors).toEqual([]);
 });
 
+test("the_laptop_is_told_where_to_sign_in_when_a_load_balancer_checks_that_too", async ({ page }) => {
+  const l = await laptop();
+  await signIn(page, `/agents/connect?agent=claude-code&port=${l.port}&state=s4&challenge=${CHALLENGE}`, "sam@example.com");
+  const front = { issuer: "https://issuer.example.com/pool", client: "command-line-client" };
+  await page.route("**/api/v1/keys/hand-off", (route) => route.fulfill({ status: 201, json: { code: "c1", front } }));
+  await page.getByRole("button", { name: "Allow" }).click();
+  const answer = await l.answer;
+  l.close();
+  expect(Object.fromEntries(answer.searchParams)).toEqual({ code: "c1", state: "s4", ...front });
+});
+
 test("a_person_cancels_and_the_laptop_is_told", async ({ page }) => {
   const l = await laptop();
   await signIn(page, `/agents/connect?agent=claude-code&port=${l.port}&state=s2&challenge=${CHALLENGE}`, "sam@example.com");

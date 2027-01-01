@@ -573,6 +573,21 @@ pub struct KeyHandOff {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HandedOff {
     pub code: String,
+    /// Set where something in front of elrio checks who is signed in before
+    /// elrio sees a request (ARCHITECTURE.md §19): the laptop signs in there
+    /// too, in the same browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<Front>,
+}
+
+/// The sign-in service as a laptop's own client of it: what stands in front
+/// of elrio lets in requests that carry its access token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Front {
+    /// Its issuer URL.
+    pub issuer: String,
+    /// The client identifier for command lines. It has no secret.
+    pub client: String,
 }
 
 /// `elrio login` collecting its key: the code the browser brought, and the
