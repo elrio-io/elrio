@@ -921,3 +921,36 @@ fn a_runs_graph_is_of_the_files_it_ran_with() {
         assert_eq!(graph, version["graph"], "{}", r["number"]);
     }
 }
+
+#[test]
+fn a_pipeline_that_names_a_step_twice_is_neither_run_nor_added() {
+    let sb = Sandbox::new();
+    let file = sb.path("pipelines/count/pipeline.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    // A copy of a step under a name that is already there, put first.
+    let copy = r#""steps": { "report": { "env": { "process": {} },
+        "command": { "argv": ["toytool"] }, "outputs": {} },"#;
+    let twice = text.replacen(r#""steps": {"#, copy, 1);
+    assert_ne!(twice, text);
+    std::fs::write(&file, twice).unwrap();
+    let says = r#""report" is there twice in "steps""#;
+    for args in [
+        &["run", "pipelines/count"][..],
+        &[
+            "pipelines",
+            "add",
+            "count",
+            "pipelines/count",
+            "--version",
+            "9",
+        ],
+    ] {
+        let out = sb.elrio(args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(says),
+            "{args:?}: {err}"
+        );
+    }
+    assert_eq!(sb.json(&["runs", "--json"]), json!([]));
+}
