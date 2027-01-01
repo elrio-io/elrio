@@ -228,7 +228,7 @@ export class ElrioStack extends cdk.Stack {
       // (ARCHITECTURE.md §14.7).
       removalPolicy: cdk.RemovalPolicy.RETAIN,
       // A deleted or replaced file stays as an old copy, which can be got
-      // back (README.md, "Get a deleted file back").
+      // back (docs/look-after-aws.md, "Get a deleted file back").
       versioned: true,
       lifecycleRules: [
         {

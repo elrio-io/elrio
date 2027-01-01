@@ -5,5 +5,5 @@ dist/
 *.d.ts
 # AWS's cached lookups for one account; not committed because this setup is public.
 cdk.context.json
-# This install's settings (README.md, Settings): never committed.
+# This install's settings (settings.example.env): never committed.
 settings.env

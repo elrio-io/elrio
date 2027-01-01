@@ -6,7 +6,7 @@ On a laptop, run the install command again:
 curl -fsSL https://github.com/elrio-io/elrio/releases/latest/download/install.sh | sh
 ```
 
-On AWS, an admin runs [`elrio cloud upgrade`](../deploy/aws/README.md#upgrade).
+On AWS, an admin runs [`elrio cloud upgrade`](look-after-aws.md#upgrade).
 
 If several computers and servers use the same database, update all of them together.
 Otherwise the older ones can stop being able to list runs or pipelines. No data is damaged,
@@ -18,7 +18,7 @@ If you run your own Postgres, elrio stops after an update and asks you to run
 ## From 0.3.0 or older to a newer version
 
 **Before you upgrade AWS, update elrio on your own computer.** Then allow 15 extra minutes.
-This one upgrade makes the bucket [keep deleted files](../deploy/aws/README.md#backups).
+This one upgrade makes the bucket [keep deleted files](look-after-aws.md#get-a-deleted-file-back).
 It waits for the runs that are going, and then for AWS to finish the change. Runs that
 someone starts meanwhile begin when it is done.
 

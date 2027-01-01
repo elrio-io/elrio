@@ -39,8 +39,8 @@ elrio pipelines add rnaseq github.com/your-lab/pipelines//rnaseq@rnaseq-v1.0 \
 The two slashes come before the folder that the pipeline is in. After the `@` is the tag.
 Your browser opens, and the version is added when you approve it there.
 
-For a private repository, the server [needs a
-key](../deploy/aws/README.md#a-private-repository).
+For a private repository, [give the server a key](#give-the-server-a-key-to-a-private-repository)
+first.
 
 ### Rules on a server
 
@@ -66,7 +66,7 @@ old one, use `elrio pipelines retire rnaseq 1.0`. It can't be deleted, because o
 refer to it.
 
 For a shared server, both commands have to be run on the server machine itself. On AWS,
-[`scripts/orch.sh`](../deploy/aws/README.md#when-you-need-to-look-inside) does that from
+[`scripts/orch.sh`](look-after-aws.md#scripts-for-looking-inside) does that from
 your laptop.
 
 ## Help people fill in the form
@@ -86,3 +86,28 @@ a genome or an annotation, where a default could be the wrong one.
 
 If the samplesheet lists FASTQ files, add `"from_folder": "fastq"` to the table. The form
 then offers to fill it in from a folder.
+
+## Give the server a key to a private repository
+
+On AWS, make a key that can only read, and store it in the AWS account. Give the region that
+elrio is in, or the server won't find the key:
+
+```sh
+ssh-keygen -t ed25519 -N '' -C elrio-pipelines -f pipelines-deploy-key
+aws secretsmanager create-secret --region us-east-1 --name elrio/pipelines-deploy-key \
+  --secret-string file://pipelines-deploy-key
+```
+
+1. On GitHub, open the repository's **Settings**, then **Deploy keys**, and add the content of
+   `pipelines-deploy-key.pub`. Leave **Allow write access** off.
+2. Delete both files from your computer.
+3. Restart elrio with [`scripts/orch.sh`](look-after-aws.md#scripts-for-looking-inside):
+
+   ```sh
+   scripts/orch.sh 'systemctl restart elrio-serve'
+   ```
+
+Then name the pipeline as `git@github.com:your-lab/pipelines.git//rnaseq@rnaseq-v1.0`. Worker
+machines can read this key too.
+
+On a server of your own, elrio uses whatever git sign-in that machine has.

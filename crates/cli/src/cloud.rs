@@ -1552,7 +1552,7 @@ impl Aws {
             .await
             .with_context(|| {
                 format!(
-                    "cannot work through the role {role_arn}. Someone with admin rights in the AWS account makes it once, from deploy/aws/install-role.json (deploy/aws/README.md, \"The elrio-install role\"), and lets you use it"
+                    "cannot work through the role {role_arn}. Someone with admin rights in the AWS account makes it once, from deploy/aws/install-role.json (https://elrio.io/aws.html, step 1), and lets you use it"
                 )
             })?;
         Ok(Self {
@@ -1633,7 +1633,7 @@ impl Aws {
             }
         }
         bail!(
-            "no Route 53 hosted zone in this account holds {address}: make one for its domain first (deploy/aws/README.md, \"A public address\")"
+            "no Route 53 hosted zone in this account holds {address}: make one for its domain first (https://elrio.io/aws.html, step 2)"
         )
     }
 
