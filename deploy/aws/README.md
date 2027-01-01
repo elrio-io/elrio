@@ -158,7 +158,7 @@ Your server works.
 | `no Route 53 hosted zone in this account holds …` | The address must be one part longer than the name in step 2: `elrio.lab.example.com` for `lab.example.com` |
 | It waits much longer than 20 minutes, with a web address | AWS is checking that the domain is yours. See if the `dig` command in step 2 lists the four name servers |
 | `is a setup that did not finish` | [Clear away the failed setup](#a-setup-that-did-not-finish) |
-| The web address doesn't load | Check that your internet address is in the `--allow-from` list |
+| The web address doesn't load | Your internet address may have changed. [Let the new one in](../../docs/look-after-aws.md#get-back-in-when-your-internet-address-changes) |
 | A run waits, and its page says that AWS doesn't allow enough processors | New AWS accounts have a low limit. The page says what to ask AWS for |
 
 ### A setup that did not finish

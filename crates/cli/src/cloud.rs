@@ -1,11 +1,12 @@
-//! `elrio cloud up`, `upgrade` and `down`: elrio's own install on AWS
+//! `elrio cloud up`, `upgrade`, `allow` and `down`: elrio's own install on AWS
 //! (ARCHITECTURE.md §14.7).
 //!
 //! Two locks, and both must open. In AWS, every call goes through the
 //! `elrio-install` role, which someone with admin rights made once from
 //! `deploy/aws/install-role.json`: it can set up and change an install, and
 //! never delete its data. In elrio, `upgrade` and `down` need an admin of
-//! the install, by their `elrio login`.
+//! the install, by their `elrio login`. `allow` opens with the first lock
+//! alone: it is for someone whose address the server no longer answers.
 //!
 //! The setup is a release's CloudFormation template, with the install's
 //! settings as its parameters. A change to it is previewed as a change set
@@ -139,6 +140,227 @@ fn cidrs(list: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// Where AWS says which address a request came from, unless
+/// `ELRIO_ADDRESS_CHECK` names another.
+const ADDRESS_CHECK: &str = "https://checkip.amazonaws.com";
+
+/// The internet address this computer is seen at. Only IPv4: that is what the
+/// install's load balancer has.
+async fn address_here() -> Result<String> {
+    let url = std::env::var("ELRIO_ADDRESS_CHECK").unwrap_or_else(|_| ADDRESS_CHECK.to_owned());
+    let said = async {
+        reqwest::Client::builder()
+            .local_address(std::net::IpAddr::from(std::net::Ipv4Addr::UNSPECIFIED))
+            .timeout(Duration::from_secs(30))
+            .build()?
+            .get(&url)
+            .send()
+            .await?
+            .error_for_status()?
+            .text()
+            .await
+    }
+    .await
+    .with_context(|| {
+        format!("cannot find your internet address at {url}: give it, such as elrio cloud allow 203.0.113.7")
+    })?;
+    listed(said.trim()).with_context(|| format!("{url} did not say your internet address"))
+}
+
+/// One address or range as the list holds it: `203.0.113.7/32`.
+fn listed(given: &str) -> Result<String> {
+    let given = given.trim();
+    let (ip, bits) = given.split_once('/').unwrap_or((given, "32"));
+    let (Ok(ip), Ok(bits @ 0..=32)) = (ip.parse::<std::net::Ipv4Addr>(), bits.parse::<u32>())
+    else {
+        bail!("{given:?} is not an internet address, such as 203.0.113.7 or 198.51.100.0/24");
+    };
+    if ip.is_private() || ip.is_loopback() || ip.is_link_local() {
+        bail!(
+            "{given} is an address inside your own network, which the install never sees. Without an address, elrio cloud allow finds the right one"
+        );
+    }
+    if bits == 0 {
+        bail!("{given} is the whole internet: list only the addresses that people use");
+    }
+    Ok(format!("{}/{bits}", network(ip, bits)))
+}
+
+/// The first address of the range that `ip` is in. `bits` is 1 to 32.
+fn network(ip: std::net::Ipv4Addr, bits: u32) -> std::net::Ipv4Addr {
+    std::net::Ipv4Addr::from_bits(ip.to_bits() & (u32::MAX << (32 - bits)))
+}
+
+/// Whether an entry of the list lets in all of another.
+fn covers(entry: &str, other: &str) -> bool {
+    let parts = |s: &str| -> Option<(std::net::Ipv4Addr, u32)> {
+        let (ip, bits) = s.split_once('/')?;
+        Some((ip.parse().ok()?, bits.parse().ok().filter(|b| *b <= 32)?))
+    };
+    match (parts(entry), parts(other)) {
+        (Some((_, 0)), Some(_)) => true,
+        (Some((a, n)), Some((b, m))) => n <= m && network(a, n) == network(b, n),
+        _ => entry == other,
+    }
+}
+
+/// A change to the list of addresses that may reach an install.
+#[derive(Debug, PartialEq, Eq)]
+struct NewList {
+    add: Vec<String>,
+    remove: Vec<String>,
+    stay: Vec<String>,
+}
+
+impl NewList {
+    fn of(current: &str, add: &[String], remove: &[String]) -> Result<Self> {
+        let current: Vec<String> = current
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let remove = remove
+            .iter()
+            .map(|r| {
+                // As it is in the list, even if `listed` would refuse it there.
+                let wanted = cidrs(r);
+                current
+                    .iter()
+                    .find(|c| **c == wanted || listed(r).is_ok_and(|l| l == **c))
+                    .cloned()
+                    .ok_or_else(|| {
+                        anyhow!("{} is not in the list: {}", r.trim(), current.join(", "))
+                    })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let stay: Vec<String> = current
+            .into_iter()
+            .filter(|c| !remove.contains(c))
+            .collect();
+        let mut new: Vec<String> = Vec::new();
+        for a in add {
+            let a = listed(a)?;
+            if !stay.iter().chain(&new).any(|s| covers(s, &a)) {
+                new.push(a);
+            }
+        }
+        if stay.is_empty() && new.is_empty() {
+            bail!("that leaves no address that may reach the install: add one in the same command");
+        }
+        Ok(Self {
+            add: new,
+            remove,
+            stay,
+        })
+    }
+
+    fn all(&self) -> Vec<&str> {
+        self.stay
+            .iter()
+            .chain(&self.add)
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn preview(&self, at: &Install, here: Option<&str>) -> String {
+        let mut s = format!(
+            "Change who can reach {} (called {} in AWS, in {}):\n",
+            at.api, at.stack, at.region
+        );
+        let lines = |sign: &str, list: &[String]| -> String {
+            list.iter()
+                .map(|a| {
+                    let you = if here == Some(a) { "  (you, now)" } else { "" };
+                    format!("  {sign} {a}{you}\n")
+                })
+                .collect()
+        };
+        s.push_str(&lines("[+] Add    ", &self.add));
+        s.push_str(&lines("[-] Remove ", &self.remove));
+        s.push_str(&lines("    Stays  ", &self.stay));
+        s.push_str("  Nothing else changes, and runs carry on.\n");
+        s
+    }
+}
+
+/// The setup as it is, with each machine image that AWS looks up again at
+/// every change, in the words of the template, named as it is now. Otherwise
+/// a newer image would replace the server machine, and end its runs. The next
+/// upgrade brings the lookup back with its own template.
+fn same_images(template: &[u8], resolved: &BTreeMap<String, String>) -> Result<Vec<u8>> {
+    fn name(v: &mut serde_json::Value, resolved: &BTreeMap<String, String>) {
+        let image = v
+            .as_object()
+            .filter(|o| o.len() == 1)
+            .and_then(|o| resolved.get(o.get("Ref")?.as_str()?));
+        if let Some(image) = image {
+            *v = serde_json::Value::String(image.clone());
+            return;
+        }
+        match v {
+            serde_json::Value::Object(o) => o.values_mut().for_each(|v| name(v, resolved)),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|v| name(v, resolved)),
+            _ => {}
+        }
+    }
+    let mut t: serde_json::Value =
+        serde_json::from_slice(template).context("the install's setup is not JSON")?;
+    if let Some(r) = t.get_mut("Resources") {
+        name(r, resolved);
+    }
+    Ok(serde_json::to_vec(&t)?)
+}
+
+/// The names that the setup's `Fn::ForEach` gives one address's two firewall
+/// rules: `&{Cidr}` keeps only its digits.
+fn rules_of(address: &str) -> [String; 2] {
+    let digits: String = address
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    ["AddressHttps", "AddressHttp"].map(|r| format!("{r}{digits}"))
+}
+
+/// How a change that AWS previews differs from the new list: what it would do
+/// besides, and what it would leave undone.
+fn beside_the_list(changes: &[Change], list: &NewList) -> Vec<String> {
+    const RULE: &str = "AWS::EC2::SecurityGroupIngress";
+    let rules = |l: &[String]| -> Vec<String> { l.iter().flat_map(|a| rules_of(a)).collect() };
+    let (add, remove) = (rules(&list.add), rules(&list.remove));
+    let wanted = |c: &Change| {
+        c.kind == RULE
+            && match c.action.as_str() {
+                "Add" => add.contains(&c.id),
+                "Remove" => remove.contains(&c.id),
+                _ => false,
+            }
+    };
+    let mut wrong: Vec<String> = changes
+        .iter()
+        .filter(|c| c.kind != "AWS::CDK::Metadata" && !wanted(c))
+        .map(|c| {
+            format!(
+                "It would also {} {} ({})",
+                c.action.to_lowercase(),
+                c.id,
+                c.kind
+            )
+        })
+        .collect();
+    for (action, rules) in [("Add", add), ("Remove", remove)] {
+        for id in rules {
+            if !changes.iter().any(|c| c.id == id && c.action == action) {
+                wrong.push(format!(
+                    "It would not {} {id} ({RULE})",
+                    action.to_lowercase()
+                ));
+            }
+        }
+    }
+    wrong
 }
 
 /// A parameter for a change to the setup: a new value, or the one it has.
@@ -921,6 +1143,22 @@ pub struct UpgradeArgs {
 }
 
 #[derive(Debug, Clone, clap::Args)]
+pub struct AllowArgs {
+    #[command(flatten)]
+    pub at: Where,
+    /// The internet addresses to let in, such as 203.0.113.7 or
+    /// 198.51.100.0/24. Without one, and without --remove, it is the one you
+    /// are at.
+    pub addresses: Vec<String>,
+    /// Addresses to take off the list, separated by commas.
+    #[arg(long, value_delimiter = ',')]
+    pub remove: Vec<String>,
+    /// Go ahead without asking.
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, clap::Args)]
 pub struct DownArgs {
     #[command(flatten)]
     pub at: Where,
@@ -1112,7 +1350,12 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
         eprintln!("{api} does not answer: looking at its machine.");
         match look(&ssm, &server).await {
             Ok(l) if l.answers => bail!(
-                "the server answers on its own machine, so it needs no repair, and upgrading it needs an admin: reach it through the tunnel (deploy/aws/scripts/ui.sh), and give --api http://localhost:8080"
+                "the server answers on its own machine, so it needs no repair, and upgrading it needs an admin who can reach it. {}",
+                if setup.address.is_some() {
+                    "If your internet address changed, run elrio cloud allow, and then upgrade again"
+                } else {
+                    "Open the tunnel (deploy/aws/scripts/ui.sh), and give --api http://localhost:8080"
+                }
             ),
             Ok(l) => Machine::Seen(l.runs),
             Err(e) => {
@@ -1280,6 +1523,104 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
     eprintln!(
         "{api} runs elrio {target}. Runs in progress finish on the version they started with."
     );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Changes the list of addresses that may reach the install, and nothing else.
+/// It never asks the server: whoever needs this can't reach it. So the rights
+/// in AWS decide, as they do for a repair (ARCHITECTURE.md §14.7).
+pub async fn allow(a: &AllowArgs) -> Result<ExitCode> {
+    // Said before anything in AWS is asked.
+    for given in &a.addresses {
+        listed(given)?;
+    }
+    let here = if a.addresses.is_empty() && a.remove.is_empty() {
+        Some(address_here().await?)
+    } else {
+        None
+    };
+    let aws = Aws::connect(&a.at).await?;
+    change_the_list(&aws, a, here.as_deref(), || confirmed("changing the list")).await
+}
+
+async fn change_the_list(
+    aws: &Aws,
+    a: &AllowArgs,
+    here: Option<&str>,
+    ask: impl FnOnce() -> Result<bool>,
+) -> Result<ExitCode> {
+    let name = &a.at.stack;
+    let stack = aws
+        .stack(name)
+        .await?
+        .ok_or_else(|| anyhow!("there is no install named {name} in {}", aws.region))?;
+    let Some(api) = stack.setup(name)?.address else {
+        bail!(
+            "the install {name} has no public address, so it has no list of addresses: people reach it through the tunnel (deploy/aws/scripts/ui.sh)"
+        );
+    };
+    let current = stack.params.get("AllowFrom").ok_or_else(|| {
+        anyhow!(
+            "the install {name} was made before elrio cloud: run elrio cloud upgrade --allow-from once first"
+        )
+    })?;
+    let add: Vec<String> = match here {
+        Some(h) => vec![h.to_owned()],
+        None => a.addresses.clone(),
+    };
+    let list = NewList::of(current, &add, &a.remove)?;
+    if list.add.is_empty() && list.remove.is_empty() {
+        eprintln!(
+            "{api} already lets {} in. The list is {}.",
+            here.unwrap_or("them"),
+            list.all().join(", ")
+        );
+        if here.is_some() {
+            eprintln!(
+                "If it still doesn't answer you, the server may be broken: elrio cloud upgrade --repair looks at it."
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mut params: BTreeMap<String, Value> = stack
+        .params
+        .keys()
+        .map(|k| (k.clone(), Value::Keep))
+        .collect();
+    params.insert("AllowFrom".to_owned(), Value::Set(list.all().join(",")));
+    let template = same_images(&aws.template(name).await?, &stack.resolved)?;
+    let Some(changes) = aws.change_set(name, &template, &params).await? else {
+        bail!("AWS says that the new list changes nothing in {name}, so nothing was changed");
+    };
+    let wrong = beside_the_list(&changes.changes, &list);
+    if !wrong.is_empty() {
+        aws.drop_change_set(&changes.arn).await;
+        bail!(
+            "nothing was changed: what AWS would do is not the change to the list.\n  {}",
+            wrong.join("\n  ")
+        );
+    }
+    let at = Install {
+        api: &api,
+        stack: name,
+        region: &aws.region,
+    };
+    eprint!("{}", list.preview(&at, here));
+    let yes = if a.yes { Ok(true) } else { ask() };
+    if !matches!(yes, Ok(true)) {
+        aws.drop_change_set(&changes.arn).await;
+        yes?;
+        eprintln!("Nothing was changed.");
+        return Ok(ExitCode::from(1));
+    }
+    aws.execute(name, &changes.arn).await?;
+    eprintln!("{api} can be reached from {}.", list.all().join(", "));
+    if here.is_some() && !list.stay.is_empty() {
+        eprintln!(
+            "If nobody uses an old address any more, take it off: elrio cloud allow --remove {}",
+            list.stay[0].trim_end_matches("/32")
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1468,6 +1809,9 @@ struct Stack {
     created: Option<std::time::SystemTime>,
     status: String,
     params: BTreeMap<String, String>,
+    /// What AWS found for each parameter that it looks up, such as the newest
+    /// machine image.
+    resolved: BTreeMap<String, String>,
     outputs: BTreeMap<String, String>,
 }
 
@@ -1593,6 +1937,16 @@ impl Aws {
                     Some((
                         p.parameter_key()?.to_owned(),
                         p.parameter_value().unwrap_or_default().to_owned(),
+                    ))
+                })
+                .collect(),
+            resolved: s
+                .parameters()
+                .iter()
+                .filter_map(|p| {
+                    Some((
+                        p.parameter_key()?.to_owned(),
+                        p.resolved_value().filter(|v| !v.is_empty())?.to_owned(),
                     ))
                 })
                 .collect(),
@@ -1766,12 +2120,15 @@ impl Aws {
         }
     }
 
-    /// The install's setup as it is, as AWS was given it.
+    /// The install's setup as it is, as AWS was given it. Unless asked for the
+    /// original, AWS gives the one it made of it, in which `Fn::ForEach` has
+    /// already run for the old list of addresses, so a new list does nothing.
     async fn template(&self, stack: &str) -> Result<Vec<u8>> {
         let out = self
             .cfn()
             .get_template()
             .stack_name(stack)
+            .template_stage(aws_sdk_cloudformation::types::TemplateStage::Original)
             .send()
             .await
             .with_context(|| format!("cannot read the setup of {stack}"))?;
@@ -2041,15 +2398,23 @@ impl Aws {
 /// Who a server says is asking.
 enum Asked {
     Admin,
-    /// It does not say: it cannot be reached, or fails. Why, in words.
-    Silent(String),
+    /// It does not say.
+    Silent(Silence),
+}
+
+/// Why a server does not say who is asking, in words.
+enum Silence {
+    /// No answer came back.
+    Nothing(String),
+    /// It answers that it, or the server behind it, fails.
+    Failing(String),
 }
 
 /// Only an admin of the install, a person signed in with `elrio login`.
 async fn admin_check(api: &str, what: &str) -> Result<()> {
     match ask_admin(api, what).await? {
         Asked::Admin => Ok(()),
-        Asked::Silent(why) => bail!("cannot reach {api}: {why}"),
+        Asked::Silent(why) => bail!("{}", silent_words(api, &why)),
     }
 }
 
@@ -2065,8 +2430,21 @@ async fn admin_or_silent(api: &str, repair: bool) -> Result<bool> {
         }
         Asked::Silent(_) if repair => Ok(false),
         Asked::Silent(why) => bail!(
-            "cannot reach {api}: {why}. If the server is broken, elrio cloud upgrade --repair puts it right, with your rights in AWS"
+            "{}. If the server is broken, elrio cloud upgrade --repair puts it right, with your rights in AWS",
+            silent_words(api, &why)
         ),
+    }
+}
+
+/// Why a server does not say who is asking. Nothing at all from a public
+/// address is what someone sees whose own address is not in its list.
+fn silent_words(api: &str, why: &Silence) -> String {
+    match why {
+        Silence::Failing(why) => format!("cannot reach {api}: {why}"),
+        Silence::Nothing(why) if api.starts_with("https://") => format!(
+            "cannot reach {api}: {why}. If your internet address changed, elrio cloud allow lets the new one in"
+        ),
+        Silence::Nothing(why) => format!("cannot reach {api}: {why}"),
     }
 }
 
@@ -2082,11 +2460,14 @@ async fn ask_admin(api: &str, what: &str) -> Result<Asked> {
     .await;
     let res = match sent {
         Ok(r) => r,
-        Err(e) => return Ok(Asked::Silent(format!("{:#}", anyhow!(e)))),
+        Err(e) => return Ok(Asked::Silent(Silence::Nothing(format!("{:#}", anyhow!(e))))),
     };
     // Its own failure, or the load balancer's word for a server that is away.
     if res.status().is_server_error() {
-        return Ok(Asked::Silent(format!("it answered {}", res.status())));
+        return Ok(Asked::Silent(Silence::Failing(format!(
+            "it answered {}",
+            res.status()
+        ))));
     }
     if res.status() == reqwest::StatusCode::UNAUTHORIZED {
         bail!(
@@ -4044,5 +4425,232 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
         // Longer than this command looks at a change, and AWS's 20 minutes
         // for a new machine.
         assert_eq!(held_for(crate::machine::HELD_FOR_THE_CHANGE), 135);
+    }
+
+    const IMAGE: &str = "SsmParameterValueamilatest";
+
+    /// An install that 203.0.113.7 may reach, whose change set holds `changes`.
+    fn an_install(changes: &'static str) -> impl Fn(&str, usize, &str) -> Option<String> + Send {
+        move |action, n, request| match action {
+            "DescribeStacks" => {
+                let status = if n == 1 {
+                    "CREATE_COMPLETE"
+                } else {
+                    "UPDATE_COMPLETE"
+                };
+                says(action, &format!(
+                    "<Stacks><member><StackName>Elrio</StackName><CreationTime>2026-01-01T00:00:00Z</CreationTime><StackStatus>{status}</StackStatus>
+                    <Parameters>
+                    <member><ParameterKey>AllowFrom</ParameterKey><ParameterValue>203.0.113.7/32</ParameterValue></member>
+                    <member><ParameterKey>MaxWorkers</ParameterKey><ParameterValue>8</ParameterValue></member>
+                    <member><ParameterKey>{IMAGE}</ParameterKey><ParameterValue>/aws/latest</ParameterValue><ResolvedValue>ami-now</ResolvedValue></member>
+                    </Parameters>
+                    <Outputs>
+                    <member><OutputKey>BucketName</OutputKey><OutputValue>b</OutputValue></member>
+                    <member><OutputKey>Address</OutputKey><OutputValue>https://elrio.example.com</OutputValue></member>
+                    </Outputs></member></Stacks>"
+                ))
+            }
+            // As AWS does: the loop has already run, unless the original is asked for.
+            "GetTemplate" => {
+                let rules = if request.contains("TemplateStage=Original") {
+                    "\"Fn::ForEach::AllowedAddresses\":[\"Cidr\",{\"Ref\":\"AllowFrom\"},{}]"
+                } else {
+                    "\"AddressHttps2030113732\":{}"
+                };
+                says(
+                    action,
+                    &format!(
+                        "<TemplateBody>{{\"Parameters\":{{\"{IMAGE}\":{{}}}},\"Resources\":{{{rules},\"Server\":{{\"ImageId\":{{\"Ref\":\"{IMAGE}\"}}}}}}}}</TemplateBody>"
+                    ),
+                )
+            }
+            // Anything but this one change to the setup as it is gets no answer.
+            "CreateChangeSet"
+                if request.contains("ParameterKey=AllowFrom&")
+                    && request.contains("ParameterValue=203.0.113.7%2F32%2C198.51.100.9%2F32")
+                    && request.matches("UsePreviousValue=true").count() == 2
+                    && request.contains("ami-now")
+                    && request.contains("ForEach") =>
+            {
+                says(action, "<Id>arn:change</Id>")
+            }
+            "DescribeChangeSet" => says(
+                action,
+                &format!("<Status>CREATE_COMPLETE</Status><Changes>{changes}</Changes>"),
+            ),
+            "ExecuteChangeSet" | "DeleteChangeSet" => says(action, ""),
+            "DescribeStackEvents" => says(action, "<StackEvents></StackEvents>"),
+            _ => None,
+        }
+    }
+
+    const ITS_RULES: &str = "<member><ResourceChange><LogicalResourceId>AddressHttps19851100932</LogicalResourceId><ResourceType>AWS::EC2::SecurityGroupIngress</ResourceType><Action>Add</Action></ResourceChange></member><member><ResourceChange><LogicalResourceId>AddressHttp19851100932</LogicalResourceId><ResourceType>AWS::EC2::SecurityGroupIngress</ResourceType><Action>Add</Action></ResourceChange></member>";
+
+    fn let_in(addresses: &[&str]) -> AllowArgs {
+        AllowArgs {
+            at: Where {
+                stack: "Elrio".to_owned(),
+                region: None,
+                role: "elrio-install".to_owned(),
+            },
+            addresses: addresses.iter().map(|a| (*a).to_owned()).collect(),
+            remove: Vec::new(),
+            yes: true,
+        }
+    }
+
+    fn never_asked() -> Result<bool> {
+        panic!("--yes was given")
+    }
+
+    fn times(asked: &std::sync::Mutex<Vec<String>>, action: &str) -> usize {
+        let asked = asked.lock().unwrap();
+        asked.iter().filter(|a| *a == action).count()
+    }
+
+    #[tokio::test]
+    async fn a_new_address_is_let_in_without_asking_the_server_that_blocks_it() {
+        let (aws, asked) = fake_aws_request(an_install(ITS_RULES)).await;
+        change_the_list(&aws, &let_in(&[]), Some("198.51.100.9/32"), never_asked)
+            .await
+            .unwrap();
+        assert_eq!(times(&asked, "ExecuteChangeSet"), 1);
+        // Already in the list: nothing to change.
+        let (aws, asked) = fake_aws_request(an_install(ITS_RULES)).await;
+        change_the_list(&aws, &let_in(&["203.0.113.7"]), None, never_asked)
+            .await
+            .unwrap();
+        assert_eq!(times(&asked, "CreateChangeSet"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_change_that_is_not_the_one_to_the_list_is_never_made() {
+        // Nothing at all: the person would be told that they are let in.
+        let (aws, asked) = fake_aws_request(an_install("")).await;
+        let err = change_the_list(&aws, &let_in(&["198.51.100.9"]), None, never_asked)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("nothing was changed"), "{err}");
+        assert!(err.contains("not add AddressHttps19851100932"), "{err}");
+        assert_eq!(times(&asked, "ExecuteChangeSet"), 0);
+        assert_eq!(times(&asked, "DeleteChangeSet"), 1);
+
+        let list = NewList::of(
+            "203.0.113.7/32",
+            &["198.51.100.9".to_owned()],
+            &["203.0.113.7".to_owned()],
+        )
+        .unwrap();
+        let rule =
+            |id: &str, action: &str| change(id, "AWS::EC2::SecurityGroupIngress", action, "");
+        let right = || {
+            vec![
+                rule("AddressHttps19851100932", "Add"),
+                rule("AddressHttp19851100932", "Add"),
+                rule("AddressHttps2030113732", "Remove"),
+                rule("AddressHttp2030113732", "Remove"),
+            ]
+        };
+        assert!(beside_the_list(&right(), &list).is_empty());
+        for other in [
+            change("Orchestrator", SERVER, "Modify", "True"),
+            rule("ServeSgfromElrioAddressSg", "Add"),
+            // Someone else's address, and this one's rule taken away.
+            rule("AddressHttps19202432", "Add"),
+            rule("AddressHttps19851100932", "Remove"),
+        ] {
+            let mut changes = right();
+            changes.push(other);
+            assert_eq!(beside_the_list(&changes, &list).len(), 1, "{changes:?}");
+        }
+        for left_out in 0..4 {
+            let mut changes = right();
+            changes.remove(left_out);
+            assert_eq!(beside_the_list(&changes, &list).len(), 1, "{changes:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_list_of_addresses_never_changes_without_a_yes() {
+        let (aws, asked) = fake_aws_request(an_install(ITS_RULES)).await;
+        let unasked = AllowArgs {
+            yes: false,
+            ..let_in(&["198.51.100.9"])
+        };
+        change_the_list(&aws, &unasked, None, || Ok(false))
+            .await
+            .unwrap();
+        assert_eq!(times(&asked, "ExecuteChangeSet"), 0);
+        assert_eq!(times(&asked, "DeleteChangeSet"), 1);
+    }
+
+    #[test]
+    fn the_list_of_addresses_keeps_what_it_is_not_told_to_change() {
+        let list = |add: &[&str], remove: &[&str]| {
+            let own = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+            NewList::of("203.0.113.7/32, 198.51.100.0/24", &own(add), &own(remove))
+        };
+        let l = list(&["192.0.2.4"], &["203.0.113.7"]).unwrap();
+        assert_eq!(l.all(), ["198.51.100.0/24", "192.0.2.4/32"]);
+        assert_eq!(l.remove, ["203.0.113.7/32"]);
+        let shown = l.preview(
+            &Install {
+                api: "https://elrio.example.com",
+                stack: "Elrio",
+                region: "eu-west-1",
+            },
+            Some("192.0.2.4/32"),
+        );
+        assert_eq!(
+            shown,
+            "Change who can reach https://elrio.example.com (called Elrio in AWS, in eu-west-1):\n\
+             \x20 [+] Add     192.0.2.4/32  (you, now)\n\
+             \x20 [-] Remove  203.0.113.7/32\n\
+             \x20     Stays   198.51.100.0/24\n\
+             \x20 Nothing else changes, and runs carry on.\n"
+        );
+        // In a range that is there already, or given twice.
+        assert!(list(&["198.51.100.9"], &[]).unwrap().add.is_empty());
+        assert_eq!(
+            list(&["192.0.2.4", "192.0.2.4/32"], &[]).unwrap().add.len(),
+            1
+        );
+        // A range that leaves the list does not count.
+        let l = list(&["198.51.100.9"], &["198.51.100.0/24"]).unwrap();
+        assert_eq!(l.all(), ["203.0.113.7/32", "198.51.100.9/32"]);
+        for (add, remove, why) in [
+            (&["192.168.1.20"][..], &[][..], "inside your own network"),
+            (&["0.0.0.0/0"], &[], "the whole internet"),
+            (&["my-laptop"], &[], "is not an internet address"),
+            (&["2001:db8::1"], &[], "is not an internet address"),
+            (&[], &["192.0.2.4"], "is not in the list"),
+            (
+                &[],
+                &["203.0.113.7", "198.51.100.0/24"],
+                "leaves no address",
+            ),
+        ] {
+            let err = list(add, remove).unwrap_err().to_string();
+            assert!(err.contains(why), "{why:?} in {err}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_sends_nothing_back_may_not_list_your_address() {
+        let gone = "https://127.0.0.1:1";
+        let err = admin_or_silent(gone, false).await.unwrap_err().to_string();
+        assert!(err.contains("elrio cloud allow"), "{err}");
+        let err = admin_check(gone, "take it down").await.unwrap_err();
+        assert!(err.to_string().contains("elrio cloud allow"), "{err}");
+        // One that answers that it fails is reached, and the tunnel has no list.
+        let failing = silent_words(
+            "https://elrio.example.com",
+            &Silence::Failing("it answered 502".to_owned()),
+        );
+        assert!(!failing.contains("allow"), "{failing}");
+        let err = admin_or_silent("http://127.0.0.1:1", false).await;
+        assert!(!err.unwrap_err().to_string().contains("allow"));
     }
 }

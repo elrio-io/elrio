@@ -18,6 +18,43 @@ elrio cloud upgrade --max-workers 8
 This also moves elrio to the newest release. To stay on yours, add `--version` with its
 number. [Every setting](../deploy/aws/README.md#every-setting) is in one table.
 
+## Get back in when your internet address changes
+
+Only the internet addresses on your install's list can reach elrio. Your address can change
+when you work somewhere else, or when your internet provider gives you a new one. elrio then
+stops loading, and `elrio cloud upgrade` says `cannot reach`. From the new place, run:
+
+```sh
+elrio cloud allow
+```
+
+It finds the address you are at, shows the change, and asks before it makes it:
+
+```
+Change who can reach https://elrio.example.com (called Elrio in AWS, in eu-west-1):
+  [+] Add     198.51.100.9/32  (you, now)
+      Stays   203.0.113.7/32
+  Nothing else changes, and runs carry on.
+```
+
+This needs a login to your AWS account that may use the `elrio-install` role, as `elrio cloud
+upgrade` does. It doesn't ask elrio whether you are an admin, because elrio can't be reached.
+Your version of elrio stays the same.
+
+For a colleague whose address changed, give theirs. They can see it at
+https://checkip.amazonaws.com.
+
+```sh
+elrio cloud allow 192.0.2.4
+```
+
+Take an address off the list when nobody uses it any more, because whoever has it next could
+open your sign-in page:
+
+```sh
+elrio cloud allow --remove 203.0.113.7
+```
+
 ## Upgrade
 
 First [update elrio on your own computer](update.md), and read there whether the new release

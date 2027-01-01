@@ -243,6 +243,7 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
         Command::Cloud { ref action } => match action {
             CloudAction::Up(a) => crate::cloud::up(a).await,
             CloudAction::Upgrade(a) => crate::cloud::upgrade(a).await,
+            CloudAction::Allow(a) => crate::cloud::allow(a).await,
             CloudAction::Down(a) => crate::cloud::down(a).await,
         },
         Command::Pool { ref action } => crate::pool::command(&cli.db, action).await,
