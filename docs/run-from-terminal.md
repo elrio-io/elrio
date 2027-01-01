@@ -101,7 +101,7 @@ elrio logs star[ctrl_1] --run RNASEQ-14 -f
 elrio cat <fingerprint> > counts.tsv          # a file, by its fingerprint
 ```
 
-You see the same runs as on the web pages, and you need no database password and no AWS
+You see the same runs as in the web UI, and you need no database password and no AWS
 access. `elrio status`, `compare`, `provenance`, `pipelines`, `builds`, `projects`,
 `analyses` and `accounts` go to the server too. To send only one command there, leave out the
 `export` and add `--api https://elrio.example.com` to it.

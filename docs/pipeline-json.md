@@ -54,7 +54,7 @@ can't start with a digit.
 | `description` | | What the table lists, for the people who fill it in |
 | `files` | | The columns that name files. A path starts from the table's own folder |
 | `accepts` | | The only values a column may have |
-| `from_folder` | | `"fastq"` lets the web form fill in the table from a folder of FASTQ files |
+| `from_folder` | | `"fastq"` lets the form in the web UI fill in the table from a folder of FASTQ files |
 | `columns` | | Extra columns that elrio works out. See below |
 
 Rows of one sample can have different files. In a column that isn't under `files`, they must

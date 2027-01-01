@@ -17,7 +17,7 @@
 | `elrio projects` | Lists projects, and sets their members and S3 folders |
 | `elrio pipelines` | Lists pipelines, and adds or retires versions |
 | `elrio builds` | Lists container builds, with their logs |
-| `elrio serve` | Starts the web pages and the [API](#the-api) |
+| `elrio serve` | Starts the web UI and the [API](#the-api) |
 | `elrio mcp` | Connects an AI agent |
 | `elrio approve` | Answers what agents have asked for |
 | `elrio login` | Signs in your terminal or an agent to a server |
@@ -38,7 +38,7 @@ You can set these in your shell, so that you don't have to repeat the option.
 | `ELRIO_CAS` | `--cas` | An S3 address for files, such as `s3://your-bucket/elrio` |
 | `ELRIO_DB` | `--db` | The address of a Postgres database of your own |
 | `ELRIO_API` | `--api` | The address of a shared server to [look at](run-from-terminal.md#look-at-runs-on-a-shared-server), such as `https://elrio.example.com` |
-| `ELRIO_PORT` | `--listen` | The port of the web pages, 8080 unless you say otherwise |
+| `ELRIO_PORT` | `--listen` | The port of the web UI, 8080 unless you say otherwise |
 | `ELRIO_RUNTIME` | `--runtime` | `docker` or `podman` |
 | `ELRIO_CACHE_MAX_GB` | `--cache-max-gb` | With S3, how much disk to use for copies |
 

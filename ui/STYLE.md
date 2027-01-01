@@ -1,4 +1,4 @@
-# Style guide for the web interface
+# Style guide for the web UI
 
 The living version is the `/style` page of the interface, which shows every
 token and building block below in light and dark. This page says what they

@@ -12,7 +12,7 @@ page says what works, what we have only tried in tests, and what is missing.
 | Build containers from a list of packages | Works |
 | Reuse results from a run you name, and resume a failed one | Works |
 | Trace a file back to its inputs, and compare two runs | Works |
-| Web pages for starting, following and stopping runs | Works |
+| A web UI for starting, following and stopping runs | Works |
 | Agents, through Claude Code, Claude Desktop or any other MCP client | Works |
 | Projects, analyses and sign-off | Works |
 | Sign-in through a company's account, and three roles | Works |
