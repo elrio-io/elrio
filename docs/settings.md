@@ -30,10 +30,11 @@ Add this to `pipeline.json`, above `steps`:
 |---|---|---|
 | `choice` | One of the values that you list | `choices`, such as `["narrow", "broad"]` |
 | `number` | A whole number | `min` and `max`, if you want limits |
-| `text` | Letters, digits, spaces and `_ - . , : / + = @ % ~ ^` | |
+| `text` | Any text on one line, such as `HLA-A*02:01` or `Control (24 h)` | |
 | `yes_no` | Yes or no | |
+| `options` | Options for a program, such as `--gzip --name 'a b'` | |
 
-In a text, no word can start with `-`, because a program could take it as an option. elrio also
+A `text` can't start with `-`, because a program could take it as an option. elrio also
 refuses two texts that make such a word together, as in `{settings.a}-{settings.b}` when `a` is
 empty. Negative numbers, such as `-0.5`, are fine.
 
@@ -126,6 +127,17 @@ part. The page of each run lists every setting, with the ones that somebody chan
 ]
 ```
 
+**Let people add options to a program.** A setting of type `options` takes what a person would
+type after the program's name:
+
+```json
+"settings": { "star_extra": { "type": "options", "default": "" } }
+```
+
+In the step, write `STAR --runThreadN 8 {settings.star_extra}`. Each word becomes an argument of
+its own, and quotes keep words together. Don't offer this for a program that has an option to run
+a command, as `tar` does, because whoever starts the run could then run any command in that step.
+
 **Let a run go without a file.** Mark the file as `optional` under `inputs`:
 
 ```json
@@ -138,8 +150,9 @@ command.
 
 ## What to know
 
-- **Put a text in quotes in a command,** as in `"{settings.label}"`. Without them, a text with
-  a space becomes two words. For the same reason, don't use a text in the name of an output.
+- **A program gets each value as one argument,** whatever is in it, so a command needs no quotes
+  around `{settings.label}`. [Values in a command](pipeline-json.md#values-in-a-command) has the
+  details.
 - **With variants, a step is left out if any sample uses a variant that lacks its file.** It
   is then left out for all samples. A variant that no sample uses doesn't matter.
 - **Another value gives the steps that use it other work to do.** With

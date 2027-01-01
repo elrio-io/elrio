@@ -23,6 +23,7 @@ pub mod plan;
 pub mod project;
 pub mod reuse;
 pub mod schema;
+pub mod script;
 pub mod spec;
 pub mod template;
 pub mod usage;

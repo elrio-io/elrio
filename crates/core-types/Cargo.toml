@@ -19,6 +19,7 @@ tokio-util.workspace = true
 ulid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 proptest.workspace = true
 
 [lints]

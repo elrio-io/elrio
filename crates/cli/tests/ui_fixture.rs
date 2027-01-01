@@ -964,7 +964,8 @@ fn serve_the_ui_fixture() {
                 "loud": { "type": "yes_no", "default": true, "description": "Use capitals." },
                 "times": { "type": "number", "default": 1, "min": 1, "max": 9 },
                 "style": { "type": "choice", "choices": ["plain", "fancy"], "default": "plain" },
-                "group": { "type": "text", "description": "Who it is for." }
+                "group": { "type": "text", "description": "Who it is for." },
+                "extra": { "type": "options", "default": "" }
             },
             "steps": {
                 "upper": {
@@ -976,7 +977,7 @@ fn serve_the_ui_fixture() {
                 },
                 "repeat": {
                     "env": { "process": {} },
-                    "command": { "script": "toytool repeat {inputs.w} {settings.times} {outputs.out}; echo {settings.style} {settings.group} >> {outputs.out}" },
+                    "command": { "script": "toytool repeat {inputs.w} {settings.times} {outputs.out}; echo {settings.style} {settings.group} {settings.extra} >> {outputs.out}" },
                     "inputs": { "w": { "from": "steps.upper.outputs.out", "otherwise": "inputs.words" } },
                     "outputs": { "out": { "path": "out.txt" } }
                 },

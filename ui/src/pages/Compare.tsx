@@ -146,8 +146,8 @@ function inputPairs(a: RunView, b: RunView, compared: RunComparison): Pair[] {
     if (samePlan(a, b) && !(x?.digest && y?.digest)) return [];
     return [{ name, label: name, a: show(a, x), b: show(b, y) }];
   });
-  const value = (v: string | number | boolean | null | undefined) =>
-    v === undefined ? <span className="text-muted">Not set</span> : v === null ? <span className="text-muted">Differs from row to row</span> : <Mono>{String(v)}</Mono>;
+  const value = (v: ParamValue | null | undefined) =>
+    v === undefined ? <span className="text-muted">Not set</span> : v === null ? <span className="text-muted">Differs from row to row</span> : <Mono>{Array.isArray(v) ? v.join(", ") : String(v)}</Mono>;
   const setting = (step: string, k: string, x: ReactNode, y: ReactNode): Pair => ({
     name: `${step}.${k}`,
     label: (
@@ -166,7 +166,10 @@ function inputPairs(a: RunView, b: RunView, compared: RunComparison): Pair[] {
     // A step with no result in one run has no settings there to compare.
     if (!x || !y) return [];
     return [...new Set([...Object.keys(x), ...Object.keys(y)])].flatMap((k) => {
-      return Object.is(x[k], y[k]) ? [] : [setting(step, k, value(x[k]), value(y[k]))];
+      // Said above, once for the whole run.
+      if (k.startsWith("settings_") && k.slice("settings_".length) in (compared.settings ?? {})) return [];
+      // A list is another one each time, so they are compared as text.
+      return JSON.stringify(x[k]) === JSON.stringify(y[k]) ? [] : [setting(step, k, value(x[k]), value(y[k]))];
     });
   });
   // Those of a step that did not finish come from the pipelines.

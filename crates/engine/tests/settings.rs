@@ -158,7 +158,7 @@ fn a_plan_has_every_setting_with_its_default() {
     );
     assert_eq!(
         script(task(&lock, "call[A]")),
-        "toytool call --narrow {inputs.a} {outputs.out}"
+        "toytool call --{params.settings_peaks} {inputs.a} {outputs.out}"
     );
     // A whole placeholder keeps its type, so that a fixed param that becomes
     // a setting leaves the step's fingerprint as it was.
@@ -173,7 +173,7 @@ fn a_chosen_setting_changes_only_the_steps_that_use_it() {
     let broad = plan_in(dir.path(), &peaks(), json!({ "peaks": "broad" }), &[]).unwrap();
     assert_eq!(
         script(task(&broad, "call[A]")),
-        "toytool call --broad {inputs.a} {outputs.out}"
+        "toytool call --{params.settings_peaks} {inputs.a} {outputs.out}"
     );
     let changed: Vec<&str> = names(&narrow)
         .into_iter()
@@ -365,65 +365,56 @@ fn what_a_person_chooses_is_checked_before_any_file_is_read() {
 }
 
 #[test]
-fn text_that_a_shell_would_act_on_is_refused() {
+fn a_text_can_be_any_line_that_is_no_option() {
     let mut spec = peaks();
     spec["settings"]["label"] = json!({ "type": "text", "default": "" });
-    for bad in [
-        "a; rm -rf /",
-        "$(id)",
-        "`id`",
-        "a|b",
-        "a&b",
-        "a>b",
-        "a<b",
-        "'a'",
-        "\"a\"",
-        "a\\b",
-        "a\nb",
-        "a*",
-        "a?",
-        "{key}",
-        "(a)",
-        "a#b",
-        "!a",
-        "[a]",
-        "a\tb",
-    ] {
+    for bad in ["a\nb", "a\tb", "a\0b"] {
         let err = plan(&spec, json!({ "label": bad }), &[]).unwrap_err();
-        assert!(err.contains("label can have only"), "{bad}: {err}");
+        assert!(err.contains("label has to be one line"), "{bad}: {err}");
     }
+    for bad in ["--checkpoint=1 f.txt", "-x"] {
+        let err = plan(&spec, json!({ "label": bad }), &[]).unwrap_err();
+        assert!(err.contains("as an option"), "{bad}: {err}");
+    }
+    let long = "a".repeat(1001);
+    let err = plan(&spec, json!({ "label": long }), &[]).unwrap_err();
+    assert!(err.contains("label can have at most 1000"), "{err}");
     for good in [
-        "Batch 3",
-        "~group+batch",
-        "0.05",
-        "é_1-a.b,c:d/e=f@g%h^i",
+        "HLA-A*02:01",
+        "c.76A>T",
+        "5'UTR",
+        "Control (24 h)",
+        "#3",
+        "$(id); `id` | \"a\" {key}",
+        "-0.5",
+        "-3 to -.5",
+        "Batch 3 - second",
+        "a -x",
         "",
+        &long[1..],
     ] {
         plan(&spec, json!({ "label": good }), &[]).unwrap();
     }
 }
 
 #[test]
-fn text_cannot_add_an_option_to_a_program() {
+fn options_are_words_of_their_own() {
     let mut spec = peaks();
-    spec["settings"]["label"] = json!({ "type": "text", "default": "" });
-    for bad in [
-        "--checkpoint=1 --checkpoint-action=exec=id f.txt",
-        "f.txt -I id",
-        "-x",
-        "a  --b",
-    ] {
-        let err = plan(&spec, json!({ "label": bad }), &[]).unwrap_err();
-        assert!(err.contains("as an option"), "{bad}: {err}");
-    }
-    for good in ["-0.5", "-3 to -.5", "Batch 3 - second", "a-b --0"] {
-        let got = plan(&spec, json!({ "label": good }), &[]);
-        assert_eq!(got.is_ok(), good != "a-b --0", "{good}");
-    }
-    let long = "a".repeat(1001);
-    let err = plan(&spec, json!({ "label": long }), &[]).unwrap_err();
-    assert!(err.contains("label can have at most 1000"), "{err}");
-    plan(&spec, json!({ "label": &long[1..] }), &[]).unwrap();
+    spec["settings"]["extra"] = json!({ "type": "options", "default": "" });
+    spec["steps"]["trim"]["command"]["script"] = json!("t {settings.extra} {outputs.out}");
+    let params = |extra: &str| {
+        let lock = plan(&spec, json!({ "extra": extra }), &[]).unwrap();
+        let params = &task(&lock, "trim[A]").params;
+        params[&"settings_extra".parse().unwrap()].clone()
+    };
+    let list = |l: &[&str]| ParamValue::List(l.iter().map(|s| (*s).to_owned()).collect());
+    assert_eq!(params(""), list(&[]));
+    assert_eq!(
+        params("--gzip  --name 'a b' -n\"5'\" $(id)"),
+        list(&["--gzip", "--name", "a b", "-n5'", "$(id)"])
+    );
+    let err = plan(&spec, json!({ "extra": "--a 'b" }), &[]).unwrap_err();
+    assert!(err.contains("extra has a ' that nothing closes"), "{err}");
 }
 
 #[test]
@@ -444,7 +435,6 @@ fn two_texts_cannot_form_an_option_together() {
     let two_lines = script("tar -cf {outputs.out} {settings.a}\\\n-{settings.b}");
     let side_by_side = script("tar -cf {outputs.out};{settings.a}{settings.b}");
     let fixed = script("tar -cf {outputs.out} {settings.a}-Ix");
-    let braces = script("awk '{{ print }} {{ {settings.a}-{settings.b} }}' {outputs.out}");
     let params = |step: &mut Value| {
         step["params"] = json!({ "p": "{settings.a}", "q": "{settings.b}" });
         step["command"]["script"] = json!("tar -cf {outputs.out} {params.p}-{params.q}");
@@ -462,23 +452,19 @@ fn two_texts_cannot_form_an_option_together() {
         step["command"]["script"] = json!("tar -cf {outputs.out} {params.p}-{settings.b}");
     };
     for (change, a, b) in [
-        (&joined as &dyn Fn(&mut Value), "f.txt ", "I/tmp/x"),
-        (&joined, "", "I/tmp/x"),
-        (&joined, "f.txt -", "use-compress-program=/tmp/x"),
+        (&joined as &dyn Fn(&mut Value), "", "I/tmp/x"),
         (&quoted, "", "I/tmp/x"),
         (&escaped, "", "I/tmp/x"),
         (&two_lines, "", "I/tmp/x"),
         (&side_by_side, "-", "I/tmp/x"),
         (&fixed, "", ""),
-        (&braces, "f ", "I/tmp/x"),
         (&params, "", "I/tmp/x"),
         (&argv, "", "I/tmp/x"),
-        (&path, "f ", "I/tmp/x"),
         (&variant, "", "I/tmp/x"),
     ] {
         let err = run(change, a, b).unwrap_err();
         assert!(
-            err.contains("could take as an option"),
+            err.contains("could take it as an option"),
             "{a:?} {b:?}: {err}"
         );
     }
@@ -487,6 +473,9 @@ fn two_texts_cannot_form_an_option_together() {
     for (change, a, b) in [
         (&joined as &dyn Fn(&mut Value), "liver", "batch3"),
         (&joined, "Batch 3 - second", "x"),
+        // One argument now, whatever is in it.
+        (&joined, "f.txt ", "I/tmp/x"),
+        (&path, "f ", "I/tmp/x"),
         (&joined, "", "3"),
         (&joined, "", ""),
         (&own, "", "x"),
@@ -792,7 +781,9 @@ fn a_step_left_out_takes_the_steps_over_its_table_with_it() {
     let later = serde_json::to_value(lock.plan.later.unwrap()).unwrap();
     assert_eq!(
         later["spec"]["steps"]["each"]["command"]["script"],
-        "toytool x --size 5 {key} {outputs.out}"
+        "toytool x --size {params.settings_size} {key} {outputs.out}"
     );
+    let params = &later["spec"]["steps"]["each"]["params"];
+    assert_eq!(params["settings_size"], 5);
     assert!(later["spec"].get("settings").is_none());
 }

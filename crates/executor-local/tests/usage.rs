@@ -166,7 +166,7 @@ async fn readings_are_taken_while_the_step_runs() {
 }
 
 fn script(s: &str) -> Rendered {
-    Rendered::Script(s.to_owned())
+    Rendered::from(s)
 }
 
 fn cpu(r: &Reading) -> Figure {

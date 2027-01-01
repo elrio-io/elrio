@@ -252,6 +252,7 @@ fn placeholder(s: &LaunchSetting) -> String {
         SettingType::Choice => s.setting.choices.join("|"),
         SettingType::Number => "NUMBER".to_owned(),
         SettingType::Text => "TEXT".to_owned(),
+        SettingType::Options => "OPTIONS".to_owned(),
         SettingType::YesNo => "yes|no".to_owned(),
     }
 }

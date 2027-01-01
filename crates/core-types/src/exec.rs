@@ -93,12 +93,15 @@ exit 126"#;
 
 /// The command line that runs a script step (ARCHITECTURE.md §6.3). Any
 /// single `|` counts as a pipe, even in quotes, where the rule does no harm.
+/// `values` assigns the variables that the script names, and one in a value is
+/// no pipe.
 /// Changing what this returns needs a new `SANDBOX_PROFILE`.
-pub fn script_argv(script: &str) -> Vec<String> {
+pub fn script_argv(values: &str, script: &str) -> Vec<String> {
+    let all = format!("{values}{script}");
     let argv: &[&str] = if script.replace("||", "").contains('|') {
-        &["/bin/sh", "-c", PIPE_SHELL, "elrio", script]
+        &["/bin/sh", "-c", PIPE_SHELL, "elrio", &all]
     } else {
-        &["/bin/sh", "-eu", "-c", script]
+        &["/bin/sh", "-eu", "-c", &all]
     };
     argv.iter().map(|&s| s.to_owned()).collect()
 }
@@ -310,7 +313,8 @@ mod tests {
 
     #[test]
     fn only_a_script_with_a_pipe_needs_a_shell_that_checks_pipes() {
-        let plain = |s: &str| script_argv(s) == ["/bin/sh", "-eu", "-c", s];
+        let plain =
+            |s: &str| script_argv("v='|'; ", s) == ["/bin/sh", "-eu", "-c", &format!("v='|'; {s}")];
         assert!(plain("cat a > b"));
         assert!(plain("grep x a || true"));
         assert!(!plain("cat a | wc -l"));
