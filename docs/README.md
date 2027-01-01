@@ -1,25 +1,56 @@
 # What elrio is
 
-elrio runs bioinformatics pipelines: a list of steps, such as trimming, aligning and
-counting, that turn sequencing files into results. You develop a pipeline on your
-laptop. The same pipeline then runs on many machines in your own AWS account, and your
-colleagues start it from a web page.
+elrio is an open-source workflow engine for bioinformatics. You develop a pipeline on your
+laptop, run it at scale on AWS, and give your team a web page to run it themselves.
 
-It is free and open source, and everything stays on your computer or in your AWS account.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/run-dark.png">
+  <img width="720" src="images/run-light.png" alt="A finished RNA-seq run in the web pages: a graph of its steps, each marked as done, and beside it the eight samples of the salmon step with their times and memory.">
+</picture>
 
-## What it does
+The samples in this picture are made up. To try elrio on your own computer, [run your first
+pipeline](first-pipeline.md). It takes about ten minutes.
 
-- **It runs your scripts.** They can be in Python, R or any other language. A file called
-  `pipeline.json` says which files go into each step. elrio works out the order, and runs
-  steps at the same time where it can.
-- **It has a web page for the people who use the results.** They can start a run, watch
-  it and open the report without a terminal.
-- **It says why something failed.** You see which sample stopped, the tool's own error
-  and how much memory it used. After you fix it, the finished steps are kept.
-- **It remembers how each file was made.** For any result you can look up the inputs,
-  settings, script and software that produced it.
-- **It works with AI agents.** An agent such as Claude Code can read the same logs and
-  records as you, and asks you before it starts anything.
+## Why we built it
+
+Writing a pipeline is only part of the work. Your scripts trim, align and count, and a
+workflow engine runs them in the right order. Then the rest begins:
+
+- **You need somewhere to run it.** Forty samples don't fit on a laptop, so somebody sets up
+  machines in the cloud and looks after them.
+- **Other scientists need to use it.** They ask you to start every run, or somebody builds them
+  a web page.
+- **It fails, and you have to find out why.** The reason may be in the script, in a sample, or in
+  a machine that ran out of memory. Each has its own logs, in a different place.
+- **Someone asks where a figure came from.** Six months later, you need the exact inputs, scripts
+  and software.
+
+Most workflow engines leave much of that to you. The person who started elrio had built web
+pages around one several times, for different teams, and each team needed much the same. So
+elrio puts all of it in one program.
+
+## What you get
+
+- **The same pipeline on your laptop and on AWS.** You test it locally with Docker. On AWS,
+  elrio starts machines in your own account when there is work, and stops them afterwards. You
+  don't rewrite anything.
+- **Web pages for the people who use the results.** They prepare a samplesheet, start a run,
+  follow it and open the report, without a terminal.
+- **One place to see what went wrong.** elrio runs both the steps and the machines, so it can tell
+  a script's error from a lack of memory or a machine that AWS took away. After you fix it, you
+  carry on from the steps that finished.
+- **A record of how each file was made.** For any result, you can look up the inputs, settings,
+  script and software that produced it.
+- **Help from an AI agent.** An agent such as Claude Code can write a pipeline, test a change and
+  look into a failure, because it sees the same logs and records as you. It asks you before it
+  starts a run.
+
+You keep your scripts, in Python, R or whatever you already use. A [JSON
+file](pipeline-json.md) says how they fit together, so there is no new programming language to
+learn.
+
+elrio is free, and everything stays on your computer or in your AWS account. [Why elrio works
+this way](why.md) explains our choices, and what each one costs.
 
 ## Is it for you?
 
