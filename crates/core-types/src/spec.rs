@@ -86,7 +86,7 @@ pub struct TableSpec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accepts: BTreeMap<Name, Vec<String>>,
     /// The value that a column `accepts` limits starts with in every row that
-    /// the web form builds from a folder, such as `strandedness`: `auto`. A
+    /// the form in the web UI builds from a folder, such as `strandedness`: `auto`. A
     /// samplesheet's own empty cell is still refused. Not part of the plan.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prefill: BTreeMap<Name, String>,
