@@ -1385,6 +1385,7 @@ Additions:
 | `tokio-util` | `CancellationToken` for cooperative cancellation of executors. Part of the tokio project. |
 | `ulid` | Sortable run and attempt IDs, and temp-file names. |
 | `object_store` (`aws`) | S3 (and later GCS/Azure) behind one interface, with conditional create (`If-None-Match`) and multipart upload. From the Apache Arrow project. Its SigV4 signer and credentials also sign elrio's Cognito calls (§19). |
+| `aws-config`, `aws-credential-types` (in `cas`) | The AWS command line's own login for S3, single sign-on included (§14.4): `object_store` reads only the `AWS_*` variables and a machine's role. Already in the tree for `elrio cloud`; only its chain of logins is used. |
 | `http` | The request types for the few S3 calls `object_store` cannot make: a server-side copy over 5 GB and reading a checksum back (§5.1, `cas/src/s3raw.rs`). Already in the tree through `object_store`, whose exported signer and HTTP client take these types. |
 | `futures` | Stream adapters for object-store downloads, and running image builds at the same time (§6.7). |
 | `tokio-postgres` (`with-serde_json-1`) | Event log and work queue. Lighter than sqlx; no compile-time database needed. |
@@ -1750,13 +1751,19 @@ snapshots and backups, `cognito-idp:DeleteUserPool`,
 `secretsmanager:DeleteSecret`) and `cloudformation:DeleteStack`; it may make
 roles only named `elrio-machine-*` and only with the permissions boundary
 `elrio-boundary`, and may change neither the boundary nor itself.
+The boundary lets machines read buckets in other accounts and, in their own,
+only the install's bucket and those in the role stack's `DataBuckets`. So a
+team's own bucket needs both that, from an AWS admin, and the install's
+`DataBuckets` (`--data-buckets`), which adds the same read-only rights to the
+machines' role and, through the tag `elrio-data-buckets`, reaches
+`elrio serve --data-buckets` (§18). Both take names only, without `*`.
 The setup is one template, `pnpm run template` in `deploy/aws` (CDK with
 `DefaultStackSynthesizer({generateBootstrapVersionRule: false})`, no
 assets, no lookups, no region, under 51,200 bytes so it goes inline as
 `TemplateBody`), attached to each release with its SHA-256. Settings are
 `CfnParameter`s (`AlertEmail`, `AdminEmail`, `AdminName`, `RequireLogins`,
 `PublicAddress`, `ZoneId`, `AllowFrom`, `MaxWorkers`, `BudgetUsd`,
-`PublicDataBuckets`, `Running`); the address's resources are conditional
+`PublicDataBuckets`, `DataBuckets`, `Running`); the address's resources are conditional
 (`HasAddress`, and `Serving` for the load balancer), the allowed addresses'
 ingress rules come from `Fn::ForEach` (`AWS::LanguageExtensions`), and the
 machines (`IsRunning`) go when `Running` is `false`. Logical IDs are those
@@ -1821,6 +1828,19 @@ fails loudly. It is imported into `imports/` and its BLAKE3 digest is
 remembered in `elrio_imports`, so later runs skip the download, and each run
 then gets its own checked copy (§16.4). Task identity uses BLAKE3, so
 correctness and reuse never rest on the ETag.
+
+**Who elrio is to S3** (`cas/src/login.rs`). The `AWS_*` variables, then the
+AWS command line's login (`~/.aws`, single sign-on included) if its files are
+there, then the machine's role. A login is asked for again 5 minutes before it
+ends. A source's region is the bucket's own: an unsigned HEAD of the bucket,
+which S3 answers with `x-amz-bucket-region` even when it refuses, remembered
+for the process. The S3 of elrio's own region (`AWS_REGION`) is asked first and
+`s3.amazonaws.com` second, because a private network may reach only the first.
+If neither answers, or both say that they are busy, elrio asks up to 4 times,
+with about 4 seconds of pauses, and then looks in its own region. Once a file
+there can be read, that is the bucket's region; until then the next file asks again.
+Otherwise `AWS_REGION` is only for the store, and for a source when S3 says no region. What S3 refuses is `CasError::{NotAllowed, NoLogin,
+BadLogin}`, each of which says who can fix it.
 
 **Is ETag + size sufficient?** It is sufficient for change detection and for
 correct results. It is not a cryptographic plan identity:
@@ -2171,6 +2191,8 @@ for anything missing and 400 for a malformed id.
 | `GET /api/v1/openapi.json` | the OpenAPI document |
 | `GET /api/v1/runs/places` | `RunPlaces`: for each project and analysis, and for none, how many runs it has and how many are running, when the last one started, and its accepted runs; only of the runs that the caller may see |
 | `GET /api/v1/projects` | `[ProjectView]`, as `elrio projects --json` (§18) |
+| `GET /api/v1/buckets` | `Buckets`: what is connected of the team's own buckets to projects the caller sees, or to everyone (§18), as `elrio buckets --json`; `buckets` names them all, for whoever has `connect-data` |
+| `POST /api/v1/buckets/connect`, `…/disconnect` | `BucketConnection { place, to }`; needs `connect-data` |
 | `GET /api/v1/pipelines` | as `elrio pipelines --json` |
 | `GET /api/v1/pipelines/{name}/{version}` | `PipelineVersionView`: the version's listing and its `PipelineGraph`; `default` as the version picks the default |
 | `GET /api/v1/folders?location=` | `Folder`: an S3 folder's files (names and sizes) and sub-folders, at most 1,000 of each; `not_listed` counts the rest. Also a folder on this machine, where `local_files` allows it (below) |
@@ -2207,7 +2229,9 @@ the launch stays `starting` with a message saying that nobody knows, unless
 the run has a history, which means that it started: elrio never says that a
 run failed to start when it might not have. If the `Starting` record cannot be
 written, as when the database is away, the `POST` waits for the outcome
-instead. A `POST`
+instead. A `POST`, except a preview, runs in a task of its own, so a browser
+that goes away doesn't leave a change half done, such as a request approved and
+not acted on. A `POST`
 needs `Content-Type: application/json`, a local `Host` (`localhost`,
 `127.0.0.1`, `[::1]`) and no foreign `Origin`. Every other route answers only
 `GET`.
@@ -2494,6 +2518,7 @@ enum, kebab-case on the wire: `start-run`, `reuse-earlier-work`,
 `run-draft-on-real-samples`, `publish-version`, `start-run-unasked`,
 `add-project`, `title-run`, `file-run`, `add-analysis`, `rename-analysis`,
 `file-run-in-analysis`, `file-analysis` (§18), `manage-accounts` (§19, `Never`), `manage-project` (§18, `Never`),
+`connect-data` (§18, `Never`),
 `sign-off` (§18, `Never`), `stop-run` (§15.2, `Ask`), `clean-up-run` (§16.9, `Ask`); parsing any other name fails. `Rule` = `Allowed | Ask | Never`. `starting_rule`
 gives the approved table; there is no way to change it until step 2.
 `decide(&[Action])` is `Refused(action)` if any action is `Never`, else
@@ -3243,6 +3268,31 @@ changes what a run computes or reuses.
   (`FolderOfProject { folder }`; changes need `manage-project`); `elrio
   projects folders KEY [add|remove FOLDER]`. The run process itself is not
   bounded: it reads what its lockfile pinned.
+- **The team's own buckets** (`elrio serve --data-buckets`, only with
+  logins). Closed until connected, for admins too. `ProjectEvent::{BucketConnected,
+  BucketDisconnected} { place, to, by }`, where `place` is a bucket or a
+  folder in one and `to` is `Reach::{Everyone, Project { key }}`; what is
+  connected now is folded from those events, like folders. Browsing, and a
+  preview that names no project, use what is connected to everyone and to the
+  projects the caller sees (`S3Sources::only_connected`, else
+  `CasError::NotConnected`). A launch is checked against the project it goes
+  in (`may_go_in`), once more over every file and samplesheet of its lockfile
+  just before it starts, and so after an approval. `LaunchPreview.only_projects`
+  lists the projects that will do. Moving a run, or an analysis with its runs,
+  reads each `RunStarted`'s bindings and refuses a project that its files are
+  not connected to. A run that is starting isn't in its analysis yet, and its
+  images can take minutes to copy, so `Analyses::hold_still`, a lock in the
+  database, covers both sides: a server holds it while it checks and moves an
+  analysis or puts a run in one, and a run holds it from just before
+  `RunStarted` until it is filed. Under it the run refuses to start if its
+  analysis is no longer in the project that its files were checked for
+  (`Start::checked_for`). Known gap: if the run's process dies between
+  `RunStarted` and the filing, and its analysis moves before another server
+  takes the run over (§14.8), the run is filed in the analysis without
+  another check. A bucket not in `--data-buckets`, such as a public one, is
+  not bound by this. Both this rule and the one for projects' S3 folders must
+  allow a file. `connect-data` is its own action, so that who opens data can
+  later differ from who leads a project. The store's own bucket is refused.
 - **Later:** accepted runs of the same pipeline first when choosing a run
   to reuse (once the pages offer a choice), and suggesting which runs belong in an analysis.
 
@@ -3832,8 +3882,8 @@ only look at another. Adding the project to every check later, with more
 features checking roles, would be harder and easier to get wrong (§19).
 
 **What an admin connects to elrio is connected to projects.** This is the rule
-for a team's own buckets (issue 274) and its data sources (issue 268), and it is
-not built yet. Otherwise everyone who may start runs could read each new bucket.
+for a team's own buckets (§18), and will be for its data sources (issue 268).
+Otherwise everyone who may start runs could read each new bucket.
 
 - An admin names the projects that may use it, one or several, or says that
   everyone may. Until then nobody can.
@@ -3843,6 +3893,12 @@ not built yet. Otherwise everyone who may start runs could read each new bucket.
   could then open.
 - A run in no project can use only what is connected to everyone.
 - Each change is an event that says who made it.
+- A run can't be moved to a project that may not use its files, because
+  everyone there could then open them.
+
+**An AWS admin opens each bucket to elrio, by name.** If the boundary let
+elrio's machines read every bucket, anyone who may use the `elrio-install` role
+could open any of them. The cost is a second command, run by someone else.
 
 The S3 folders that projects have now (§18) work differently: a folder that no
 project lists is open to everyone who may start runs, and only the person is

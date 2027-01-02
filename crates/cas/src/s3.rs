@@ -42,11 +42,13 @@ pub(crate) fn retries() -> RetryConfig {
 }
 
 /// An S3 builder for `bucket`, configured from the standard `AWS_*`
-/// variables, with [`client_options`].
+/// variables or the AWS command line's login, with [`client_options`].
 pub(crate) fn builder(bucket: &str) -> AmazonS3Builder {
-    AmazonS3Builder::from_env()
-        .with_bucket_name(bucket)
-        .with_client_options(client_options())
+    crate::login::with_login(
+        AmazonS3Builder::from_env()
+            .with_bucket_name(bucket)
+            .with_client_options(client_options()),
+    )
 }
 
 #[cfg(test)]

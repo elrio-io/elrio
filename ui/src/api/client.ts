@@ -1,6 +1,8 @@
 // The one place the pages talk to elrio's API (ARCHITECTURE.md §15). Its
 // types are generated from the Rust types in schema/api.schema.json.
 import type {
+  BucketConnection,
+  Buckets,
   RunPlaces,
   Action,
   LaunchWaiting,
@@ -654,6 +656,24 @@ export async function fileRun(run: string, project: string): Promise<RunChanged>
 export function tableFromFolder(pipeline: string, option: string, location: string, signal?: AbortSignal) {
   const q = new URLSearchParams({ pipeline, option, location });
   return getJson<BuiltTable>(`/tables/from-folder?${q.toString()}`, signal);
+}
+
+/** The team's own buckets: the places that the caller's projects may use and,
+ * for whoever may connect them, every bucket's name. */
+export function getBuckets(signal?: AbortSignal) {
+  return getJson<Buckets>("/buckets", signal);
+}
+
+/** Lets a project's runs, or everyone's, use a place in a bucket. */
+export async function connectBucket(connection: BucketConnection): Promise<void> {
+  const res = await postJson("/buckets/connect", connection);
+  if (!res.ok) throw await failure(res);
+}
+
+/** Takes that away again. Runs that have started go on. */
+export async function disconnectBucket(connection: BucketConnection): Promise<void> {
+  const res = await postJson("/buckets/disconnect", connection);
+  if (!res.ok) throw await failure(res);
 }
 
 /** An S3 folder's files and sub-folders: names and sizes only. */

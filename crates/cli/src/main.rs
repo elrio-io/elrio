@@ -138,6 +138,10 @@ enum Command {
         /// is then in the analysis's project. `elrio analyses` lists them.
         #[arg(long)]
         analysis: Option<core_types::project::AnalysisNumber>,
+        /// The project that the analysis was in when the run's files were
+        /// checked for it, or `-` for none (used by `elrio serve`).
+        #[arg(long, hide = true, requires = "analysis")]
+        checked_for: Option<String>,
         /// A title saying what the run is for, such as "Batch 3, GENCODE 46".
         #[arg(long)]
         title: Option<String>,
@@ -291,6 +295,13 @@ enum Command {
         #[command(subcommand)]
         action: Option<ProjectsAction>,
     },
+    /// List what projects may use of the team's own S3 buckets, or connect a
+    /// bucket to one, for a server with logins that was given them
+    /// (`elrio serve --data-buckets`).
+    Buckets {
+        #[command(subcommand)]
+        action: Option<BucketsAction>,
+    },
     /// Save a run's end results as a folder: `<step>/<sample>/<file>`. The
     /// folder appears once every file in it is complete and checked, or not
     /// at all. Only for a run that succeeded.
@@ -381,6 +392,16 @@ enum Command {
         /// its Cognito user, which emails an invite.
         #[arg(long, requires = "sign_in")]
         cognito_user_pool: Option<String>,
+        /// The team's own S3 buckets, such as lab-data,lab-archive. Nobody can
+        /// use them for a run until an admin connects them to projects, in the
+        /// web UI or with `elrio buckets connect`.
+        #[arg(
+            long,
+            requires = "sign_in",
+            value_delimiter = ',',
+            value_name = "NAMES"
+        )]
+        data_buckets: Vec<String>,
     },
     /// Let Claude or another agent drive elrio: an MCP server on standard
     /// input and output, talking to an `elrio serve`. Agents start it
@@ -706,6 +727,38 @@ enum ProjectsAction {
         #[arg(long)]
         never: bool,
     },
+}
+
+/// The team's own buckets (ARCHITECTURE.md §18).
+#[derive(Debug, Clone, Subcommand)]
+enum BucketsAction {
+    /// Let a project's runs use a bucket, or a folder in one, such as
+    /// s3://lab-data/batch-3/.
+    Connect {
+        /// The bucket, or the folder in it.
+        place: String,
+        #[command(flatten)]
+        to: BucketsTo,
+    },
+    /// Stop them using it. Runs that have started go on.
+    Disconnect {
+        /// The bucket, or the folder in it.
+        place: String,
+        #[command(flatten)]
+        to: BucketsTo,
+    },
+}
+
+/// Whose runs may use it.
+#[derive(Debug, Clone, clap::Args)]
+#[group(required = true, multiple = false)]
+struct BucketsTo {
+    /// Runs in this project. Give it again for another.
+    #[arg(long, value_name = "KEY")]
+    project: Vec<core_types::project::ProjectKey>,
+    /// Runs in every project, and in none.
+    #[arg(long)]
+    everyone: bool,
 }
 
 /// A project's S3 folders (ARCHITECTURE.md §18).

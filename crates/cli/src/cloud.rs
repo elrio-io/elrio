@@ -95,6 +95,11 @@ pub struct Settings {
     /// Public buckets machines may read inputs from, such as ngi-igenomes.
     #[arg(long)]
     pub public_data: Option<String>,
+    /// Your own buckets that machines may read, such as lab-data,raw-data;
+    /// '' for none. An AWS admin opens them to elrio first, and an elrio
+    /// admin then connects them to projects.
+    #[arg(long)]
+    pub data_buckets: Option<String>,
 }
 
 impl Settings {
@@ -112,6 +117,10 @@ impl Settings {
         put("PublicAddress", &self.address.as_deref().map(bare_address));
         put("AllowFrom", &self.allow_from.as_deref().map(cidrs));
         put("PublicDataBuckets", &self.public_data);
+        put(
+            "DataBuckets",
+            &self.data_buckets.as_deref().map(bucket_names),
+        );
         put("RequireLogins", &self.logins.map(|b| b.to_string()));
         put("MaxWorkers", &self.max_workers.map(|n| n.to_string()));
         put("BudgetUsd", &self.budget_usd.map(|n| n.to_string()));
@@ -125,6 +134,65 @@ fn bare_address(a: &str) -> String {
         .trim_start_matches("https://")
         .trim_end_matches('/')
         .to_owned()
+}
+
+/// `lab-data,raw-data` from `s3://lab-data/, raw-data`.
+fn bucket_names(list: &str) -> String {
+    list.split(',')
+        .map(|b| b.trim().trim_start_matches("s3://").trim_end_matches('/'))
+        .filter(|b| !b.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Refuses own buckets that the setup can't take. `store` is the install's
+/// bucket, once it has one.
+fn check_data_buckets(given: Option<&str>, template: &[String], store: Option<&str>) -> Result<()> {
+    let names = bucket_names(given.unwrap_or_default());
+    if names.is_empty() {
+        return Ok(());
+    }
+    if !template.iter().any(|p| p == "DataBuckets") {
+        bail!(
+            "that release can't read your own buckets: choose a newer one, or leave out --data-buckets"
+        );
+    }
+    for name in names.split(',') {
+        if cas::s3_folder(&format!("s3://{name}/")) != Some(format!("s3://{name}/"))
+            || name.contains(['/', '*', '?'])
+        {
+            bail!(
+                "{name} is not a bucket's name: give names such as lab-data, and choose folders when you connect a bucket to a project"
+            );
+        }
+        if store == Some(name) {
+            bail!("{name} is where elrio keeps its own files: give only buckets with your data");
+        }
+    }
+    Ok(())
+}
+
+/// What a change to the install's own buckets means. None if they stay.
+fn data_buckets_words(was: Option<&str>, params: &BTreeMap<String, Value>) -> Option<String> {
+    let Some(Value::Set(now)) = params.get("DataBuckets") else {
+        return None;
+    };
+    let was = was.unwrap_or_default();
+    if now == was {
+        return None;
+    }
+    if now.is_empty() {
+        return Some(format!(
+            "  Its machines can no longer read {}. Runs that still need files from there fail.\n",
+            was.replace(',', ", ")
+        ));
+    }
+    Some(format!(
+        "  Its machines may read, and never change, these buckets of yours: {}.\n\
+         \x20 An AWS admin has to open them to elrio too, and nobody can use one until an elrio\n\
+         \x20 admin connects it to a project: https://elrio.io/your-buckets.html\n",
+        now.replace(',', ", ")
+    ))
 }
 
 /// What the list holds for an install open to anywhere: the setup's template
@@ -1324,6 +1392,11 @@ pub async fn up(a: &UpArgs) -> Result<ExitCode> {
         anyhow!("release {target} has no setup template: choose a newer one with --version")
     })?;
     let names = template_parameters(template)?;
+    let own = match &found {
+        Some(s) => Some(s.setup(&a.at.stack)?.bucket),
+        None => None,
+    };
+    check_data_buckets(a.settings.data_buckets.as_deref(), &names, own.as_deref())?;
     let zone = aws.zone_for(&a.settings).await?;
     let current = found.as_ref().map(|s| &s.params);
     // A new install is made without machines first, so that its bucket
@@ -1341,6 +1414,10 @@ pub async fn up(a: &UpArgs) -> Result<ExitCode> {
         "{}",
         up_preview(&plan, &a.at.stack, &aws.region, &target, &first)
     );
+    let had = current.and_then(|c| c.get("DataBuckets"));
+    if let Some(words) = data_buckets_words(had.map(String::as_str), &first) {
+        eprint!("{words}");
+    }
     if !a.yes && !confirmed("setting up")? {
         eprintln!("Nothing was changed.");
         return Ok(ExitCode::from(1));
@@ -1509,9 +1586,15 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
         && setup.address.is_some()
         && checks_sign_ins(&aws.template(&u.at.stack).await?)?;
     let mut open = was_open;
+    let mut own_buckets = None;
     let changes = match files.template.as_deref() {
         Some(template) => {
             let names = template_parameters(template)?;
+            check_data_buckets(
+                u.settings.data_buckets.as_deref(),
+                &names,
+                Some(&setup.bucket),
+            )?;
             let zone = aws.zone_for(&u.settings).await?;
             // An install made before elrio cloud up names its zones: they
             // are kept, the first time, from its setup as it is.
@@ -1530,6 +1613,8 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
                 true,
             )?;
             open = open_to_anywhere(template, &params, Some(&stack.params))?;
+            let had = stack.params.get("DataBuckets").map(String::as_str);
+            own_buckets = data_buckets_words(had, &params);
             aws.change_set(&u.at.stack, template, &params).await?
         }
         None => None,
@@ -1582,6 +1667,9 @@ pub async fn upgrade(u: &UpgradeArgs) -> Result<ExitCode> {
         )
     );
     if let Some(words) = anywhere_words(was_open, open) {
+        eprint!("{words}");
+    }
+    if let Some(words) = own_buckets {
         eprint!("{words}");
     }
     let new_server = effect.new_server;
@@ -3373,6 +3461,7 @@ mod tests {
             "MaxWorkers",
             "BudgetUsd",
             "PublicDataBuckets",
+            "DataBuckets",
             "Running",
             "Zones",
         ]
@@ -4248,6 +4337,40 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
             .unwrap_err()
             .to_string();
         assert!(err.contains("--allow-from"), "{err}");
+    }
+
+    #[test]
+    fn your_own_buckets_are_given_by_name_and_the_preview_says_what_that_opens() {
+        let with = |list: &str| {
+            let settings = Settings {
+                data_buckets: Some(list.to_owned()),
+                ..Settings::default()
+            };
+            check_data_buckets(Some(list), &names(), Some("elrio-store1"))?;
+            let current = BTreeMap::from(
+                ["AlertEmail", "AdminEmail", "AdminName"].map(|k| (k.to_owned(), "x".to_owned())),
+            );
+            parameters(&names(), Some(&current), &settings, None, None, true)
+        };
+        let p = with("s3://lab-data/, raw-data").unwrap();
+        assert_eq!(p["DataBuckets"], Value::Set("lab-data,raw-data".to_owned()));
+        let words = data_buckets_words(None, &p).unwrap();
+        assert!(words.contains("lab-data, raw-data"), "{words}");
+        assert!(words.contains("AWS admin"), "{words}");
+        // The same list again changes nothing.
+        assert_eq!(data_buckets_words(Some("lab-data,raw-data"), &p), None);
+        let none = with("").unwrap();
+        let words = data_buckets_words(Some("lab-data"), &none).unwrap();
+        assert!(words.contains("can no longer read lab-data"), "{words}");
+        // A star would open every bucket of the account, and everyone's
+        // results are in elrio's own.
+        for bad in ["*", "lab-*", "s3://lab-data/client-a/", "elrio-store1"] {
+            assert!(with(bad).is_err(), "{bad}");
+        }
+        // An older release would leave the setting out without a word.
+        let older: Vec<String> = names().into_iter().filter(|n| n != "DataBuckets").collect();
+        assert!(check_data_buckets(Some("lab-data"), &older, None).is_err());
+        assert!(check_data_buckets(None, &older, None).is_ok());
     }
 
     #[test]

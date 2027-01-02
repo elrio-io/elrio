@@ -97,6 +97,11 @@ pub struct LaunchPreview {
     /// The analysis it would be filed in, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<core_types::project::AnalysisNumber>,
+    /// Of the caller's projects, the only ones it can go in, because it
+    /// reads files in a bucket that is connected to those alone. Absent when
+    /// any will do, and when it already has a project that will.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_projects: Option<Vec<core_types::project::ProjectKey>>,
     /// Its title, if one was given.
     pub title: Option<String>,
     /// What to know before starting it, in words, such as a step that asks
@@ -566,6 +571,16 @@ pub struct OpenDirectory {
 pub struct FolderOfProject {
     /// Such as `s3://lab-data/client-a/`.
     pub folder: String,
+}
+
+/// The team's own buckets on this server, and what of them the caller's
+/// projects may use (ARCHITECTURE.md §18).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Buckets {
+    /// Their names (`elrio serve --data-buckets`), for whoever may connect
+    /// them; otherwise empty.
+    pub buckets: Vec<String>,
+    pub connected: Vec<crate::projects::BucketConnection>,
 }
 
 /// An account to add to a project's members: its number or email.

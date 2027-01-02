@@ -74,6 +74,7 @@ test("no setting is in the server machine's start-up script", () => {
   const tags = Object.fromEntries((s.Properties.Tags ?? []).map((t) => [t.Key, t.Value]));
   assert.deepEqual(tags["elrio-max-workers"], { Ref: "MaxWorkers" });
   assert.deepEqual(tags["elrio-logins"], { Ref: "RequireLogins" });
+  assert.match(text(tags["elrio-data-buckets"]), /"Fn::If":\["HasDataBuckets",\{"Fn::Join":\[" "/);
   assert.match(text(tags["elrio-address"]), /"Ref":"PublicAddress"/);
   assert.match(text(tags["elrio-sign-in-front"]), /"Fn::If":\["Anywhere",\{"Ref":"UsersCommandLine/);
   assert.deepEqual(s.Properties.MetadataOptions, { HttpPutResponseHopLimit: 1, HttpTokens: "required", InstanceMetadataTags: "enabled" }, "which the machine can read");
@@ -107,7 +108,7 @@ function settings(tags: Record<string, string>, dir = fs.mkdtempSync(path.join(o
   return { dir, ran, pool: read("pool.json"), serve: read("serve.env") };
 }
 
-const TAGS = { "elrio-max-workers": "4", "elrio-logins": "true", "elrio-address": "elrio.example.com", "elrio-sign-in-front": "none" };
+const TAGS = { "elrio-max-workers": "4", "elrio-logins": "true", "elrio-address": "elrio.example.com", "elrio-sign-in-front": "none", "elrio-data-buckets": "none" };
 
 test("a changed setting takes effect on the machine that is running", () => {
   const before = settings(TAGS);
@@ -126,6 +127,12 @@ test("a changed setting takes effect on the machine that is running", () => {
   const front = settings({ ...TAGS, "elrio-sign-in-front": "client1" });
   assert.match(front.serve, /--address https:\/\/elrio\.example\.com --sign-in-front client1'$/m);
 
+  // The team's own buckets, which elrio keeps closed until an admin connects them.
+  assert.doesNotMatch(before.serve, /--data-buckets/);
+  const buckets = settings({ ...TAGS, "elrio-data-buckets": "lab-data raw.data" });
+  assert.equal(buckets.ran.status, 0, buckets.ran.stderr);
+  assert.match(buckets.serve, /--data-buckets lab-data,raw\.data'$/m);
+
   const open = settings({ ...TAGS, "elrio-logins": "false", "elrio-address": "none" });
   assert.match(open.serve, /^ELRIO_SERVE_ARGS=''$/m);
 });
@@ -138,6 +145,10 @@ test("a setting that cannot be read changes nothing, and never turns logins off"
     { ...TAGS, "elrio-max-workers": "many" },
     { ...TAGS, "elrio-address": "x' --allow-everyone '" },
     { ...TAGS, "elrio-sign-in-front": "x --allow-launch" },
+    { ...TAGS, "elrio-data-buckets": "x' --allow-everyone '" },
+    { ...TAGS, "elrio-data-buckets": "*" },
+    { ...TAGS, "elrio-data-buckets": "" },
+    { ...TAGS, "elrio-logins": "false", "elrio-address": "none", "elrio-data-buckets": "lab-data" },
     // An address is on the internet: never without logins.
     { ...TAGS, "elrio-logins": "false" },
   ]) {

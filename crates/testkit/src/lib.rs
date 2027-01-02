@@ -3,6 +3,7 @@
 mod faults;
 pub mod flaky;
 pub mod outage;
+pub mod s3_stand_in;
 pub mod sign_in;
 
 pub use faults::{SlowStart, overwrite_s3};

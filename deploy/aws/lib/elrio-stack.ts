@@ -23,6 +23,9 @@ import * as s3 from "aws-cdk-lib/aws-s3";
  */
 export type ElrioStackProps = cdk.StackProps;
 
+/** Names of S3 buckets, with commas between them, or nothing. */
+const BUCKETS = "^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](,[a-z0-9][a-z0-9.-]{1,61}[a-z0-9])*$";
+
 /** The name of the policy that bounds every role the setup makes (install-role.json). */
 export const BOUNDARY = "elrio-boundary";
 
@@ -171,6 +174,13 @@ export class ElrioStack extends cdk.Stack {
       description: "Public buckets machines may read inputs from.",
       default: "ngi-igenomes",
     });
+    // A name and nothing else: a * would open every bucket of the account.
+    const dataBuckets = new cdk.CfnParameter(this, "DataBuckets", {
+      description: "The team's own buckets machines may read inputs from, in the elrio-install-role stack's DataBuckets too.",
+      default: "",
+      allowedPattern: BUCKETS,
+      maxLength: 255,
+    });
     const running = new cdk.CfnParameter(this, "Running", {
       description: "false after elrio cloud down: the machines are gone, the data stays.",
       allowedValues: ["true", "false"],
@@ -196,6 +206,9 @@ export class ElrioStack extends cdk.Stack {
     const loginsOn = new cdk.CfnCondition(this, "WithLogins", {
       expression: cdk.Fn.conditionEquals(logins.valueAsString, "true"),
     });
+    const hasDataBuckets = new cdk.CfnCondition(this, "HasDataBuckets", {
+      expression: cdk.Fn.conditionNot(cdk.Fn.conditionEquals(dataBuckets.valueAsString, "")),
+    });
     const isRunning = new cdk.CfnCondition(this, "IsRunning", {
       expression: cdk.Fn.conditionEquals(running.valueAsString, "true"),
     });
@@ -212,6 +225,16 @@ export class ElrioStack extends cdk.Stack {
         {
           assert: cdk.Fn.conditionNot(cdk.Fn.conditionEquals(zoneId.valueAsString, "")),
           assertDescription: "A public address needs the Route 53 hosted zone it is in: set ZoneId.",
+        },
+      ],
+    });
+    // Which projects may use them is decided from who is signed in.
+    new cdk.CfnRule(this, "DataBucketsNeedLogins", {
+      ruleCondition: cdk.Fn.conditionNot(cdk.Fn.conditionEquals(dataBuckets.valueAsString, "")),
+      assertions: [
+        {
+          assert: cdk.Fn.conditionEquals(logins.valueAsString, "true"),
+          assertDescription: "Your own buckets need logins: set RequireLogins to true.",
         },
       ],
     });
@@ -370,12 +393,26 @@ export class ElrioStack extends cdk.Stack {
     );
     // Public buckets for inputs: each name in the list, as a bucket and as
     // its files.
-    const arns = (suffix: string) =>
-      cdk.Fn.split(",", cdk.Fn.join("", ["arn:aws:s3:::", cdk.Fn.join(`${suffix},arn:aws:s3:::`, publicData.valueAsList), suffix]));
+    const arnsOf = (names: string[], suffix: string) =>
+      cdk.Fn.split(",", cdk.Fn.join("", ["arn:aws:s3:::", cdk.Fn.join(`${suffix},arn:aws:s3:::`, names), suffix]));
+    const arns = (suffix: string) => arnsOf(publicData.valueAsList, suffix);
     role.addToPolicy(
       new iam.PolicyStatement({ actions: ["s3:ListBucket", "s3:GetBucketLocation"], resources: arns("") }),
     );
-    role.addToPolicy(new iam.PolicyStatement({ actions: ["s3:GetObject"], resources: arns("/*") }));
+    role.addToPolicy(new iam.PolicyStatement({ actions: ["s3:GetObject", "s3:GetObjectVersion"], resources: arns("/*") }));
+    // The team's own buckets, read and never written. elrio-boundary must
+    // name them too (install-role.json), which only an AWS admin changes.
+    const own = cdk.Fn.split(",", dataBuckets.valueAsString);
+    onlyIf(
+      new iam.Policy(this, "DataBucketsPolicy", {
+        roles: [role],
+        statements: [
+          new iam.PolicyStatement({ actions: ["s3:ListBucket", "s3:GetBucketLocation"], resources: arnsOf(own, "") }),
+          new iam.PolicyStatement({ actions: ["s3:GetObject", "s3:GetObjectVersion"], resources: arnsOf(own, "/*") }),
+        ],
+      }),
+      hasDataBuckets,
+    );
 
     // Logins (ARCHITECTURE.md §19): a Cognito sign-in service in this
     // account. elrio keeps no passwords; Cognito does, and emails invites.
@@ -694,6 +731,8 @@ export class ElrioStack extends cdk.Stack {
     tags.add("elrio-logins", logins.valueAsString);
     tags.add("elrio-address", ifAddress(address.valueAsString, "none"));
     tags.add("elrio-sign-in-front", cdk.Fn.conditionIf(anywhere.logicalId, commandLineClient.userPoolClientId, "none").toString());
+    // With spaces: a tag may not hold a comma everywhere.
+    tags.add("elrio-data-buckets", cdk.Fn.conditionIf(hasDataBuckets.logicalId, cdk.Fn.join(" ", own), "none").toString());
     tags.add("elrio-admin-email", adminEmail.valueAsString);
     tags.add("elrio-admin-name", adminName.valueAsString);
     // In the first subnet's zone, said the same way as the subnet's.

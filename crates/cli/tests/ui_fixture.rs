@@ -269,6 +269,10 @@ const attempt = async (what, act) => {
 </script></body></html>
 "#;
 
+/// The team's own bucket on the server with logins: closed until an admin
+/// connects it to a project.
+const TEAM_BUCKET: &str = "elrio-test-team";
+
 /// The S3 settings for LocalStack: the environment's, or CLAUDE.md's.
 fn s3_env() -> Vec<(String, String)> {
     [
@@ -292,11 +296,10 @@ fn s3_env() -> Vec<(String, String)> {
 /// `good/` (the fan-out samples, with relative paths) and `bad/` (a
 /// samplesheet naming a missing file, and an empty prefix). Returns the
 /// prefix's URL, ending in `/`.
-fn s3_batches(fanout: &Path) -> String {
+fn s3_batches(fanout: &Path, bucket: &str) -> String {
     use object_store::{ObjectStoreExt, PutPayload, path::Path as ObjPath};
     let env: std::collections::BTreeMap<String, String> = s3_env().into_iter().collect();
     let endpoint = &env["AWS_ENDPOINT_URL"];
-    let bucket = "elrio-test";
     let rt = tokio::runtime::Runtime::new().unwrap();
     // LocalStack makes a bucket on an unsigned PUT; one that exists stays.
     rt.block_on(
@@ -1066,7 +1069,8 @@ fn serve_the_ui_fixture() {
     }
     let git_source = format!("{}//greeting@greeting-v1", git_repo.display());
 
-    let s3 = s3_batches(&repo().join("tests/fixtures/fanout"));
+    let s3 = s3_batches(&repo().join("tests/fixtures/fanout"), "elrio-test");
+    let team_s3 = s3_batches(&repo().join("tests/fixtures/fanout"), TEAM_BUCKET);
     let no_launch_port = port.parse::<u16>().unwrap() + 1;
     // A third server with logins (ARCHITECTURE.md §19), through the
     // stand-in sign-in service, and three people to log in as.
@@ -1108,6 +1112,7 @@ fn serve_the_ui_fixture() {
         "url_no_launch": format!("http://127.0.0.1:{no_launch_port}"),
         "url_logins": format!("http://127.0.0.1:{logins_port}"),
         "s3": s3,
+        "team_s3": team_s3,
         "git_source": git_source,
         "db": db,
         "store": store,
@@ -1164,6 +1169,7 @@ fn serve_the_ui_fixture() {
         .args(["--sign-in-client", testkit::sign_in::CLIENT_ID])
         .args(["--address", &format!("http://127.0.0.1:{logins_port}")])
         .arg("--allow-catalogue")
+        .args(["--data-buckets", TEAM_BUCKET])
         .env("ELRIO_SIGN_IN_SECRET", testkit::sign_in::CLIENT_SECRET)
         .spawn()
         .unwrap();

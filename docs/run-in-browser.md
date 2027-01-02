@@ -31,8 +31,10 @@ liver_1,control,s3://lab-data/batch-3/liver_1.fastq.gz
 liver_2,treated,s3://lab-data/batch-3/liver_2.fastq.gz
 ```
 
-Type where the samplesheet is, or press **Browse** to find it. The first time you browse
-S3, type the bucket's address, such as `s3://lab-data/`.
+Type where the samplesheet is, or press **Browse** to find it. On your team's server, Browse
+lists the S3 buckets that your projects can use. If it asks for an address, no bucket is
+connected to your projects yet, and an admin can [connect one](your-buckets.md). For a public
+bucket, or on your own computer, type the bucket's address first, such as `s3://lab-data/`.
 
 Excel can save a table as CSV. Choose the kind with commas, because elrio doesn't read
 tabs or semicolons.
@@ -66,7 +68,8 @@ wrong group.
 ## 5. Start it
 
 Give the run a title that will mean something in six months, such as "Batch 3, second
-sequencing". You can also put it in a [project](keep-track.md).
+sequencing". You can also put it in a [project](keep-track.md). If the files are in one of your team's own
+buckets, you have to choose a project that may use them.
 
 Press **Start the run**. Its page opens and updates by itself, so you can close it and
 come back later.

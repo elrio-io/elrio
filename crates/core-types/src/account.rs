@@ -223,6 +223,7 @@ mod tests {
             Action::PublishVersion,
             Action::ManageAccounts,
             Action::ManageProject,
+            Action::ConnectData,
         ] {
             assert!(!Role::Launch.starting_allows(a), "{a}");
             assert_eq!(Role::least_for(a), Role::Admin);
@@ -259,6 +260,7 @@ mod tests {
             ("file-analysis", "-yyyy", "admin"),
             ("manage-accounts", "y----", "admin"),
             ("manage-project", "-yy--", "admin"),
+            ("connect-data", "y----", "admin"),
             ("sign-off", "-yyyy", "launch"),
             ("stop-run", "-yyyy", "launch"),
             ("clean-up-run", "-yyyy", "launch"),

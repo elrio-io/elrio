@@ -2,9 +2,9 @@
 //! with the current projects as a projection written in the same statement
 //! as each event.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use core_types::project::{ProjectEvent, ProjectKey};
+use core_types::project::{ProjectEvent, ProjectKey, Reach};
 use core_types::reuse::Actor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,15 @@ pub struct ProjectFolder {
     pub project: ProjectKey,
     /// `s3://<bucket>/<folder>/`.
     pub folder: String,
+}
+
+/// A place in one of the team's own buckets, and whose runs may use it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BucketConnection {
+    /// `s3://<bucket>/` or `s3://<bucket>/<folder>/`.
+    pub place: String,
+    pub to: Reach,
 }
 
 /// A project's setting that its runs are cleaned up by themselves
@@ -297,6 +306,93 @@ impl Projects {
             .into_iter()
             .map(|(folder, project)| ProjectFolder { project, folder })
             .collect())
+    }
+
+    /// What is connected of the team's own buckets, by place: everything
+    /// connected and not disconnected since.
+    pub async fn buckets(&self) -> Result<Vec<BucketConnection>> {
+        let rows = self
+            .client
+            .query(
+                "SELECT seq, payload FROM elrio_project_events
+                 WHERE payload->>'type' IN ('bucket_connected', 'bucket_disconnected')
+                 ORDER BY seq",
+                &[],
+            )
+            .await
+            .map_err(db)?;
+        let mut now = BTreeSet::new();
+        for r in &rows {
+            let event = serde_json::from_value(r.get(1)).map_err(|e| EventLogError::Corrupt {
+                seq: r.get(0),
+                message: e.to_string(),
+            })?;
+            match event {
+                ProjectEvent::BucketConnected { place, to, .. } => {
+                    now.insert(BucketConnection { place, to });
+                }
+                ProjectEvent::BucketDisconnected { place, to, .. } => {
+                    now.remove(&BucketConnection { place, to });
+                }
+                _ => {}
+            }
+        }
+        Ok(now.into_iter().collect())
+    }
+
+    /// Lets runs that go in `to` use a place in one of the team's own
+    /// buckets. Returns it as kept, and false, with nothing appended, when
+    /// they could already through the same connection.
+    pub async fn connect_bucket(
+        &self,
+        place: &str,
+        to: Reach,
+        by: Actor,
+    ) -> Result<(BucketConnection, bool)> {
+        let place = check_folder(place)?;
+        if let Reach::Project { key } = &to
+            && !self.exists(key).await?
+        {
+            return Err(missing(key));
+        }
+        self.change_bucket(BucketConnection { place, to }, true, by)
+            .await
+    }
+
+    /// Takes a connection away. Returns it as kept, and false, with nothing
+    /// appended, when there was none.
+    pub async fn disconnect_bucket(
+        &self,
+        place: &str,
+        to: Reach,
+        by: Actor,
+    ) -> Result<(BucketConnection, bool)> {
+        let place = check_folder(place)?;
+        self.change_bucket(BucketConnection { place, to }, false, by)
+            .await
+    }
+
+    async fn change_bucket(
+        &self,
+        c: BucketConnection,
+        connect: bool,
+        by: Actor,
+    ) -> Result<(BucketConnection, bool)> {
+        let projects = self.clone();
+        self.locked(async move {
+            if projects.buckets().await?.contains(&c) == connect {
+                return Ok((c, false));
+            }
+            let (place, to) = (c.place.clone(), c.to.clone());
+            projects
+                .append(&match connect {
+                    true => ProjectEvent::BucketConnected { place, to, by },
+                    false => ProjectEvent::BucketDisconnected { place, to, by },
+                })
+                .await?;
+            Ok((c, true))
+        })
+        .await
     }
 
     /// The projects whose runs are cleaned up by themselves, and when.

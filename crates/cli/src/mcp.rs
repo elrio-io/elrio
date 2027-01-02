@@ -845,6 +845,14 @@ impl Elrio {
     }
 
     #[tool(
+        description = "List the places in the team's own S3 buckets that this person's projects may use, and which projects each is connected to. Start here to find files on a server with logins, then look inside with list_folder. A run must go in a project that its files' place is connected to. Connecting a bucket is for an admin, in the web UI.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_buckets(&self) -> Answer {
+        Self::answer(self.get("/api/v1/buckets").await, "buckets")
+    }
+
+    #[tool(
         description = "List an s3:// folder's files (names and sizes, never contents) and sub-folders, at most 1,000 of each. Use it to find a batch's samplesheet.",
         annotations(read_only_hint = true)
     )]

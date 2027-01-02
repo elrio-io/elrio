@@ -16,6 +16,7 @@
 | `elrio runs` | Lists runs, and titles, groups, signs off, [cleans up](free-space.md) or [takes over](failed-runs.md#the-run-says-interrupted) one |
 | `elrio analyses` | Lists, adds and groups analyses |
 | `elrio projects` | Lists projects, and sets their members, S3 folders and when their runs are [cleaned up](free-space.md) |
+| `elrio buckets` | Lists what projects may use of [your own S3 buckets](your-buckets.md), and connects or disconnects one |
 | `elrio pipelines` | Lists pipelines, and adds or retires versions |
 | `elrio builds` | Lists container builds, with their logs |
 | `elrio serve` | Starts the web UI and the [API](#the-api) |

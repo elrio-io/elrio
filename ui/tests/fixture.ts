@@ -16,6 +16,9 @@ export interface Fixture {
   /** In LocalStack: `good/` (the fan-out batch) and `bad/` (a missing
    * file and an empty prefix), ending in `/`. */
   s3: string;
+  /** The same in the team's own bucket, which the server with logins keeps
+   * closed until an admin connects it. */
+  team_s3: string;
   /** A git source the server with logins may add, as `greeting` 1.0: the
    * `gated` pipeline, tagged `greeting-v1` in a local repository. */
   git_source: string;

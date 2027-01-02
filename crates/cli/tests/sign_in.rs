@@ -762,15 +762,32 @@ async fn every_permission_check_names_the_projects_it_is_about() {
             json!({ "role": "member" }),
             "manage-accounts on the server",
         ),
+        (
+            "/api/v1/buckets/connect".into(),
+            json!({ "place": "s3://lab/", "to": { "type": "everyone" } }),
+            "connect-data on the server",
+        ),
+        (
+            "/api/v1/buckets/disconnect".into(),
+            json!({ "place": "s3://lab/", "to": { "type": "everyone" } }),
+            "connect-data on the server",
+        ),
     ] {
         let (status, answer) = post(&server, Some(&priya), &path, &body).await;
         assert!(!status.is_server_error(), "{path}: {status} {answer}");
         assert_eq!(server.checked().await, [asks], "{path} {body}: {answer}");
     }
 
+    // A launch into an analysis is about the analysis's project.
+    sb.ok(&["projects", "members", "BEACON", "add", "sam@example.com"]);
+    let launch = json!({ "pipeline": "count", "analysis": 1 });
+    let preview = "/api/v1/launches/preview";
+    let (status, body) = post(&server, Some(&sam), preview, &launch).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(server.checked().await, ["start-run in BEACON"]);
+
     // COUNT-1 is now in BEACON, through its analysis. An agent's launch names
     // both projects when it is asked for, and again when it is answered.
-    sb.ok(&["projects", "members", "BEACON", "add", "sam@example.com"]);
     let launch = json!({
         "pipeline": "count", "project": "ATLAS", "reuse": { "reuse_from": "COUNT-1" },
     });
@@ -4741,4 +4758,551 @@ async fn only_an_admin_sets_a_project_to_clean_up_its_runs() {
     let (status, body) = post(&server, Some(&priya), path, &json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(set().await, Value::Null);
+}
+
+/// The team's buckets: `lab-data`, in another region than elrio, and
+/// `payroll`, which elrio's login may not read.
+fn team_buckets() -> testkit::s3_stand_in::S3StandIn {
+    busy_team_buckets(0)
+}
+
+/// [`team_buckets`], whose S3 is too busy to say where a bucket is the first
+/// `busy` times.
+fn busy_team_buckets(busy: usize) -> testkit::s3_stand_in::S3StandIn {
+    use testkit::s3_stand_in::{Bucket, S3StandIn};
+    let bucket = |key, files: &[(&'static str, &'static str)]| Bucket {
+        region: "eu-west-1",
+        key,
+        files: files.iter().copied().collect(),
+    };
+    S3StandIn::start_busy(
+        [
+            (
+                "lab-data",
+                bucket(
+                    "ELRIO",
+                    &[
+                        ("atlas/header.txt", "from atlas\n"),
+                        (
+                            "atlas/sheet.csv",
+                            "sample,text\nfirst,s3://lab-data/shared/header.txt\n",
+                        ),
+                        ("beacon/header.txt", "from beacon\n"),
+                        ("shared/header.txt", "for everyone\n"),
+                    ],
+                ),
+            ),
+            ("payroll", bucket("SOMEONE", &[("pay.csv", "a\n")])),
+        ]
+        .into(),
+        busy,
+    )
+}
+
+/// What `elrio serve` and its runs need to reach the stand-in.
+fn reach(s3: &testkit::s3_stand_in::S3StandIn) -> Vec<(&'static str, &str)> {
+    vec![
+        ("AWS_ENDPOINT_URL", s3.address.as_str()),
+        ("AWS_ALLOW_HTTP", "true"),
+        ("AWS_ACCESS_KEY_ID", "ELRIO"),
+        ("AWS_SECRET_ACCESS_KEY", "test"),
+        ("AWS_REGION", "us-east-1"),
+    ]
+}
+
+/// ATLAS and BEACON, with Sam in both and Kim, who may start runs, in BEACON.
+fn two_projects() -> Sandbox {
+    let sb = Sandbox::with_accounts();
+    sb.ok(&["projects", "add", "Beacon", "--key", "BEACON"]);
+    let kim = ["accounts", "add", "kim@example.com", "--name", "Kim Lund"];
+    sb.ok(&[&kim[..], &["--role", "launch"]].concat());
+    for (key, who) in [
+        ("ATLAS", "sam@example.com"),
+        ("BEACON", "sam@example.com"),
+        ("BEACON", "kim@example.com"),
+    ] {
+        sb.ok(&["projects", "members", key, "add", who]);
+    }
+    sb
+}
+
+fn on(file: &str) -> Value {
+    json!({ "pipeline": "count", "options": { "header": file } })
+}
+
+/// Previews a launch and starts it in `place`.
+async fn start_in(
+    server: &Server,
+    login: &str,
+    launch: &Value,
+    place: Value,
+) -> (StatusCode, Value) {
+    let (status, preview) = post(server, Some(login), "/api/v1/launches/preview", launch).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let mut start = place;
+    start["preview"] = preview["preview"].clone();
+    post(server, Some(login), "/api/v1/runs", &start).await
+}
+
+const DATA: &[&str] = &["--data-buckets", "lab-data,payroll"];
+const CONNECT: &str = "/api/v1/buckets/connect";
+
+#[tokio::test]
+async fn nobody_uses_a_teams_bucket_until_an_admin_connects_it_to_their_project() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let (sb, s3) = (two_projects(), team_buckets());
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let priya = log_in(&server, "priya@example.com").await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let kim = log_in(&server, "kim@example.com").await;
+    let lee = log_in(&server, "lee@example.com").await;
+    let look = "/api/v1/folders?location=s3://lab-data/atlas/";
+    let refused = "connects to projects";
+    let launch = on("s3://lab-data/atlas/header.txt");
+    for who in [&priya, &sam] {
+        let (status, body) = get(&server, Some(who), look).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.to_string().contains(refused), "{body}");
+        let (status, body) = post(&server, Some(who), "/api/v1/launches/preview", &launch).await;
+        assert!(status.is_client_error(), "{body}");
+        assert!(body.to_string().contains(refused), "{body}");
+    }
+
+    let to_atlas =
+        json!({ "place": "s3://lab-data/atlas", "to": { "type": "project", "key": "ATLAS" } });
+    let (status, body) = post(&server, Some(&sam), CONNECT, &to_atlas).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let agent = make_key(&server, &priya, "claude-code").await;
+    let (status, body) = agent_post(&server, &agent, CONNECT, &to_atlas).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = post(&server, Some(&priya), CONNECT, &to_atlas).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Sam, in ATLAS, finds it in the list, and sees what is in it although it
+    // is in another region. Kim and Lee aren't told that it is there.
+    let (_, listed) = get(&server, Some(&sam), "/api/v1/buckets").await;
+    let atlas =
+        json!({ "place": "s3://lab-data/atlas/", "to": { "type": "project", "key": "ATLAS" } });
+    assert_eq!(listed, json!({ "buckets": [], "connected": [atlas] }));
+    let (_, listed) = get(&server, Some(&priya), "/api/v1/buckets").await;
+    assert_eq!(listed["buckets"], json!(["lab-data", "payroll"]));
+    let (status, body) = get(&server, Some(&sam), look).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["files"][0]["location"],
+        "s3://lab-data/atlas/header.txt"
+    );
+    for who in [&kim, &lee] {
+        let (_, listed) = get(&server, Some(who), "/api/v1/buckets").await;
+        assert_eq!(listed, json!({ "buckets": [], "connected": [] }));
+        assert!(!get(&server, Some(who), look).await.0.is_success());
+    }
+    // Nothing beside it or above it opened.
+    for other in [
+        "s3://lab-data/",
+        "s3://lab-data/beacon/",
+        "s3://lab-data/atlas-2/",
+    ] {
+        let path = format!("/api/v1/folders?location={other}");
+        for who in [&sam, &priya] {
+            let (status, body) = get(&server, Some(who), &path).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{other}: {body}");
+            assert!(body.to_string().contains(refused), "{other}: {body}");
+        }
+    }
+
+    // Taken away, it is closed again.
+    let (status, body) = post(
+        &server,
+        Some(&priya),
+        "/api/v1/buckets/disconnect",
+        &to_atlas,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!get(&server, Some(&sam), look).await.0.is_success());
+}
+
+#[tokio::test]
+async fn a_run_goes_only_in_a_project_that_its_files_are_connected_to() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let (sb, s3) = (two_projects(), team_buckets());
+    sb.ok(&[
+        "buckets",
+        "connect",
+        "s3://lab-data/atlas/",
+        "--project",
+        "ATLAS",
+    ]);
+    sb.ok(&["buckets", "connect", "s3://lab-data/shared/", "--everyone"]);
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let priya = log_in(&server, "priya@example.com").await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let launch = on("s3://lab-data/atlas/header.txt");
+
+    // Before anyone says where it goes, the preview says where it may.
+    let path = "/api/v1/launches/preview";
+    let (status, preview) = post(&server, Some(&sam), path, &launch).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["only_projects"], json!(["ATLAS"]));
+
+    // Sam is in BEACON too, and an admin sees everything: neither counts.
+    for who in [&sam, &priya] {
+        for place in [json!({ "project": "BEACON" }), json!({})] {
+            let (status, body) = start_in(&server, who, &launch, place.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{place}: {body}");
+            let error = body["error"].as_str().unwrap();
+            assert!(error.contains("connected only to ATLAS"), "{error}");
+        }
+    }
+    let mut in_beacon = launch.clone();
+    in_beacon["project"] = json!("BEACON");
+    let (status, body) = post(&server, Some(&sam), path, &in_beacon).await;
+    assert!(status.is_client_error(), "{body}");
+    // One named in a samplesheet counts as much.
+    let sheet = "sample,text\nfirst,s3://lab-data/atlas/header.txt\n";
+    let sheet = json!({ "pipeline": "count", "tables": { "samplesheet": sheet } });
+    let (status, body) = start_in(&server, &sam, &sheet, json!({ "project": "BEACON" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(listed(&server, &priya).await, Vec::<String>::new());
+
+    let (status, body) = start_in(&server, &sam, &launch, json!({ "project": "ATLAS" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // What is connected to everyone goes anywhere.
+    let shared = on("s3://lab-data/shared/header.txt");
+    let (_, preview) = post(&server, Some(&sam), path, &shared).await;
+    assert_eq!(preview["only_projects"], Value::Null);
+    let (status, body) = start_in(&server, &sam, &shared, json!({})).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn a_run_cannot_move_to_a_project_that_its_files_are_not_connected_to() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let (sb, s3) = (two_projects(), team_buckets());
+    sb.ok(&[
+        "buckets",
+        "connect",
+        "s3://lab-data/atlas/",
+        "--project",
+        "ATLAS",
+    ]);
+    sb.ok(&["analyses", "add", "Batch 3", "--project", "ATLAS"]);
+    sb.ok(&["analyses", "add", "Batch 4", "--project", "BEACON"]);
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let priya = log_in(&server, "priya@example.com").await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let launch = on("s3://lab-data/atlas/header.txt");
+    let (status, body) = start_in(&server, &sam, &launch, json!({ "analysis": 1 })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let agent = make_key(&server, &priya, "claude-code").await;
+    let run = "/api/v1/runs/COUNT-1";
+    let moves = [
+        (
+            "/api/v1/analyses/1/project".to_owned(),
+            json!({ "project": "BEACON" }),
+        ),
+        (format!("{run}/analysis"), json!({ "analysis": 2 })),
+    ];
+    for (path, to) in &moves {
+        let (status, body) = post(&server, Some(&priya), path, to).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+        let (status, body) = agent_post(&server, &agent, path, to).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+    }
+    let (status, body) = post(&server, Some(&priya), &moves[1].0, &json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for to in [json!({ "project": "BEACON" }), json!({})] {
+        let (status, body) = post(&server, Some(&priya), &format!("{run}/project"), &to).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{to}: {body}");
+    }
+    // Once its files are connected there, it may. A request that waited is
+    // checked again when it is answered.
+    let beacon = [
+        "buckets",
+        "connect",
+        "s3://lab-data/",
+        "--project",
+        "BEACON",
+    ];
+    sb.ok(&beacon);
+    let to = json!({ "project": "BEACON" });
+    let (status, asked) = agent_post(&server, &agent, &format!("{run}/project"), &to).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{asked}");
+    let answer = format!(
+        "/api/v1/requests/{}/answer",
+        asked["request"].as_str().unwrap()
+    );
+    sb.ok(&[
+        "buckets",
+        "disconnect",
+        "s3://lab-data/",
+        "--project",
+        "BEACON",
+    ]);
+    let yes = json!({ "approved": true });
+    let (status, body) = post(&server, Some(&priya), &answer, &yes).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    sb.ok(&beacon);
+    let (status, body) = post(&server, Some(&priya), &answer, &yes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn an_approval_is_refused_once_the_bucket_is_disconnected() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let (sb, s3) = (two_projects(), team_buckets());
+    let atlas = ["s3://lab-data/atlas/", "--project", "ATLAS"];
+    sb.ok(&[&["buckets", "connect"], &atlas[..]].concat());
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let sam = log_in(&server, "sam@example.com").await;
+    let key = make_key(&server, &sam, "claude-code").await;
+    let launch = on("s3://lab-data/atlas/header.txt");
+    let answer = agent_asks(&server, &key, launch, json!({ "project": "ATLAS" })).await;
+    sb.ok(&[&["buckets", "disconnect"], &atlas[..]].concat());
+    let yes = json!({ "approved": true });
+    let (status, body) = post(&server, Some(&sam), &answer, &yes).await;
+    assert!(status.is_client_error(), "{status} {body}");
+    assert_eq!(listed(&server, &sam).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_bucket_that_s3_refuses_says_who_can_open_it() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let (sb, s3) = (two_projects(), team_buckets());
+    sb.ok(&["buckets", "connect", "s3://payroll/", "--everyone"]);
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let sam = log_in(&server, "sam@example.com").await;
+    let (status, body) = get(
+        &server,
+        Some(&sam),
+        "/api/v1/folders?location=s3://payroll/",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(
+        error.contains("elrio isn't allowed to read s3://payroll/"),
+        "{error}"
+    );
+    assert!(!error.contains("<Error>"), "{error}");
+}
+
+/// The AWS command line's own login, as `aws configure` leaves it.
+#[tokio::test]
+async fn on_a_laptop_elrio_uses_the_aws_command_lines_login() {
+    let (sb, s3) = (Sandbox::new(), team_buckets());
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join(".aws")).unwrap();
+    let login = "[default]\naws_access_key_id = ELRIO\naws_secret_access_key = test\n";
+    std::fs::write(home.path().join(".aws/credentials"), login).unwrap();
+    let env = [
+        ("HOME", home.path().to_str().unwrap()),
+        // Not the ones that the other S3 tests are run with.
+        ("AWS_ACCESS_KEY_ID", ""),
+        ("AWS_SECRET_ACCESS_KEY", ""),
+        ("AWS_ENDPOINT_URL", s3.address.as_str()),
+        ("AWS_ALLOW_HTTP", "true"),
+    ];
+    let listen = format!("127.0.0.1:{}", free_port());
+    let args = ["serve", "--listen", &listen, "--allow-launch"];
+    let server = sb.try_serve_env(&args, &env).unwrap();
+    let (status, body) = get(
+        &server,
+        None,
+        "/api/v1/folders?location=s3://lab-data/shared/",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["files"][0]["name"], "header.txt");
+}
+
+#[tokio::test]
+async fn a_bucket_opens_even_if_s3_is_too_busy_at_first_to_say_where_it_is() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = two_projects();
+    sb.ok(&["buckets", "connect", "s3://lab-data/atlas/", "--everyone"]);
+    let look = "/api/v1/folders?location=s3://lab-data/atlas/";
+    // Busy for a moment: nobody notices.
+    let s3 = busy_team_buckets(2);
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let sam = log_in(&server, "sam@example.com").await;
+    let (status, body) = get(&server, Some(&sam), look).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    drop(server);
+    // Busy for longer than elrio waits: the next look finds it.
+    let s3 = busy_team_buckets(5);
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let sam = log_in(&server, "sam@example.com").await;
+    let (status, body) = get(&server, Some(&sam), look).await;
+    assert!(!status.is_success(), "{body}");
+    let (status, body) = get(&server, Some(&sam), look).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Starts `asked`, which must wait while the analyses are held still, makes
+/// `change`, and lets go.
+async fn changed_meanwhile<T>(
+    log: &engine::eventlog::EventLog,
+    asked: impl Future<Output = T>,
+    change: impl Future<Output = ()>,
+) -> T {
+    let still = log.analyses().hold_still().await.unwrap();
+    let mut asked = std::pin::pin!(asked);
+    let early = tokio::time::timeout(std::time::Duration::from_secs(3), &mut asked).await;
+    assert!(early.is_err(), "it did not wait");
+    change.await;
+    drop(still);
+    asked.await
+}
+
+#[tokio::test]
+async fn an_analysis_cannot_move_away_from_the_files_of_a_run_that_is_starting() {
+    use engine::eventlog::{EventLog, Filing};
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let (sb, s3) = (two_projects(), team_buckets());
+    sb.ok(&[
+        "buckets",
+        "connect",
+        "s3://lab-data/atlas/",
+        "--project",
+        "ATLAS",
+    ]);
+    for name in ["Batch 3", "Batch 4"] {
+        sb.ok(&["analyses", "add", name, "--project", "ATLAS"]);
+    }
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let priya = log_in(&server, "priya@example.com").await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let launch = on("s3://lab-data/atlas/header.txt");
+    let log = EventLog::connect(&sb.db).await.unwrap();
+    let analyses = log.analyses();
+    let beacon = "BEACON".parse().unwrap();
+    let move_to_beacon = |n: u64| {
+        let (analyses, beacon) = (&analyses, &beacon);
+        async move {
+            let n = n.to_string().parse().unwrap();
+            analyses.file(n, Some(beacon), None).await.unwrap();
+        }
+    };
+
+    // The analysis moves once the run's files are checked: it doesn't start.
+    let start = start_in(&server, &sam, &launch, json!({ "analysis": 1 }));
+    let (status, body) = changed_meanwhile(&log, start, move_to_beacon(1)).await;
+    assert!(!status.is_success(), "{body}");
+    assert!(
+        body.to_string().contains("was moved to another project"),
+        "{body}"
+    );
+    assert_eq!(listed(&server, &priya).await, Vec::<String>::new());
+
+    // A run gets into the analysis while someone asks to move it.
+    let (status, body) = start_in(&server, &sam, &launch, json!({ "project": "ATLAS" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run = body["run_id"].as_str().unwrap().parse().unwrap();
+    let to = json!({ "project": "BEACON" });
+    let ask = post(&server, Some(&priya), "/api/v1/analyses/2/project", &to);
+    let put_in = async {
+        let filing = Filing::Analysis(Some("2".parse().unwrap()));
+        log.file_run(run, filing, None).await.unwrap();
+    };
+    let (status, body) = changed_meanwhile(&log, ask, put_in).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // The analysis moves while someone puts a run in it.
+    log.file_run(run, Filing::Analysis(None), None)
+        .await
+        .unwrap();
+    let to = json!({ "analysis": 2 });
+    let ask = post(&server, Some(&priya), "/api/v1/runs/COUNT-1/analysis", &to);
+    let (status, body) = changed_meanwhile(&log, ask, move_to_beacon(2)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test]
+async fn a_samplesheet_counts_as_a_file_of_the_run_even_if_the_files_it_names_go_anywhere() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let (sb, s3) = (two_projects(), team_buckets());
+    sb.ok(&[
+        "buckets",
+        "connect",
+        "s3://lab-data/atlas/",
+        "--project",
+        "ATLAS",
+    ]);
+    sb.ok(&["buckets", "connect", "s3://lab-data/shared/", "--everyone"]);
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let priya = log_in(&server, "priya@example.com").await;
+    let sam = log_in(&server, "sam@example.com").await;
+    let sheet = "s3://lab-data/atlas/sheet.csv";
+    let launch = json!({ "pipeline": "count", "options": { "samplesheet": sheet } });
+    let preview = "/api/v1/launches/preview";
+    let (_, preview) = post(&server, Some(&sam), preview, &launch).await;
+    assert_eq!(preview["only_projects"], json!(["ATLAS"]), "{preview}");
+    let beacon = json!({ "project": "BEACON" });
+    let (status, body) = start_in(&server, &sam, &launch, beacon.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = start_in(&server, &sam, &launch, json!({ "project": "ATLAS" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let path = "/api/v1/runs/COUNT-1/project";
+    let (status, body) = post(&server, Some(&priya), path, &beacon).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test]
+async fn an_agents_request_to_move_an_analysis_is_checked_again_when_it_is_answered() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let (sb, s3) = (two_projects(), team_buckets());
+    let bucket = |change: &str, project: &str| {
+        let place = "s3://lab-data/atlas/";
+        sb.ok(&["buckets", change, place, "--project", project]);
+    };
+    bucket("connect", "ATLAS");
+    bucket("connect", "BEACON");
+    sb.ok(&["analyses", "add", "Batch 3", "--project", "ATLAS"]);
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let priya = log_in(&server, "priya@example.com").await;
+    let launch = on("s3://lab-data/atlas/header.txt");
+    let (status, body) = start_in(&server, &priya, &launch, json!({ "analysis": 1 })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let agent = make_key(&server, &priya, "claude-code").await;
+    let to = json!({ "project": "BEACON" });
+    let (status, asked) = agent_post(&server, &agent, "/api/v1/analyses/1/project", &to).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{asked}");
+    let answer = format!(
+        "/api/v1/requests/{}/answer",
+        asked["request"].as_str().unwrap()
+    );
+    let yes = json!({ "approved": true });
+    bucket("disconnect", "BEACON");
+    let (status, body) = post(&server, Some(&priya), &answer, &yes).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    bucket("connect", "BEACON");
+    let (status, body) = post(&server, Some(&priya), &answer, &yes).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_change_is_carried_out_even_if_whoever_asked_goes_away() {
+    let sign_in = testkit::sign_in::start_on_thread(0);
+    let sb = two_projects();
+    sb.ok(&["analyses", "add", "Batch 3", "--project", "ATLAS"]);
+    let server = sb.serve_with_logins(&sign_in);
+    let priya = log_in(&server, "priya@example.com").await;
+    let log = engine::eventlog::EventLog::connect(&sb.db).await.unwrap();
+    let to = json!({ "project": "BEACON" });
+    let path = "/api/v1/analyses/1/project";
+    let still = log.analyses().hold_still().await.unwrap();
+    let ask = post(&server, Some(&priya), path, &to);
+    let wait = std::time::Duration::from_secs(2);
+    assert!(tokio::time::timeout(wait, ask).await.is_err());
+    drop(still);
+    for _ in 0..50 {
+        let (_, analysis) = get(&server, Some(&priya), "/api/v1/analyses/1").await;
+        if analysis["project"] == "BEACON" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the analysis did not move");
 }

@@ -32,7 +32,7 @@ import type { LaunchOption, LaunchSetting, ParamValue, PipelineVersionView, Shee
 import { isAway, useFetch } from "../api/useFetch";
 import { Loading, Mono, Problem } from "../components/common";
 import { ErrorPage } from "../components/ErrorPage";
-import { browseFrom, FolderBrowser, isPlace } from "../components/FolderBrowser";
+import { browseFrom, FolderBrowser, isPlace, usePlaces } from "../components/FolderBrowser";
 import { missing, missingWords, SheetBuilder, toCsv, type Sheet } from "../components/SheetBuilder";
 import { Banner } from "../components/ui/Banner";
 import { Button } from "../components/ui/Button";
@@ -216,6 +216,7 @@ function OptionField({
   const name = option.option.replace(/^--/, "");
   const building = option.samplesheet != null && option.from_folder != null && sheet !== null;
   const id = `option-${name}`;
+  const places = usePlaces();
   const [browsing, setBrowsing] = useState<{ start: string } | { problem: string }>();
   const cannot = browsing && "problem" in browsing ? [browsing.problem] : [];
   const where = local ? " A path on the computer that elrio runs on, or an address in S3." : "";
@@ -274,7 +275,7 @@ function OptionField({
           aria-describedby={`${id}-hint`}
           className={cx(inputClass, "flex-1")}
         />
-        <Button onClick={() => setBrowsing(browseFrom(value, { local }))}>Browse</Button>
+        <Button onClick={() => setBrowsing(browseFrom(value, { local, places }))}>Browse</Button>
       </div>
       {was && !building && value.trim() === "" && (
         <p data-field="was-local" className="text-warn-ink">
@@ -285,6 +286,7 @@ function OptionField({
         <FolderBrowser
           key={browsing.start}
           start={browsing.start}
+          places={places}
           onFile={(l) => {
             onChange(l);
             setBrowsing(undefined);
@@ -513,6 +515,9 @@ function LaunchForm({
   const [problems, setProblems] = useState<Record<string, string[]>>({});
   const [general, setGeneral] = useState<string[]>([]);
   const [preview, setPreview] = useState<LaunchPreview>();
+  // The run reads files in one of the team's own buckets, and that bucket is
+  // connected to these projects alone.
+  const only = preview?.only_projects ?? undefined;
   /** A check is on its way. */
   const [busy, setBusy] = useState(false);
   /** A start is on its way. Only its own answer ends it: with the review's
@@ -533,9 +538,12 @@ function LaunchForm({
   const [analysisChosen, setAnalysisChosen] = useState(from.analysis);
   const v = view.data;
   // A remembered project that is gone falls back to none.
-  const project = projects.data && !projects.data.some((p) => p.key === chosen) ? "" : chosen;
+  const known = projects.data && !projects.data.some((p) => p.key === chosen) ? "" : chosen;
   // An analysis that does not exist falls back to none.
   const analysis = analyses.data?.find((a) => String(a.number) === analysisChosen);
+  const project = !only || only.includes(known) ? known : only.length === 1 ? (only[0] ?? "") : "";
+  const into = analysis ? (analysis.project ?? "") : project;
+  const wrongProject = !!only && !only.includes(into);
   const steps = stepsFor(v?.options ?? [], v?.settings ?? []);
   const stepOf = (option: string) => steps.findIndex((s) => [...s.options, ...(s.settings ?? [])].some((o) => nameOf(o) === option));
 
@@ -1008,10 +1016,10 @@ function LaunchForm({
                       : "In no project, as the analysis is in none."}
                   </p>
                 ) : (
-                  <Field id="launch-project" label="Project" hint="Optional: where the run is filed.">
+                  <Field id="launch-project" label="Project" hint={only ? "Only these may use the run's files, which are in one of your own buckets." : "Optional: where the run is filed."}>
                     <select id="launch-project" className={inputClass} value={project} onChange={(e) => setChosen(e.target.value)}>
-                      <option value="">No project</option>
-                      {(projects.data ?? []).map((p) => (
+                      {(!only || project === "") && <option value="">{only ? "choose…" : "No project"}</option>}
+                      {(projects.data ?? []).filter((p) => !only || only.includes(p.key)).map((p) => (
                         <option key={p.key} value={p.key}>
                           {p.name} ({p.key})
                         </option>
@@ -1046,6 +1054,17 @@ function LaunchForm({
                   </Banner>
                 </div>
               )}
+              {wrongProject && (
+                <div data-field="launch-wrong-project" className="w-full max-w-2xl">
+                  <Banner tone="warn" title={only.length === 0 ? "No project of yours may use these files" : "Choose a project for this run"}>
+                    <p className="border-t border-warn-line px-4 py-2 text-ink-2">
+                      {only.length === 0
+                        ? "They are in different buckets, and no project that you are in is connected to all of them. An elrio admin can connect one."
+                        : `It reads files in a bucket that is connected only to ${only.join(", ")}.${analysis ? " This analysis is not in one of them." : ""}`}
+                    </p>
+                  </Banner>
+                </div>
+              )}
               {(preview.waiting_for ?? []).length > 0 && (
                 <div data-field="launch-waiting-for" className="w-full max-w-2xl">
                   <Banner tone="run" title="Images are being built">
@@ -1058,7 +1077,7 @@ function LaunchForm({
                 </div>
               )}
               {error && <Problem error={error} />}
-              <Button variant="primary" onClick={() => void start()} disabled={busy || starting || !preview.can_start || whyNot !== undefined}>
+              <Button variant="primary" onClick={() => void start()} disabled={busy || starting || wrongProject || !preview.can_start || whyNot !== undefined}>
                 Start the run
               </Button>
             </div>

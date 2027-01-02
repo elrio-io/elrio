@@ -40,6 +40,12 @@
     "browsed_folder": {
       "$ref": "#/$defs/Folder"
     },
+    "bucket_connection": {
+      "$ref": "#/$defs/BucketConnection"
+    },
+    "buckets": {
+      "$ref": "#/$defs/Buckets"
+    },
     "build": {
       "$ref": "#/$defs/BuildDetail"
     },
@@ -329,6 +335,8 @@
     "project_member",
     "project_folders",
     "folder_of_project",
+    "buckets",
+    "bucket_connection",
     "open_directory"
   ],
   "$defs": {
@@ -481,6 +489,11 @@
           "description": "Change who is in a project, its S3 folders, and when its runs are\ncleaned up by themselves (ARCHITECTURE.md §18).",
           "type": "string",
           "const": "manage-project"
+        },
+        {
+          "description": "Say which projects may use a team's own buckets (ARCHITECTURE.md §18).",
+          "type": "string",
+          "const": "connect-data"
         },
         {
           "description": "Sign a run off within its analysis: accept it, reject it, mark it\nsuperseded, or clear its verdict (ARCHITECTURE.md §18).",
@@ -913,6 +926,47 @@
         "id",
         "started_ms",
         "handed_back"
+      ]
+    },
+    "BucketConnection": {
+      "description": "A place in one of the team's own buckets, and whose runs may use it.",
+      "type": "object",
+      "properties": {
+        "place": {
+          "description": "`s3://<bucket>/` or `s3://<bucket>/<folder>/`.",
+          "type": "string"
+        },
+        "to": {
+          "$ref": "#/$defs/Reach"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "place",
+        "to"
+      ]
+    },
+    "Buckets": {
+      "description": "The team's own buckets on this server, and what of them the caller's\nprojects may use (ARCHITECTURE.md §18).",
+      "type": "object",
+      "properties": {
+        "buckets": {
+          "description": "Their names (`elrio serve --data-buckets`), for whoever may connect\nthem; otherwise empty.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "connected": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BucketConnection"
+          }
+        }
+      },
+      "required": [
+        "buckets",
+        "connected"
       ]
     },
     "BuildDetail": {
@@ -3909,6 +3963,16 @@
             }
           }
         },
+        "only_projects": {
+          "description": "Of the caller's projects, the only ones it can go in, because it\nreads files in a bucket that is connected to those alone. Absent when\nany will do, and when it already has a project that will.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/ProjectKey"
+          }
+        },
         "pipeline": {
           "type": "string"
         },
@@ -5782,6 +5846,42 @@
         "step",
         "output",
         "digest"
+      ]
+    },
+    "Reach": {
+      "description": "Who may use what an admin connected to elrio (ARCHITECTURE.md §18).",
+      "oneOf": [
+        {
+          "description": "Every project, and runs in none.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "everyone"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/ProjectKey"
+            },
+            "type": {
+              "type": "string",
+              "const": "project"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "key"
+          ]
+        }
       ]
     },
     "Reading": {

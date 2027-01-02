@@ -10,6 +10,7 @@ mod cached;
 mod error;
 pub mod gz;
 mod local;
+mod login;
 mod marker;
 mod remote;
 mod role;
@@ -34,7 +35,7 @@ pub use marker::{MARKER, Marked, is_store};
 pub use remote::RemoteStore;
 pub use role::{Held, Locked};
 pub use s3raw::CopyLimits;
-pub use sources::{Folder, FolderFile, S3Sources, s3_folder, s3_inside};
+pub use sources::{Connected, Folder, FolderFile, S3Sources, s3_folder, s3_inside, s3_inside_one};
 
 pub type Result<T, E = CasError> = std::result::Result<T, E>;
 

@@ -54,6 +54,9 @@ accounts, and it can't make anyone an admin. Your IT team can read
 Anyone in the account whose own permissions let them assume the role can use it. To allow
 only one user or role, add `--parameter-overrides TrustedPrincipal=<their ARN>`.
 
+elrio can't read your other S3 buckets until an admin [names them
+here](../../docs/your-buckets.md).
+
 ## 2. Choose how people reach it
 
 **With a web address,** such as `https://elrio.lab.example.com`, people open elrio like any
@@ -193,6 +196,7 @@ A database can be left behind, which costs about $12 a month.
 | `--max-workers` | The most worker machines at once | 4 |
 | `--budget-usd` | The monthly budget, in US dollars | 50 |
 | `--public-data` | Public S3 buckets that machines may read | `ngi-igenomes` |
+| `--data-buckets` | [Your own S3 buckets](../../docs/your-buckets.md) that machines may read. An AWS admin opens each one first | None |
 | `--logins` | Whether people have to sign in | `true` |
 | `--stack` | The install's name in AWS, starting with `elrio` | `Elrio` |
 
@@ -202,6 +206,7 @@ admin, the region and the install's name.
 ## Next
 
 - [Let people sign in](../../docs/sign-in.md), to add your colleagues
+- [Use your own S3 buckets](../../docs/your-buckets.md), to start runs on the files in them
 - [Share a pipeline with your team](../../docs/share-a-pipeline.md), to add your own
 - [Look after elrio on AWS](../../docs/look-after-aws.md), for upgrades, deleted files and
   taking it down

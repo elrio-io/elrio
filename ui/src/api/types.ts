@@ -118,6 +118,17 @@ export type Verdict =
       type: "cleared";
     };
 /**
+ * Who may use what an admin connected to elrio (ARCHITECTURE.md §18).
+ */
+export type Reach =
+  | {
+      type: "everyone";
+    }
+  | {
+      key: ProjectKey;
+      type: "project";
+    };
+/**
  * Identifies one build of a container image (a ULID). Never hashed.
  */
 export type BuildId = string;
@@ -745,6 +756,7 @@ export type Action =
   | "file-analysis"
   | "manage-accounts"
   | "manage-project"
+  | "connect-data"
   | "sign-off"
   | "stop-run"
   | "clean-up-run";
@@ -951,6 +963,8 @@ export interface ApiTypes {
   analysis_filing: AnalysisFiling;
   analysis_name: AnalysisName;
   browsed_folder: Folder;
+  bucket_connection: BucketConnection;
+  buckets: Buckets;
   build: BuildDetail;
   builds: BuildView[];
   built_table: BuiltTable;
@@ -1269,6 +1283,28 @@ export interface FolderFile {
   location: string;
   name: string;
   size: number;
+}
+/**
+ * A place in one of the team's own buckets, and whose runs may use it.
+ */
+export interface BucketConnection {
+  /**
+   * `s3://<bucket>/` or `s3://<bucket>/<folder>/`.
+   */
+  place: string;
+  to: Reach;
+}
+/**
+ * The team's own buckets on this server, and what of them the caller's
+ * projects may use (ARCHITECTURE.md §18).
+ */
+export interface Buckets {
+  /**
+   * Their names (`elrio serve --data-buckets`), for whoever may connect
+   * them; otherwise empty.
+   */
+  buckets: string[];
+  connected: BucketConnection[];
 }
 /**
  * One build with its log: the whole log once it ended, or what it has
@@ -1777,6 +1813,12 @@ export interface LaunchPreview {
      */
     [k: string]: string;
   };
+  /**
+   * Of the caller's projects, the only ones it can go in, because it
+   * reads files in a bucket that is connected to those alone. Absent when
+   * any will do, and when it already has a project that will.
+   */
+  only_projects?: ProjectKey[] | null;
   pipeline: string;
   /**
    * The catalogue version it would run, with its snapshot and source.
