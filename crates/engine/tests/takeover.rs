@@ -87,6 +87,7 @@ impl Env {
             poll: Duration::from_millis(50),
             idle_exit: None,
             placement: engine::queue::Placement::Fifo,
+            takes: engine::queue::Takes::Any,
             cloud: None,
         };
         let (engine, queue) = (self.engine().await, self.queue().await);

@@ -2182,6 +2182,152 @@ fn a_run_says_when_the_program_that_starts_workers_fails() {
     assert!(said.contains("the run's log"), "{said:?}");
 }
 
+/// A pipeline `big` whose one step asks for this much memory.
+fn big_pipeline(sb: &Sandbox, memory_mb: u32) {
+    sb.write_pipeline(
+        "big",
+        &json!({
+            "scheme": 1,
+            "inputs": { "words": {} },
+            "steps": { "align": {
+                "env": { "process": {} },
+                "command": { "script": "toytool use {outputs.out}" },
+                "inputs": { "src": { "from": "inputs.words" } },
+                "outputs": { "out": { "path": "out.txt" } },
+                "resources": { "cpus": 4, "memory_mb": memory_mb }
+            } }
+        }),
+    );
+    sb.add("big");
+}
+
+/// The settings of a pool whose machines may have 64 GB, of 128.
+fn write_pool(sb: &Sandbox) -> String {
+    let size = |gb: u64, cpus: u32| json!({ "memory_gb": gb, "cpus": cpus, "steps_memory_mb": gb / 32 * 29_000, "machine_types": [] });
+    let pool = json!({
+        "pool": "elrio", "region": "eu-west-1", "launch_template_id": "lt-1", "subnets": [],
+        "sizes": [size(32, 8), size(64, 8), size(128, 16)], "largest_worker_gb": 64,
+        "max_workers": 4, "max_age_hours": 24, "max_busy_hours": 72,
+    });
+    std::fs::write(sb.path("pool.json"), pool.to_string()).unwrap();
+    sb.abs("pool.json")
+}
+
+#[test]
+fn a_step_that_fits_no_worker_machine_allowed_is_refused_before_the_run() {
+    let sb = Sandbox::new();
+    big_pipeline(&sb, 100_000);
+    let pool = write_pool(&sb);
+    let preview = |workers: &[&str]| {
+        let args = [
+            &["serve", "--listen", "127.0.0.1:0", "--allow-launch"],
+            workers,
+        ]
+        .concat();
+        let server = Server::start(sb.cmd(&args).env("ELRIO_POOL_CONFIG", &pool));
+        let words = json!({ "words": sb.abs("data/words.txt") });
+        let body = json!({ "pipeline": "big", "options": words });
+        server.post("/api/v1/launches/preview", &body)
+    };
+    let refused = preview(&["--launch-workers"]);
+    assert_eq!(refused.status, 400);
+    let said = refused.error();
+    for part in [
+        "align asks for 100 GB of memory",
+        "has 64 GB, of which steps get 58",
+        "elrio cloud upgrade --largest-worker-gb 128",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    // A run on the server itself has nothing to do with them.
+    assert_eq!(preview(&[]).status, 200);
+
+    // `elrio run`, which the server starts, checks too.
+    let words = sb.abs("data/words.txt");
+    let run = [
+        "run",
+        "big",
+        "--words",
+        &words,
+        "--workers",
+        "--scale-cmd",
+        "true",
+    ];
+    let mut child = sb
+        .cmd(&run)
+        .env("ELRIO_POOL_CONFIG", &pool)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Without the check it would wait for a worker forever.
+    let until = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > until {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the run started, though no machine can run its step");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("align asks for 100 GB"),
+        "{err}"
+    );
+    assert!(sb.json(&["runs", "--json"]).as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_step_waits_for_a_worker_that_is_large_enough() {
+    let sb = Sandbox::new();
+    big_pipeline(&sb, 40_000);
+    let pool = write_pool(&sb);
+    let words = sb.abs("data/words.txt");
+    let run = [
+        "run",
+        "big",
+        "--words",
+        &words,
+        "--workers",
+        "--scale-cmd",
+        "true",
+    ];
+    let mut run = sb
+        .cmd(&run)
+        .env("ELRIO_POOL_CONFIG", &pool)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let queued = "SELECT step FROM elrio_tasks WHERE step = 'align'";
+    // The workers' start-up script passes these (deploy/aws).
+    let worker = |id: &str, size: &[&str]| {
+        let args = [
+            "worker",
+            "--id",
+            id,
+            "--only-what-fits",
+            "--cpus",
+            "8",
+            "--idle-exit",
+            "2",
+        ];
+        let out = sb.elrio(&[&args, size].concat());
+        assert!(out.status.success());
+        testkit::sql(
+            &sb.db,
+            "SELECT worker FROM elrio_tasks WHERE step = 'align' AND state = 'done'",
+        )
+    };
+    // It copies the input, and the step waits.
+    assert!(worker("small", &["--memory-gb", "29"]).is_empty());
+    assert_eq!(testkit::sql(&sb.db, queued), ["align"]);
+    let large = worker("large", &["--memory-gb", "58", "--smaller-size", "8:29000"]);
+    assert_eq!(large, ["large"]);
+    assert!(run.wait().unwrap().success());
+}
+
 #[test]
 fn a_run_says_when_no_worker_machine_can_start() {
     let sb = Sandbox::new();

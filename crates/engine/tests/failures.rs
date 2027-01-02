@@ -291,6 +291,7 @@ fn worker_cfg(id: &str, lease: Duration, max_claims: u32) -> engine::worker::Wor
         poll: Duration::from_millis(50),
         idle_exit: None,
         placement: engine::queue::Placement::Fifo,
+        takes: engine::queue::Takes::Any,
         cloud: None,
     }
 }

@@ -247,7 +247,7 @@ fn a_database_of_your_own_is_updated_only_when_told() {
     }
     assert_eq!(
         old.ok(&["db", "migrate"]).trim(),
-        "applied 1: all tables\napplied 2: the images of published versions\napplied 3: runs that another orchestrator can take over"
+        "applied 1: all tables\napplied 2: the images of published versions\napplied 3: runs that another orchestrator can take over\napplied 4: worker machines of several sizes"
     );
     assert_eq!(old.ok(&["db", "migrate"]).trim(), "already up to date");
     // The same install, with the same history.

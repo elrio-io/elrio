@@ -2946,6 +2946,13 @@ async fn prepare(
     )
     .await
     .map_err(|e| Fail::Bad(format!("{e:#}")))?;
+    if app.launching.is_some_and(|l| l.workers) {
+        let too_large =
+            crate::pool::too_large(&lock).map_err(|e| Fail::Internal(format!("{e:#}")))?;
+        if !too_large.is_empty() {
+            return Err(Fail::Bad(too_large.join("\n")));
+        }
+    }
     let waiting_for = missing
         .iter()
         .map(|w| engine::launch::ImageWait {

@@ -89,6 +89,11 @@ pub struct Settings {
     /// The most worker machines at once.
     #[arg(long)]
     pub max_workers: Option<u32>,
+    /// The largest worker machine that may start, by its memory in GB: 32, 64,
+    /// 128 or 256. A larger one starts only for a step that needs it, and
+    /// costs more.
+    #[arg(long, value_parser = ["32", "64", "128", "256"])]
+    pub largest_worker_gb: Option<String>,
     /// The monthly budget in US dollars: alerts at 50, 80 and 100%.
     #[arg(long)]
     pub budget_usd: Option<u32>,
@@ -123,6 +128,7 @@ impl Settings {
         );
         put("RequireLogins", &self.logins.map(|b| b.to_string()));
         put("MaxWorkers", &self.max_workers.map(|n| n.to_string()));
+        put(LARGEST, &self.largest_worker_gb);
         put("BudgetUsd", &self.budget_usd.map(|n| n.to_string()));
         out
     }
@@ -554,6 +560,8 @@ enum Value {
 
 /// The parameters for the template's next version: every setting the
 /// install has is kept unless it is given, and Running is always said.
+const LARGEST: &str = "LargestWorkerGb";
+
 fn parameters(
     template: &[String],
     current: Option<&BTreeMap<String, String>>,
@@ -563,6 +571,11 @@ fn parameters(
     running: bool,
 ) -> Result<BTreeMap<String, Value>> {
     let given = settings.given();
+    if given.contains_key(LARGEST) && !template.iter().any(|p| p == LARGEST) {
+        bail!(
+            "that release has worker machines of one size, 32 GB: choose a newer one, or leave out --largest-worker-gb"
+        );
+    }
     let mut out = BTreeMap::new();
     let mut missing = Vec::new();
     for p in template {
@@ -900,7 +913,8 @@ const COSTS: &str = "\
     the database             about $12 a month, kept even after elrio cloud down
     the server machine       about $35 a month, with its 200 GB disk
     the public address       about $20 a month, for its load balancer
-    each worker              about $0.20 an hour while it runs, nothing when idle
+    each worker              about $0.25 an hour while it runs, nothing when idle
+                             (up to $0.50 for a step that needs 128 GB)
     files in the bucket      $0.023 per GB a month
 ";
 
@@ -934,8 +948,10 @@ fn up_preview(
                  \x20 a private network, a bucket for every input, result and log,\n\
                  \x20 a database for every run's history (backed up daily),\n\
                  \x20 sign-ins for people, a server machine, and workers that start\n\
-                 \x20 as work arrives (at most {}) and end themselves when idle.\n",
-                set("MaxWorkers").unwrap_or("4")
+                 \x20 as work arrives (at most {}, of up to {} GB each) and end themselves\n\
+                 \x20 when idle.\n",
+                set("MaxWorkers").unwrap_or("4"),
+                set(LARGEST).unwrap_or("128")
             );
             if let Some(a) = address {
                 let from = set("AllowFrom").unwrap_or_default();
@@ -3459,6 +3475,7 @@ mod tests {
             "ZoneId",
             "AllowFrom",
             "MaxWorkers",
+            "LargestWorkerGb",
             "BudgetUsd",
             "PublicDataBuckets",
             "DataBuckets",
@@ -3694,6 +3711,26 @@ mod tests {
         assert!(output.contains("FromPort  proposed: 443"));
         assert!(output.contains("CidrIp  proposed: 192.0.2.0/24"));
         assert!(!output.contains("private text"));
+    }
+
+    #[test]
+    fn the_largest_worker_is_a_setting_that_an_older_release_does_not_have() {
+        let settings = Settings {
+            largest_worker_gb: Some("256".into()),
+            ..Settings::default()
+        };
+        let has = BTreeMap::from([("MaxWorkers".to_owned(), "4".to_owned())]);
+        let of = |template: &[&str], settings: &Settings| {
+            let template: Vec<String> = template.iter().map(|p| (*p).to_owned()).collect();
+            parameters(&template, Some(&has), settings, None, None, true)
+        };
+        let p = of(&["MaxWorkers", LARGEST], &settings).unwrap();
+        assert_eq!(p[LARGEST], Value::Set("256".into()));
+        // An install from before it gets the setup's own.
+        let p = of(&["MaxWorkers", LARGEST], &Settings::default()).unwrap();
+        assert!(!p.contains_key(LARGEST));
+        let e = of(&["MaxWorkers"], &settings).unwrap_err().to_string();
+        assert!(e.contains("--largest-worker-gb"), "{e}");
     }
 
     #[test]
@@ -4529,7 +4566,8 @@ Upgrade https://elrio.example.com (called Elrio in AWS, in eu-west-1):
             "admin@example.com, gets an email with a first password",
             "Budget alerts at $50 a month go to alerts@example.com",
             "the database             about $12 a month",
-            "each worker              about $0.20 an hour while it runs",
+            "each worker              about $0.25 an hour while it runs",
+            "at most 4, of up to 128 GB each",
         ] {
             assert!(text.contains(want), "{want:?} in\n{text}");
         }

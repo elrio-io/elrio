@@ -73,6 +73,7 @@ test("no setting is in the server machine's start-up script", () => {
   // They are the machine's tags, which AWS changes while it runs.
   const tags = Object.fromEntries((s.Properties.Tags ?? []).map((t) => [t.Key, t.Value]));
   assert.deepEqual(tags["elrio-max-workers"], { Ref: "MaxWorkers" });
+  assert.deepEqual(tags["elrio-largest-worker-gb"], { Ref: "LargestWorkerGb" });
   assert.deepEqual(tags["elrio-logins"], { Ref: "RequireLogins" });
   assert.match(text(tags["elrio-data-buckets"]), /"Fn::If":\["HasDataBuckets",\{"Fn::Join":\[" "/);
   assert.match(text(tags["elrio-address"]), /"Ref":"PublicAddress"/);
@@ -98,7 +99,7 @@ function settings(tags: Record<string, string>, dir = fs.mkdtempSync(path.join(o
     `#!/bin/bash\nfor a; do case $a in */api/token) echo token; exit ;; */tags/instance/*) cat "${dir}/tags/\${a##*/}" 2>/dev/null || exit 22; exit ;; esac; done; exit 2\n`,
     { mode: 0o755 },
   );
-  fs.writeFileSync(path.join(dir, "pool.base.json"), JSON.stringify({ pool: "elrio", cpus_per_worker: 8 }));
+  fs.writeFileSync(path.join(dir, "pool.base.json"), JSON.stringify({ pool: "elrio", sizes: [] }));
   fs.writeFileSync(path.join(dir, "sign-in"), "--sign-in https://issuer --sign-in-client abc --cognito-user-pool pool_1\n");
   const ran = spawnSync("bash", [path.join(__dirname, "../scripts/elrio-settings.sh")], {
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELRIO_ETC: dir },
@@ -108,17 +109,18 @@ function settings(tags: Record<string, string>, dir = fs.mkdtempSync(path.join(o
   return { dir, ran, pool: read("pool.json"), serve: read("serve.env") };
 }
 
-const TAGS = { "elrio-max-workers": "4", "elrio-logins": "true", "elrio-address": "elrio.example.com", "elrio-sign-in-front": "none", "elrio-data-buckets": "none" };
+const TAGS = { "elrio-max-workers": "4", "elrio-largest-worker-gb": "128", "elrio-logins": "true", "elrio-address": "elrio.example.com", "elrio-sign-in-front": "none", "elrio-data-buckets": "none" };
 
 test("a changed setting takes effect on the machine that is running", () => {
   const before = settings(TAGS);
   assert.equal(before.ran.status, 0, before.ran.stderr);
-  assert.deepEqual(JSON.parse(before.pool), { pool: "elrio", cpus_per_worker: 8, max_workers: 4 });
+  assert.deepEqual(JSON.parse(before.pool), { pool: "elrio", sizes: [], max_workers: 4, largest_worker_gb: 128 });
   assert.match(before.serve, /^ELRIO_SERVE_LISTEN='0\.0\.0\.0:8080'$/m);
   assert.match(before.serve, /^ELRIO_SERVE_ARGS='--sign-in https:\/\/issuer .*--address https:\/\/elrio\.example\.com'$/m);
 
-  const after = settings({ ...TAGS, "elrio-max-workers": "9", "elrio-address": "none" }, before.dir);
+  const after = settings({ ...TAGS, "elrio-max-workers": "9", "elrio-largest-worker-gb": "256", "elrio-address": "none" }, before.dir);
   assert.equal(JSON.parse(after.pool).max_workers, 9);
+  assert.equal(JSON.parse(after.pool).largest_worker_gb, 256);
   assert.match(after.serve, /^ELRIO_SERVE_LISTEN='127\.0\.0\.1:8080'$/m);
   assert.match(after.serve, /--address http:\/\/localhost:8080'$/m);
 
@@ -143,6 +145,7 @@ test("a setting that cannot be read changes nothing, and never turns logins off"
     { "elrio-max-workers": "4", "elrio-address": "none" },
     { ...TAGS, "elrio-logins": "" },
     { ...TAGS, "elrio-max-workers": "many" },
+    { ...TAGS, "elrio-largest-worker-gb": "" },
     { ...TAGS, "elrio-address": "x' --allow-everyone '" },
     { ...TAGS, "elrio-sign-in-front": "x --allow-launch" },
     { ...TAGS, "elrio-data-buckets": "x' --allow-everyone '" },

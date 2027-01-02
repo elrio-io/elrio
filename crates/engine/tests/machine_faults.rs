@@ -132,6 +132,7 @@ fn config(id: &str) -> WorkerConfig {
         poll: Duration::from_millis(50),
         idle_exit: None,
         placement: Placement::Fifo,
+        takes: engine::queue::Takes::Any,
         cloud: None,
     }
 }

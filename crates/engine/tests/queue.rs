@@ -14,7 +14,7 @@ use core_types::exec::{CancellationToken, NoImages, NoRemote};
 use core_types::ids::{AttemptId, RunId};
 use core_types::plan::Lockfile;
 use core_types::spec::Spec;
-use engine::queue::{Capacity, Heartbeat, PgQueue, Placement, QueueDispatcher};
+use engine::queue::{Capacity, Heartbeat, PgQueue, Placement, QueueDispatcher, Takes};
 use engine::resolve::{ResolveOptions, resolve};
 use engine::run::{AttemptOutcome, Engine, Job, TaskSpec};
 use engine::worker::{WorkerConfig, run_worker};
@@ -219,6 +219,7 @@ fn worker_cfg(id: &str, lease: Duration) -> WorkerConfig {
         poll: Duration::from_millis(100),
         idle_exit: None,
         placement: engine::queue::Placement::Fifo,
+        takes: Takes::Any,
         cloud: None,
     }
 }
@@ -519,7 +520,7 @@ async fn the_scale_hook_runs_while_work_waits() {
         Duration::from_millis(50),
         Some(engine::queue::ScaleHook {
             command: format!(
-                "echo $ELRIO_OUTSTANDING $ELRIO_OUTSTANDING_CPUS $ELRIO_VERSION >> '{}'",
+                "echo $ELRIO_OUTSTANDING $ELRIO_OUTSTANDING_CPUS $ELRIO_VERSION \"$ELRIO_OUTSTANDING_STEPS\" >> '{}'",
                 calls.display()
             ),
             every: Duration::from_secs(3600),
@@ -547,6 +548,14 @@ async fn the_scale_hook_runs_while_work_waits() {
     // Jobs, and the CPUs they request (the toy steps ask for one each).
     assert!(first[0] >= 1);
     assert_eq!(first[1], first[0]);
+    // And by what they ask for, so that it starts machines of the right size.
+    let asked: Vec<engine::queue::Asked> = serde_json::from_str(fields[3]).unwrap();
+    let jobs: u64 = asked.iter().map(engine::queue::Asked::jobs).sum();
+    assert_eq!(jobs, first[0] as u64);
+    assert!(
+        asked.iter().all(|a| a.cpus == 1 && a.running == 0),
+        "{asked:?}"
+    );
 
     // A worker then appears and the run completes.
     let stop = CancellationToken::new();
@@ -695,6 +704,7 @@ async fn workers_claim_only_what_fits() {
         free_cpus,
         total_memory_mb: Some(16_000),
         free_memory_mb: Some(free_mem),
+        takes: Takes::Any,
     };
     let claim = |c: Capacity| {
         let q = q.clone();
@@ -1473,6 +1483,7 @@ async fn take(q: &PgQueue, worker: &str, free: u32) -> Option<(i64, String)> {
         free_cpus: free,
         total_memory_mb: None,
         free_memory_mb: None,
+        takes: Takes::Any,
     };
     let lease = Duration::from_secs(300);
     q.touch_worker(worker).await.unwrap();
@@ -1555,6 +1566,7 @@ async fn memory_counts_towards_a_runs_share() {
                 free_cpus,
                 total_memory_mb: Some(16_000),
                 free_memory_mb: Some(free_memory),
+                takes: Takes::Any,
             };
             let lease = Duration::from_secs(300);
             q.claim_with(worker, lease, 3, Placement::Fifo, Some(cap))
@@ -2075,4 +2087,160 @@ async fn a_step_whose_worker_is_lost_does_not_count_towards_its_runs_share() {
     testkit::expire_lease(&url, &small[0].attempt.to_string());
     // It holds nothing now, so its step comes before the big run's.
     assert_eq!(claim("w").await.job.label(), "small0");
+}
+
+// Machines of several sizes (ARCHITECTURE.md §14.3).
+
+/// Queues one step of `run`.
+async fn queue_asking(q: &PgQueue, run: RunId, name: &str, cpus: u32, memory_mb: u64) {
+    let mut s = dummy_spec(name);
+    (s.run_id, s.resources.cpus, s.resources.memory_mb) = (run, cpus, memory_mb);
+    q.enqueue(&Job::Task(s)).await.unwrap();
+}
+
+/// What a machine of this size takes next with this much free: 32 GB and 64
+/// GB ones, of which steps get 29 and 58 GB.
+async fn sized_takes(q: &PgQueue, worker: &str, free: (u32, u64)) -> String {
+    let (total, smaller) = match worker.starts_with("small") {
+        true => ((8, 29_000), None),
+        false => ((8, 58_000), Some((8, 29_000))),
+    };
+    let cap = Capacity {
+        total_cpus: total.0,
+        free_cpus: free.0,
+        total_memory_mb: Some(total.1),
+        free_memory_mb: Some(free.1),
+        takes: Takes::WhatFits { smaller },
+    };
+    let lease = Duration::from_secs(300);
+    q.touch_sized(worker, Some(total)).await.unwrap();
+    q.claim_with(worker, lease, 3, Placement::Fifo, Some(cap))
+        .await
+        .unwrap()
+        .map_or("nothing".into(), |c| c.job.label())
+}
+
+#[tokio::test]
+async fn a_machine_leaves_a_step_that_does_not_fit_to_a_larger_one() {
+    let q = queue(&testkit::fresh_db(), &qname()).await;
+    let run = RunId::new();
+    queue_asking(&q, run, "align", 4, 40_000).await;
+    queue_asking(&q, run, "wide", 16, 1_000).await;
+    assert_eq!(sized_takes(&q, "small", (8, 29_000)).await, "nothing");
+    assert_eq!(sized_takes(&q, "large", (8, 58_000)).await, "align");
+    assert_eq!(sized_takes(&q, "large2", (8, 58_000)).await, "nothing");
+}
+
+#[tokio::test]
+async fn a_larger_machine_first_takes_the_steps_that_need_it() {
+    let q = queue(&testkit::fresh_db(), &qname()).await;
+    let run = RunId::new();
+    for i in 0..3 {
+        queue_asking(&q, run, &format!("trim{i}"), 2, 4_000).await;
+    }
+    queue_asking(&q, run, "align", 4, 40_000).await;
+    queue_asking(&q, run, "align2", 4, 40_000).await;
+    assert_eq!(sized_takes(&q, "large", (8, 58_000)).await, "align");
+    // It keeps the rest of itself for the other, which small steps would fill.
+    assert_eq!(sized_takes(&q, "large", (4, 18_000)).await, "nothing");
+    assert_eq!(sized_takes(&q, "small", (8, 29_000)).await, "trim0");
+    assert_eq!(sized_takes(&q, "large", (8, 58_000)).await, "align2");
+    // Nothing waits for it any more, so it helps with the small ones.
+    assert_eq!(sized_takes(&q, "large", (4, 18_000)).await, "trim1");
+}
+
+#[tokio::test]
+async fn another_runs_small_step_gets_its_share_of_a_machine_kept_for_large_ones() {
+    let q = queue(&testkit::fresh_db(), &qname()).await;
+    let (large, small) = (RunId::new(), RunId::new());
+    queue_asking(&q, large, "align", 4, 40_000).await;
+    queue_asking(&q, large, "align2", 4, 40_000).await;
+    assert_eq!(sized_takes(&q, "large", (8, 58_000)).await, "align");
+    queue_asking(&q, small, "trim", 2, 4_000).await;
+    queue_asking(&q, small, "trim2", 2, 4_000).await;
+    assert_eq!(sized_takes(&q, "large", (4, 18_000)).await, "trim");
+    // That is its share.
+    assert_eq!(sized_takes(&q, "large", (2, 14_000)).await, "nothing");
+}
+
+#[tokio::test]
+async fn a_machine_keeps_no_room_for_a_step_that_never_fits_it() {
+    let q = queue(&testkit::fresh_db(), &qname()).await;
+    let (large, small) = (RunId::new(), RunId::new());
+    queue_asking(&q, small, "trim", 2, 4_000).await;
+    queue_asking(&q, small, "trim2", 2, 4_000).await;
+    assert_eq!(sized_takes(&q, "small", (8, 29_000)).await, "trim");
+    queue_asking(&q, large, "align", 4, 40_000).await;
+    assert_eq!(sized_takes(&q, "small", (6, 25_000)).await, "trim2");
+}
+
+#[tokio::test]
+async fn a_larger_machine_keeps_room_though_a_smaller_one_has_less_to_finish() {
+    let q = queue(&testkit::fresh_db(), &qname()).await;
+    let (busy, waits) = (RunId::new(), RunId::new());
+    for i in 0..3 {
+        queue_asking(&q, busy, &format!("align{i}"), 4, 30_000).await;
+    }
+    queue_asking(&q, busy, "trim", 1, 1_000).await;
+    assert_eq!(sized_takes(&q, "small", (8, 29_000)).await, "trim");
+    assert_eq!(sized_takes(&q, "large", (8, 58_000)).await, "align0");
+    queue_asking(&q, waits, "index", 8, 50_000).await;
+    // Only the larger machine can ever take it, so that one waits.
+    assert_eq!(sized_takes(&q, "large", (4, 30_000)).await, "nothing");
+}
+
+#[tokio::test]
+async fn a_worker_whose_place_a_larger_machine_needs_finishes_its_step_and_leaves() {
+    let url = testkit::fresh_db();
+    let tmp = tempfile::tempdir().unwrap();
+    let name = qname();
+    let q = queue(&url, &name).await;
+    let gate = testkit::Gate::new(tmp.path());
+    let held = |step: &str| {
+        let mut s = dummy_spec(step);
+        // Ends as one that is killed does, which is no reason to hand it
+        // back: this machine is not going away under it.
+        let hold = format!(
+            "toytool use --hold-until '{}' /dev/null; exit 143",
+            gate.path()
+        );
+        s.identity.command = serde_json::from_value(json!({ "script": hold })).unwrap();
+        s.task_hash = s.identity.task_hash().unwrap();
+        s
+    };
+    let (now, later) = (held("now"), held("later"));
+    q.enqueue(&Job::Task(now.clone())).await.unwrap();
+    let cfg = WorkerConfig {
+        takes: Takes::WhatFits { smaller: None },
+        cpus: 8,
+        memory_mb: Some(29_000),
+        ..worker_cfg("i-1", Duration::from_secs(3))
+    };
+    let w = tokio::spawn(run_worker(
+        engine_at(&tmp.path().join("store"), &url).await,
+        queue(&url, &name).await,
+        cfg,
+        CancellationToken::new(),
+    ));
+    let state = async |s: &TaskSpec| q.attempt_state(s.attempt).await.unwrap().unwrap().0;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while state(&now).await != "claimed" {
+        assert!(Instant::now() < deadline, "never claimed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let machines = engine::machines::Machines::connect(&url).await.unwrap();
+    assert_eq!(machines.make_room(&["i-1".to_owned()]).await.unwrap(), 1);
+    // Once it has signed off, it takes nothing more.
+    let gone = "SELECT count(*)::text FROM elrio_workers";
+    while testkit::sql(&url, gone) != ["0"] {
+        assert!(Instant::now() < deadline, "it never signed off");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    q.enqueue(&Job::Task(later.clone())).await.unwrap();
+    gate.open();
+    let stats = tokio::time::timeout(Duration::from_secs(30), w).await;
+    let stats = stats.expect("it leaves").unwrap().unwrap();
+    assert_eq!((stats.completed, stats.lost), (1, 0));
+    assert_eq!(state(&now).await, "done");
+    assert_eq!(state(&later).await, "queued");
 }

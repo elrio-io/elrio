@@ -105,6 +105,26 @@ function onlyIf(scope: Construct, condition: cdk.CfnCondition): void {
  */
 const METADATA_HOPS = 1;
 
+/** AWS's machines with 8 GB of memory for each processor. */
+const MEMORY_RICH = ["r6i", "r6a", "r7i", "r5", "r5a"];
+
+/**
+ * The sizes of worker machine, smallest first (ARCHITECTURE.md §14.3): a step
+ * gets the smallest that fits it. `steps_memory_mb` is what steps get, about
+ * 90% of what the machine has left beside its system. Each has twice as much
+ * as the one before. x86, because biocontainers are amd64-only.
+ */
+export const SIZES = [
+  { memory_gb: 32, cpus: 8, steps_memory_mb: 29_000, machine_types: types("2xlarge", ["m6i", "m6a", "m7i", "m5", "m5a"]) },
+  { memory_gb: 64, cpus: 8, steps_memory_mb: 58_000, machine_types: types("2xlarge", MEMORY_RICH) },
+  { memory_gb: 128, cpus: 16, steps_memory_mb: 116_000, machine_types: types("4xlarge", MEMORY_RICH) },
+  { memory_gb: 256, cpus: 32, steps_memory_mb: 232_000, machine_types: types("8xlarge", MEMORY_RICH) },
+];
+
+function types(size: string, families: string[]): string[] {
+  return families.map((f) => `${f}.${size}`);
+}
+
 /** A file of scripts/, for a machine's start-up script. */
 function script(name: string): string {
   return fs.readFileSync(path.join(__dirname, "../scripts", name), "utf8").trimEnd();
@@ -162,6 +182,12 @@ export class ElrioStack extends cdk.Stack {
       description: "The most worker machines at once.",
       default: 4,
       minValue: 0,
+    });
+    const largestWorkerGb = new cdk.CfnParameter(this, "LargestWorkerGb", {
+      type: "Number",
+      description: "The largest worker machine that may start, by its memory in GB. A larger one starts only for a step that needs it, and costs more.",
+      default: 128,
+      allowedValues: SIZES.map((s) => String(s.memory_gb)),
     });
     const budgetUsd = new cdk.CfnParameter(this, "BudgetUsd", {
       type: "Number",
@@ -505,9 +531,6 @@ export class ElrioStack extends cdk.Stack {
     // elrio serve's sign-in settings, used while logins are on
     // (scripts/elrio-settings.sh adds the address).
     const signIn = `--sign-in ${issuer} --sign-in-client ${signInClient.userPoolClientId} --cognito-user-pool ${users.userPoolId}`;
-    // vCPUs of each worker type below, used to size the pool from the CPUs
-    // that waiting jobs request.
-    const WORKER_CPUS = 8;
     // A worker older than this takes no more steps, and ends once the ones
     // it runs are done, or at once if it is stuck
     // (scripts/elrio-worker-age.sh).
@@ -572,6 +595,14 @@ export class ElrioStack extends cdk.Stack {
     const workerData = ec2.UserData.forLinux();
     workerData.addCommands(
       ...common(),
+      // Its size, as the pool tagged it: both must count the same memory, or
+      // a step could wait for a machine that never takes it. Without the tag
+      // it keeps to what it measured.
+      'size() { curl -sf -H "X-aws-ec2-metadata-token: $IMDS" "http://169.254.169.254/latest/meta-data/tags/instance/$1" || true; }',
+      "STEPS_MB=$(size elrio-steps-memory-mb)",
+      "SMALLER=$(size elrio-smaller-size)",
+      `[ -z "$STEPS_MB" ] || echo "ELRIO_MEMORY_GB='$((STEPS_MB / 1000)).$(printf %03d $((STEPS_MB % 1000)))'" >> /etc/elrio/env`,
+      `[ -z "$SMALLER" ] || echo "ELRIO_SMALLER_SIZE='--smaller-size $SMALLER'" >> /etc/elrio/env`,
       // A worker ends itself: its launch template turns shutdown into
       // termination. The backstop for one that hangs instead of idling out.
       `shutdown -h +${MAX_BUSY_HOURS * 60}`,
@@ -601,8 +632,8 @@ export class ElrioStack extends cdk.Stack {
       "Requires=docker.service",
       "[Service]",
       "EnvironmentFile=/etc/elrio/env",
-      // Fills all CPUs and 90% of memory with what jobs request.
-      "ExecStart=/usr/local/bin/elrio worker --id ${INSTANCE_ID} --memory-gb ${ELRIO_MEMORY_GB} --lease 120 --idle-exit 900 --cloud aws",
+      // Fills its CPUs and memory with what jobs request.
+      "ExecStart=/usr/local/bin/elrio worker --id ${INSTANCE_ID} --memory-gb ${ELRIO_MEMORY_GB} --only-what-fits $ELRIO_SMALLER_SIZE --lease 120 --idle-exit 900 --cloud aws",
       "ExecStopPost=/usr/sbin/shutdown -h now",
       "Restart=no",
       "TimeoutStopSec=3600",
@@ -642,10 +673,7 @@ export class ElrioStack extends cdk.Stack {
       region,
       launch_template_id: workerTemplate.launchTemplateId!,
       subnets: vpc.publicSubnets.map((s) => s.subnetId),
-      // x86: biocontainers are amd64-only. 8 vCPU, 32 GB: salmon with a
-      // decoy-aware human index needs ~18 GB (nf-core's trace).
-      instance_types: ["m6i.2xlarge", "m6a.2xlarge", "m7i.2xlarge", "m5.2xlarge", "m5a.2xlarge"],
-      cpus_per_worker: WORKER_CPUS,
+      sizes: SIZES,
       max_age_hours: MAX_AGE_HOURS,
       max_busy_hours: MAX_BUSY_HOURS,
     };
@@ -728,6 +756,7 @@ export class ElrioStack extends cdk.Stack {
     // The settings, and leave to read them on the machine.
     const tags = cdk.Tags.of(server);
     tags.add("elrio-max-workers", maxWorkers.valueAsString);
+    tags.add("elrio-largest-worker-gb", largestWorkerGb.valueAsString);
     tags.add("elrio-logins", logins.valueAsString);
     tags.add("elrio-address", ifAddress(address.valueAsString, "none"));
     tags.add("elrio-sign-in-front", cdk.Fn.conditionIf(anywhere.logicalId, commandLineClient.userPoolClientId, "none").toString());

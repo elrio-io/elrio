@@ -17,7 +17,7 @@ use object_store::client::{
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::{Launched, Machine, Machines};
+use super::{Launched, Machine, Machines, Size};
 
 const API: &str = "2016-11-15";
 /// Tries of a call that AWS did not answer, or asked to be made later.
@@ -43,13 +43,12 @@ pub struct Settings {
     region: String,
     launch_template_id: String,
     subnets: Vec<String>,
-    instance_types: Vec<String>,
 }
 
 pub struct Ec2 {
     at: Settings,
-    cpus_per_worker: u64,
-    max_workers: u64,
+    /// The most processors that all machines can have together.
+    most_cpus: u64,
     endpoint: String,
     http: HttpClient,
     credentials: AwsCredentialProvider,
@@ -185,9 +184,31 @@ fn pair(name: impl Into<String>, value: impl Into<String>) -> (String, String) {
     (name.into(), value.into())
 }
 
-/// The request for `count` spot machines of `version`. AWS launches once for
-/// one `token`, however often it is asked.
-fn fleet_request(at: &Settings, count: u64, version: Option<&str>, token: &str) -> Form {
+/// What a worker machine's start-up script reads of its size
+/// (deploy/aws/lib/elrio-stack.ts), from its tags: what steps get of its
+/// memory, in MB, and what those of the next smaller size have, as
+/// `<CPUs>:<MB>`.
+const MEMORY: &str = "elrio-steps-memory-mb";
+const SMALLER: &str = "elrio-smaller-size";
+
+/// What a launch asks for.
+#[derive(Clone, Copy)]
+struct Order<'a> {
+    count: u64,
+    version: Option<&'a str>,
+    size: &'a Size,
+    smaller: Option<&'a Size>,
+}
+
+/// The request for spot machines. AWS launches once for one `token`, however
+/// often it is asked.
+fn fleet_request(at: &Settings, order: Order<'_>, token: &str) -> Form {
+    let Order {
+        count,
+        version,
+        size,
+        smaller,
+    } = order;
     let mut f = vec![
         pair("ClientToken", token),
         pair("Type", "instant"),
@@ -207,8 +228,8 @@ fn fleet_request(at: &Settings, count: u64, version: Option<&str>, token: &str) 
         &at.launch_template_id,
     ));
     f.push(pair(format!("{template}.Version"), "$Latest"));
-    let choices = at
-        .instance_types
+    let choices = size
+        .machine_types
         .iter()
         .flat_map(|t| at.subnets.iter().map(move |s| (t, s)));
     for (i, (instance_type, subnet)) in choices.enumerate() {
@@ -218,16 +239,20 @@ fn fleet_request(at: &Settings, count: u64, version: Option<&str>, token: &str) 
     }
     f.push(pair("TagSpecification.1.ResourceType", "instance"));
     let name = format!("{}-worker", at.pool);
+    let memory = size.steps_memory_mb.to_string();
+    let smaller = smaller.map(|s| format!("{}:{}", s.cpus, s.steps_memory_mb));
     let tags = [
         ("project", "elrio"),
         ("role", "worker"),
         ("elrio-pool", &at.pool),
         ("Name", &name),
+        (MEMORY, &memory),
     ];
     // The machine loads the version it is tagged with.
     let tags = tags
         .into_iter()
-        .chain(version.map(|v| ("elrio-version", v)));
+        .chain(version.map(|v| ("elrio-version", v)))
+        .chain(smaller.as_deref().map(|s| (SMALLER, s)));
     for (i, (key, value)) in tags.enumerate() {
         let n = format!("TagSpecification.1.Tag.{}", i + 1);
         f.push(pair(format!("{n}.Key"), key));
@@ -251,13 +276,14 @@ fn machine(i: Instance) -> Result<Machine> {
     Ok(Machine {
         launched: launched.secs(),
         version: tag("elrio-version"),
+        steps_memory_mb: tag(MEMORY).and_then(|mb| mb.parse().ok()),
         finishing: tag("elrio-finishing").as_deref() == Some("true"),
         id: i.instance_id,
     })
 }
 
 impl Ec2 {
-    pub fn new(at: Settings, cpus_per_worker: u64, max_workers: u64) -> Result<Self> {
+    pub fn new(at: Settings, most_cpus: u64) -> Result<Self> {
         let endpoint = std::env::var("AWS_ENDPOINT_URL_EC2")
             .unwrap_or_else(|_| format!("https://ec2.{}.amazonaws.com", at.region));
         // The machine's credentials, found as for S3: the environment, then
@@ -274,8 +300,7 @@ impl Ec2 {
             .context("an HTTP client for EC2")?;
         Ok(Self {
             at,
-            cpus_per_worker,
-            max_workers,
+            most_cpus,
             endpoint,
             http,
             credentials,
@@ -338,8 +363,9 @@ impl Ec2 {
         ))
     }
 
-    /// Why AWS started no machine at all, in words for the run's page.
-    fn problem(&self, fleet: &Fleet) -> Option<String> {
+    /// Why AWS started no machine of this size at all, in words for the run's
+    /// page.
+    fn problem(&self, fleet: &Fleet, size: &Size) -> Option<String> {
         let ids = |f: &FleetInstances| !f.instance_ids.item.is_empty();
         if fleet.fleet_instance_set.item.iter().any(ids) {
             return None;
@@ -350,23 +376,23 @@ impl Ec2 {
             .iter()
             .any(|e| NOT_ALLOWED.contains(&e.error_code.as_str()))
         {
-            let (cpus, workers) = (self.cpus_per_worker, self.max_workers);
             return Some(format!(
-                "AWS starts no worker machine: this AWS account is not allowed enough processors for one ({cpus}). \
+                "AWS starts no worker machine with {} GB of memory: this AWS account is not allowed enough \
+                 processors for one ({}). \
                  Ask AWS for more in its console, in {}: Service Quotas, Amazon EC2, \
                  \"All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests\", \
-                 at least {} for this install's {workers} workers. \
+                 at least {} for all the workers that this install may have at once. \
                  The run waits meanwhile, and goes on by itself.",
-                self.at.region,
-                cpus * workers
+                size.memory_gb, size.cpus, self.at.region, self.most_cpus
             ));
         }
         let none_spare = |e: &FleetError| NONE_SPARE.contains(&e.error_code.as_str());
         if !errors.is_empty() && errors.iter().all(none_spare) {
-            return Some(
-                "AWS has no spare machine for a worker at the moment. elrio asks again every minute."
-                    .to_owned(),
-            );
+            return Some(format!(
+                "AWS has no spare machine with {} GB of memory for a worker at the moment. \
+                 elrio asks again every minute.",
+                size.memory_gb
+            ));
         }
         let mut why: Vec<String> = Vec::new();
         for e in errors {
@@ -383,7 +409,8 @@ impl Ec2 {
             false => why.join("; "),
         };
         Some(format!(
-            "AWS starts no worker machine: {why}. elrio asks again every minute."
+            "AWS starts no worker machine with {} GB of memory: {why}. elrio asks again every minute.",
+            size.memory_gb
         ))
     }
 }
@@ -416,9 +443,21 @@ impl Machines for Ec2 {
         }
     }
 
-    async fn launch(&self, count: u64, version: Option<&str>) -> Result<Launched> {
+    async fn launch(
+        &self,
+        count: u64,
+        version: Option<&str>,
+        size: &Size,
+        smaller: Option<&Size>,
+    ) -> Result<Launched> {
         let token = ulid::Ulid::generate().to_string();
-        let asked = fleet_request(&self.at, count, version, &token);
+        let order = Order {
+            count,
+            version,
+            size,
+            smaller,
+        };
+        let asked = fleet_request(&self.at, order, &token);
         let fleet: Fleet = self.call("CreateFleet", asked).await?;
         for e in &fleet.error_set.item {
             let o = &e.launch_template_and_overrides.overrides;
@@ -427,7 +466,7 @@ impl Machines for Ec2 {
                 o.instance_type, o.subnet_id, e.error_code
             );
         }
-        let problem = self.problem(&fleet);
+        let problem = self.problem(&fleet, size);
         let started = fleet.fleet_instance_set.item.into_iter();
         Ok(Launched {
             ids: started.flat_map(|i| i.instance_ids.item).collect(),
@@ -461,24 +500,50 @@ mod tests {
             region: "eu-west-1".into(),
             launch_template_id: "lt-123".into(),
             subnets: vec!["subnet-a".into(), "subnet-b".into()],
-            instance_types: vec!["m6i.2xlarge".into(), "m6a.2xlarge".into()],
+        }
+    }
+
+    fn size(memory_gb: u64, types: &[&str]) -> Size {
+        Size {
+            memory_gb,
+            cpus: 8,
+            steps_memory_mb: memory_gb / 32 * 29_000,
+            machine_types: types.iter().map(|t| (*t).to_owned()).collect(),
         }
     }
 
     fn ec2() -> Ec2 {
-        Ec2::new(settings(), 8, 4).unwrap()
+        Ec2::new(settings(), 32).unwrap()
     }
 
     /// What AWS's own Python SDK (botocore 1.45.8) sends for the same request.
     #[test]
     fn the_request_is_spot_over_every_type_and_subnet_as_awss_sdk_writes_it() {
-        let mut ours = fleet_request(&settings(), 3, Some("0.1.12"), "once");
+        let (small, large) = (
+            size(32, &["m6i.2xlarge"]),
+            size(64, &["r6i.2xlarge", "r6a.2xlarge"]),
+        );
+        let order = Order {
+            count: 3,
+            version: Some("0.1.12"),
+            size: &large,
+            smaller: Some(&small),
+        };
+        let mut ours = fleet_request(&settings(), order, "once");
         ours.sort();
         let ours: Vec<String> = ours.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let theirs = include_str!("aws/create-fleet.txt");
         assert_eq!(ours.join("\n"), theirs.trim_end());
-        let untagged = fleet_request(&settings(), 1, None, "once");
-        assert!(!untagged.iter().any(|(_, v)| v == "elrio-version"));
+        let plain = Order {
+            count: 1,
+            version: None,
+            size: &small,
+            smaller: None,
+        };
+        let plain = fleet_request(&settings(), plain, "once");
+        for tag in ["elrio-version", SMALLER] {
+            assert!(!plain.iter().any(|(_, v)| v == tag), "{tag}");
+        }
     }
 
     fn refused(errors: &[(&str, &str)]) -> Fleet {
@@ -496,11 +561,13 @@ mod tests {
 
     #[test]
     fn an_account_not_allowed_a_worker_says_so_and_what_to_do() {
-        let said = |errors: &[(&str, &str)]| ec2().problem(&refused(errors)).unwrap();
+        let said =
+            |errors: &[(&str, &str)]| ec2().problem(&refused(errors), &size(64, &[])).unwrap();
         let limit = said(&[("MaxSpotInstanceCountExceeded", "AWS's own words")]);
-        // 4 machines of 8.
         for part in [
             "this AWS account is not allowed enough processors",
+            "with 64 GB",
+            "for one (8)",
             "at least 32",
             "Service Quotas",
             "eu-west-1",

@@ -7,7 +7,7 @@
 //! through the store's create-if-absent, so a duplicate attempt costs time
 //! and nothing else.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -45,6 +45,22 @@ pub struct Capacity {
     /// `None`: memory is not tracked.
     pub total_memory_mb: Option<u64>,
     pub free_memory_mb: Option<u64>,
+    pub takes: Takes,
+}
+
+/// Which jobs a worker takes, by what they ask for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Takes {
+    /// Any: one that asks for more than the machine has takes all of it.
+    #[default]
+    Any,
+    /// Only those that fit, because other machines may be larger
+    /// (ARCHITECTURE.md §14.3).
+    WhatFits {
+        /// What the next smaller machines have, in CPUs and MB. Jobs that ask
+        /// for more need this one, so it takes them first.
+        smaller: Option<(u32, u64)>,
+    },
 }
 
 impl Capacity {
@@ -57,7 +73,40 @@ impl Capacity {
     }
 }
 
-/// SQL condition: the job fits, given parameters `$n..$n+3` = total CPUs,
+impl Takes {
+    /// The most that a worker with `cpus` and `memory_mb` takes, if there is
+    /// a most.
+    pub fn most(self, cpus: u32, memory_mb: Option<u64>) -> Option<(u32, u64)> {
+        match self {
+            Self::Any => None,
+            Self::WhatFits { .. } => Some((cpus, memory_mb.unwrap_or(u64::MAX))),
+        }
+    }
+
+    /// SQL condition: the job may run on this worker at all, given the
+    /// parameters of [`fits`].
+    fn may_run(self, n: usize) -> String {
+        match self {
+            Self::Any => "TRUE".into(),
+            Self::WhatFits { .. } => format!(
+                "(t.cpus <= ${n}::int AND (${m}::bigint IS NULL OR t.memory_mb <= ${m}::bigint))",
+                m = n + 2
+            ),
+        }
+    }
+
+    /// SQL condition: the job is too large for the next smaller machines.
+    fn needs_this_size(self) -> String {
+        match self {
+            Self::WhatFits {
+                smaller: Some((cpus, memory_mb)),
+            } => format!("(t.cpus > {cpus} OR t.memory_mb > {memory_mb})"),
+            _ => "FALSE".into(),
+        }
+    }
+}
+
+/// SQL condition: the job fits now, given parameters `$n..$n+3` = total CPUs,
 /// free CPUs, total memory and free memory (memory NULL = untracked).
 fn fits(n: usize) -> String {
     format!(
@@ -201,6 +250,8 @@ struct Kept {
     run: String,
     position: i32,
     job: i64,
+    /// Its CPUs and MB.
+    asks: (i32, i64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -330,15 +381,27 @@ impl PgQueue {
 
     /// Marks a worker alive; placement only defers to live workers.
     pub async fn touch_worker(&self, worker: &str) -> Result<()> {
-        self.client
-            .execute(
-                "INSERT INTO elrio_workers (queue, worker, last_seen) VALUES ($1, $2, now())
-                 ON CONFLICT (queue, worker) DO UPDATE SET last_seen = now()",
-                &[&self.name, &worker],
+        self.touch_sized(worker, None).await.map(|_| ())
+    }
+
+    /// The same for a worker that takes only what fits its `(cpus, MB)`, if
+    /// given. Returns whether its place is needed for a larger machine, so
+    /// that it must leave.
+    pub async fn touch_sized(&self, worker: &str, size: Option<(u32, u64)>) -> Result<bool> {
+        let cpus = size.map(|s| i32::try_from(s.0).unwrap_or(i32::MAX));
+        let memory = size.map(|s| i64::try_from(s.1).unwrap_or(i64::MAX));
+        let row = self
+            .client
+            .query_one(
+                "INSERT INTO elrio_workers (queue, worker, last_seen, cpus, memory_mb)
+                 VALUES ($1, $2, now(), $3, $4)
+                 ON CONFLICT (queue, worker) DO UPDATE SET last_seen = now(), cpus = $3, memory_mb = $4
+                 RETURNING make_room",
+                &[&self.name, &worker, &cpus, &memory],
             )
             .await
             .map_err(pg)?;
-        Ok(())
+        Ok(row.get(0))
     }
 
     /// Records blobs a worker now holds in its local cache, with the run
@@ -484,6 +547,7 @@ impl PgQueue {
             free_cpus: u32::MAX,
             total_memory_mb: None,
             free_memory_mb: None,
+            takes: Takes::Any,
         });
         let (total_cpus, free_cpus) = (int(c.total_cpus), int(c.free_cpus));
         let (total_mem, free_mem) = (c.total_memory_mb.map(big), c.free_memory_mb.map(big));
@@ -505,23 +569,25 @@ impl PgQueue {
         let runs = turns(runs);
         let names: Vec<&str> = runs.iter().map(|(r, _)| r.run.as_str()).collect();
         let positions: Vec<i32> = runs.iter().map(|(_, p)| *p).collect();
-        // (id, run, position), best first. A run that joined since is new,
+        let large = c.takes.needs_this_size();
+        // (id, run, position, needs this size), best first. A run that joined since is new,
         // so it goes first.
         let rows = match placement {
             Placement::Fifo => session
                 .query(
                     &format!(
-                        "SELECT t.id, t.run_id, COALESCE(p.position, 0) AS position
+                        "SELECT t.id, t.run_id, COALESCE(p.position, 0) AS position, {large} AS large
                          FROM elrio_tasks t
                          LEFT JOIN unnest($9::text[], $10::int[]) AS p(run_id, position) ON p.run_id = t.run_id
                          WHERE t.queue = $1
                            AND (t.state = 'queued' OR (t.state = 'claimed' AND $8::bool AND t.lease_expires < now() AND t.claims < $2))
-                           AND {}
+                           AND {} AND {}
                            AND t.version IN ($7, '')
                            AND {}
                            AND {}
-                         ORDER BY position, t.id LIMIT 64",
+                         ORDER BY position, large DESC, t.id LIMIT 64",
                         fits(3),
+                        c.takes.may_run(3),
                         left_to_others(11, 12),
                         not_held(session)
                     ),
@@ -535,7 +601,7 @@ impl PgQueue {
                 let alive = (lease * 3).as_secs_f64();
                 session
                     .query(
-                        &format!("SELECT t.id, t.run_id, COALESCE(p.position, 0) AS position
+                        &format!("SELECT t.id, t.run_id, COALESCE(p.position, 0) AS position, {large} AS large
                          FROM elrio_tasks t
                          LEFT JOIN unnest($12::text[], $13::int[]) AS p(run_id, position) ON p.run_id = t.run_id
                          LEFT JOIN LATERAL (
@@ -554,23 +620,23 @@ impl PgQueue {
                              GROUP BY b.worker) x) other ON TRUE
                          WHERE t.queue = $1
                            AND (t.state = 'queued' OR (t.state = 'claimed' AND $11::bool AND t.lease_expires < now() AND t.claims < $2))
-                           AND {}
+                           AND {} AND {}
                            AND t.version IN ($10, '')
                            AND (COALESCE(mine.bytes, 0) >= COALESCE(other.bytes, 0)
                                 OR t.created_at < now() - make_interval(secs => $4) OR t.state = 'claimed')
                            AND {}
                            AND {}
-                         ORDER BY position, COALESCE(mine.bytes, 0) DESC, t.id
-                         LIMIT 64", fits(6), left_to_others(3, 14), not_held(session)),
+                         ORDER BY position, large DESC, COALESCE(mine.bytes, 0) DESC, t.id
+                         LIMIT 64", fits(6), c.takes.may_run(6), left_to_others(3, 14), not_held(session)),
                         &[&self.name, &max, &worker, &delay.as_secs_f64(), &alive, &total_cpus, &free_cpus, &total_mem, &free_mem, &self.version, &lapse, &names, &positions, &apart],
                     )
                     .await
                     .map_err(asking)?
             }
         };
-        let mut candidates: Vec<(i64, String, i32)> = rows
+        let mut candidates: Vec<(i64, String, i32, bool)> = rows
             .iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2)))
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
             .collect();
         // An idle worker has room for any job.
         let idle = free_cpus >= total_cpus && free_mem >= total_mem;
@@ -583,13 +649,19 @@ impl PgQueue {
                 .kept_for(session, worker, lease, c, delay, max, lapse, &runs)
                 .await?;
             if let Some(kept) = kept {
-                candidates.retain(|(id, run, position)| {
+                candidates.retain(|(id, run, position, _)| {
                     *run == kept.run || (*position, *id) < (kept.position, kept.job)
                 });
             }
+            if let Some(first) = self
+                .large_waits(session, worker, c, max, lapse, &runs)
+                .await?
+            {
+                candidates.retain(|(_, _, position, large)| *large || *position < first);
+            }
         }
 
-        for (id, _, _) in candidates {
+        for (id, _, _, _) in candidates {
             let claimed = session
                 .query(
                     "WITH c AS (
@@ -706,6 +778,61 @@ impl PgQueue {
             .collect())
     }
 
+    /// The position of the first run with a job that needs a machine of this
+    /// size and for which this one has no room yet. Smaller jobs have
+    /// machines of their own, and would fill each gap before it. Those of
+    /// runs before it, which are below their share, go on getting it here.
+    async fn large_waits(
+        &self,
+        session: &Session,
+        worker: &str,
+        c: Capacity,
+        max: i32,
+        lapse: bool,
+        runs: &[(Standing, i32)],
+    ) -> Result<Option<i32>> {
+        if !matches!(c.takes, Takes::WhatFits { smaller: Some(_) }) {
+            return Ok(None);
+        }
+        let int = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+        let big = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+        let rows = session
+            .query(
+                &format!(
+                    "SELECT DISTINCT t.run_id FROM elrio_tasks t
+                     WHERE t.queue = $1 AND t.version IN ($7, '')
+                       AND (t.state = 'queued' OR (t.state = 'claimed' AND $8::bool AND t.lease_expires < now() AND t.claims < $2))
+                       AND NOT ({}) AND {} AND {}
+                       AND {}
+                       AND {}",
+                    fits(3),
+                    c.takes.may_run(3),
+                    c.takes.needs_this_size(),
+                    left_to_others(9, 10),
+                    not_held(session)
+                ),
+                &[
+                    &self.name,
+                    &max,
+                    &int(c.total_cpus),
+                    &int(c.free_cpus),
+                    &c.total_memory_mb.map(big),
+                    &c.free_memory_mb.map(big),
+                    &self.version,
+                    &lapse,
+                    &worker,
+                    &self.left_to_others.as_secs_f64(),
+                ],
+            )
+            .await
+            .map_err(asking)?;
+        let position = |run: &str| {
+            let run = runs.iter().find(|(r, _)| r.run == run);
+            run.map_or(0, |(_, p)| *p)
+        };
+        Ok(rows.iter().map(|r| position(r.get(0))).min())
+    }
+
     /// The job this busy worker keeps its free room for, if any: one of a
     /// run below its share that this worker may take (`left_to_others`) but
     /// that does not fit here yet, and never would while
@@ -744,17 +871,19 @@ impl PgQueue {
         let rows = session
             .query(
                 &format!(
-                    "SELECT t.run_id, min(t.id), EXTRACT(EPOCH FROM now() - min(t.created_at))::float8,
-                            EXTRACT(EPOCH FROM now())::float8
+                    "SELECT DISTINCT ON (t.run_id) t.run_id, t.id,
+                            EXTRACT(EPOCH FROM now() - min(t.created_at) OVER (PARTITION BY t.run_id))::float8,
+                            EXTRACT(EPOCH FROM now())::float8, t.cpus, t.memory_mb
                      FROM elrio_tasks t
                      WHERE t.queue = $1 AND t.run_id = ANY($9::text[]) AND t.version IN ($7, '')
                        AND (t.state = 'queued' OR (t.state = 'claimed' AND $8::bool AND t.lease_expires < now() AND t.claims < $2))
                        AND t.created_at <= now() - make_interval(secs => $10)
-                       AND NOT ({})
+                       AND NOT ({}) AND {}
                        AND {}
                        AND {}
-                     GROUP BY t.run_id",
+                     ORDER BY t.run_id, t.id",
                     fits(3),
+                    capacity.takes.may_run(3),
                     left_to_others(11, 12),
                     not_held(session)
                 ),
@@ -791,6 +920,7 @@ impl PgQueue {
                     run,
                     position: *position,
                     job: row.get(1),
+                    asks: (row.get(4), row.get(5)),
                 },
                 waited,
             ));
@@ -798,8 +928,9 @@ impl PgQueue {
         if waiting.is_empty() {
             return Ok(None);
         }
-        // How many workers have less to finish than this one. One that is
-        // leaving has signed off, so nobody waits for it.
+        // The workers that have less to finish than this one, and the most that
+        // each takes. One that is leaving has signed off, so nobody waits for
+        // it.
         let rows = session
             .query(
                 "WITH load AS (
@@ -808,7 +939,7 @@ impl PgQueue {
                      AND NOT ($3::bool AND t.lease_expires < now())
                    GROUP BY t.worker),
                  mine AS (SELECT COALESCE((SELECT cpus FROM load WHERE worker = $4), 0) AS cpus)
-                 SELECT count(*) FROM load
+                 SELECT w.cpus, w.memory_mb FROM load
                  JOIN elrio_workers w ON w.queue = $1 AND w.worker = load.worker
                                      AND w.last_seen > now() - make_interval(secs => $5)
                  CROSS JOIN mine
@@ -823,28 +954,39 @@ impl PgQueue {
             )
             .await
             .map_err(asking)?;
-        let ahead: i64 = rows.first().map_or(0, |r| r.get(0));
+        let most: Vec<(Option<i32>, Option<i64>)> =
+            rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+        // Only those that could take the job themselves are ahead.
         #[allow(clippy::cast_precision_loss)]
-        let ahead = ahead as f64;
+        let ahead = |(cpus, memory_mb): (i32, i64)| {
+            most.iter()
+                .filter(|m| m.0.is_none_or(|c| cpus <= c) && m.1.is_none_or(|t| memory_mb <= t))
+                .count() as f64
+        };
         waiting.sort_by_key(|(k, _)| (k.position, k.job));
         Ok(waiting
             .into_iter()
-            .find(|(_, waited)| ahead < 1.0 + (waited / ONE_MORE_KEEPS_ROOM.as_secs_f64()).floor())
+            .find(|(kept, waited)| {
+                ahead(kept.asks) < 1.0 + (waited / ONE_MORE_KEEPS_ROOM.as_secs_f64()).floor()
+            })
             .map(|(kept, _)| kept))
     }
 
-    /// The unfinished jobs of every run in this queue that this version's
-    /// workers must run, and the CPUs they ask for; not those of lost runs.
-    async fn outstanding(&self) -> Result<(u64, u64)> {
+    /// What the unfinished jobs of every run in this queue that this version's
+    /// workers must run ask for; not those of lost runs.
+    async fn outstanding(&self) -> Result<Vec<Asked>> {
         let settled = self.client.reachable_for() > crate::run::RUN_LOST_AFTER;
-        let row = self
+        let rows = self
             .client
-            .query_one(
-                "SELECT count(*), COALESCE(sum(t.cpus), 0)::BIGINT FROM elrio_tasks t
+            .query(
+                "SELECT t.cpus, t.memory_mb, count(*) FILTER (WHERE t.state = 'queued'),
+                        count(*) FILTER (WHERE t.state = 'claimed')
+                 FROM elrio_tasks t
                  WHERE t.queue = $1 AND t.state IN ('queued', 'claimed') AND t.version = $2
                    AND NOT ($3::bool AND EXISTS (
                      SELECT 1 FROM elrio_runs r WHERE r.run_id = t.run_id
-                     AND r.last_seen < now() - make_interval(secs => $4)))",
+                     AND r.last_seen < now() - make_interval(secs => $4)))
+                 GROUP BY t.cpus, t.memory_mb ORDER BY t.cpus, t.memory_mb",
                 &[
                     &self.name,
                     &self.version,
@@ -854,11 +996,15 @@ impl PgQueue {
             )
             .await
             .map_err(pg)?;
-        let (jobs, cpus): (i64, i64) = (row.get(0), row.get(1));
-        Ok((
-            u64::try_from(jobs).unwrap_or(0),
-            u64::try_from(cpus).unwrap_or(0),
-        ))
+        Ok(rows
+            .iter()
+            .map(|r| Asked {
+                cpus: u32::try_from(r.get::<_, i32>(0)).unwrap_or(0),
+                memory_mb: u64::try_from(r.get::<_, i64>(1)).unwrap_or(0),
+                queued: u64::try_from(r.get::<_, i64>(2)).unwrap_or(0),
+                running: u64::try_from(r.get::<_, i64>(3)).unwrap_or(0),
+            })
+            .collect())
     }
 
     /// Cancels jobs nobody is waiting for: those of runs whose orchestrator
@@ -1219,14 +1365,66 @@ fn opt_json<T: serde::de::DeserializeOwned>(v: Option<serde_json::Value>) -> Res
     v.map(serde_json::from_value).transpose().map_err(json)
 }
 
-/// Each outstanding job's result channel and requested CPUs.
+/// Unfinished jobs that all ask for the same, as the worker pool is told of
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Asked {
+    pub cpus: u32,
+    pub memory_mb: u64,
+    /// How many wait for a worker, and how many have one.
+    pub queued: u64,
+    pub running: u64,
+}
+
+impl Asked {
+    pub fn jobs(&self) -> u64 {
+        self.queued + self.running
+    }
+
+    /// The CPUs that all of them ask for together.
+    pub fn all_cpus(&self) -> u64 {
+        u64::from(self.cpus) * self.jobs()
+    }
+
+    /// And the memory.
+    pub fn all_memory_mb(&self) -> u64 {
+        self.memory_mb.saturating_mul(self.jobs())
+    }
+}
+
+/// `all`, with at least the jobs that this process waits for itself, by what
+/// each asks for: some may not be queued yet.
+fn with_own(mut all: Vec<Asked>, own: impl Iterator<Item = (u32, u64)>) -> Vec<Asked> {
+    let mut mine: BTreeMap<(u32, u64), u64> = BTreeMap::new();
+    for asks in own {
+        *mine.entry(asks).or_default() += 1;
+    }
+    for ((cpus, memory_mb), jobs) in mine {
+        match all
+            .iter_mut()
+            .find(|a| (a.cpus, a.memory_mb) == (cpus, memory_mb))
+        {
+            Some(a) => a.queued += jobs.saturating_sub(a.jobs()),
+            None => all.push(Asked {
+                cpus,
+                memory_mb,
+                queued: jobs,
+                running: 0,
+            }),
+        }
+    }
+    all
+}
+
+/// Each outstanding job's result channel and the CPUs and MB it asks for.
 type Finished = Attempted;
-type Waiters = Mutex<HashMap<AttemptId, (oneshot::Sender<Finished>, u32)>>;
+type Waiters = Mutex<HashMap<AttemptId, (oneshot::Sender<Finished>, (u32, u64))>>;
 
 /// A command run while work is waiting, so a worker pool can grow to meet it
 /// (e.g. by raising an autoscaling group's desired capacity). It gets
 /// `ELRIO_OUTSTANDING`, the number of jobs queued or running for every run of
 /// this version in the queue, `ELRIO_OUTSTANDING_CPUS`, the CPUs they request,
+/// `ELRIO_OUTSTANDING_STEPS`, what they request as JSON (a list of [`Asked`]),
 /// and `ELRIO_VERSION`, the elrio version that must run them. It runs again
 /// whenever this dispatcher's own job count grows, and every `every` while any work
 /// is outstanding (workers may have left while idle), so it must be
@@ -1278,8 +1476,11 @@ impl Scaler {
         }
     }
 
-    /// Runs the hook for all runs' `jobs` and the `cpus` they request.
-    fn run(&mut self, own: usize, (jobs, cpus): (u64, u64)) {
+    /// Runs the hook for the jobs of all runs.
+    fn run(&mut self, own: usize, all: &[Asked]) {
+        let jobs: u64 = all.iter().map(Asked::jobs).sum();
+        let cpus: u64 = all.iter().map(Asked::all_cpus).sum();
+        let steps = serde_json::to_string(all).unwrap_or_default();
         self.last = Some((std::time::Instant::now(), own));
         let started = std::time::SystemTime::now();
         // stdout is the run's report; the hook's output goes to stderr.
@@ -1288,6 +1489,7 @@ impl Scaler {
             .arg(&self.hook.command)
             .env("ELRIO_OUTSTANDING", jobs.to_string())
             .env("ELRIO_OUTSTANDING_CPUS", cpus.to_string())
+            .env("ELRIO_OUTSTANDING_STEPS", steps)
             .env("ELRIO_VERSION", &self.version)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -1340,10 +1542,10 @@ impl QueueDispatcher {
             loop {
                 tokio::time::sleep(poll).await;
                 let Some(this) = weak.upgrade() else { return };
-                let (pending, cpus): (Vec<AttemptId>, u64) = match this.waiters.lock() {
+                let (pending, own): (Vec<AttemptId>, Vec<(u32, u64)>) = match this.waiters.lock() {
                     Ok(w) => (
                         w.keys().copied().collect(),
-                        w.values().map(|(_, c)| u64::from(*c)).sum(),
+                        w.values().map(|(_, asks)| *asks).collect(),
                     ),
                     Err(_) => return,
                 };
@@ -1357,12 +1559,9 @@ impl QueueDispatcher {
                         if let Some(s) = &mut scaler
                             && s.due(pending.len())
                         {
-                            // This run's own at least: some may not be
-                            // queued yet.
-                            let own = (pending.len() as u64, cpus);
                             match polled.outstanding().await {
                                 Ok(all) => {
-                                    s.run(pending.len(), (all.0.max(own.0), all.1.max(own.1)))
+                                    s.run(pending.len(), &with_own(all, own.into_iter()));
                                 }
                                 Err(e) => {
                                     tracing::warn!(error = %e, "counting the waiting steps failed");
@@ -1399,7 +1598,7 @@ impl Dispatcher for QueueDispatcher {
         self.waiters
             .lock()
             .map_err(|_| EngineError::Queue("waiters poisoned".into()))?
-            .insert(attempt, (tx, job.needs().0));
+            .insert(attempt, (tx, job.needs()));
         let queue = self.queue.patient(cancel.clone());
         if let Err(e) = queue.enqueue_as(token, &job).await {
             if let Ok(mut w) = self.waiters.lock() {

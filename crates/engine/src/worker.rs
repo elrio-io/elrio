@@ -11,7 +11,7 @@ use core_types::exec::CancellationToken;
 use core_types::usage::{Reading, Usage};
 use tokio::task::JoinSet;
 
-use crate::queue::{Capacity, Claimed, Heartbeat, PgQueue, Placement};
+use crate::queue::{Capacity, Claimed, Heartbeat, PgQueue, Placement, Takes};
 use crate::run::{
     AttemptOutcome, Attempted, Engine, IngestSpec, Job, Result, TaskCtx, TaskSpec, machine_fault,
 };
@@ -35,6 +35,8 @@ pub struct WorkerConfig {
     /// Exit after this long with nothing to do (cost safety on cloud machines).
     pub idle_exit: Option<Duration>,
     pub placement: Placement,
+    /// Whether it leaves jobs that ask for more than it has to others.
+    pub takes: Takes,
     /// Where to read the cloud's notice that it is taking this machine
     /// back, before handing a killed task back (ARCHITECTURE.md §14.3).
     pub cloud: Option<crate::cloud::CloudNotices>,
@@ -150,9 +152,13 @@ pub async fn run_worker(
     cfg: WorkerConfig,
     shutdown: CancellationToken,
 ) -> Result<WorkerStats> {
+    // Its own end, or that its place is needed for a larger machine. Unlike
+    // `shutdown`, the second is no reason to hand back what it runs.
+    let leave = shutdown.child_token();
+    let size = cfg.takes.most(cfg.cpus.max(1), cfg.memory_mb);
     // Liveness, independent of how busy the claim loop is: placement defers
     // to live workers that hold a task's inputs.
-    if let Err(e) = queue.touch_worker(&cfg.id).await {
+    if let Err(e) = queue.touch_sized(&cfg.id, size).await {
         tracing::warn!(error = %e, "liveness update failed");
     }
     // A result, or a step waiting to be recorded, outlasts a database that is
@@ -163,14 +169,20 @@ pub async fn run_worker(
     tokio::spawn({
         let (queue, id, alive, every) =
             (queue.clone(), cfg.id.clone(), alive.clone(), cfg.lease / 3);
+        let leave = leave.clone();
         async move {
             loop {
                 tokio::select! {
                     () = tokio::time::sleep(every) => {}
                     () = alive.cancelled() => return,
                 }
-                if let Err(e) = queue.touch_worker(&id).await {
-                    tracing::warn!(error = %e, "liveness update failed");
+                match queue.touch_sized(&id, size).await {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        tracing::info!(worker = %id, "a larger machine needs this one's place; taking no more steps");
+                        leave.cancel();
+                    }
+                    Err(e) => tracing::warn!(error = %e, "liveness update failed"),
                 }
             }
         }
@@ -187,7 +199,7 @@ pub async fn run_worker(
         while let Some(done) = running.try_join_next_with_id() {
             finished(&mut load, &mut stats, &mut faults, done);
         }
-        if shutdown.is_cancelled() {
+        if leave.is_cancelled() {
             break;
         }
         // One that stays asks less and less often, so the others get there
@@ -196,7 +208,7 @@ pub async fn run_worker(
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 Some(done) = running.join_next_with_id() => finished(&mut load, &mut stats, &mut faults, done),
-                () = shutdown.cancelled() => break,
+                () = leave.cancelled() => break,
             }
             continue;
         }
@@ -213,7 +225,7 @@ pub async fn run_worker(
         if full {
             tokio::select! {
                 Some(done) = running.join_next_with_id() => finished(&mut load, &mut stats, &mut faults, done),
-                () = shutdown.cancelled() => break,
+                () = leave.cancelled() => break,
             }
             continue;
         }
@@ -222,6 +234,7 @@ pub async fn run_worker(
             free_cpus: total.0 - load.used.0,
             total_memory_mb: total.1,
             free_memory_mb: total.1.map(|t| t.saturating_sub(load.used.1)),
+            takes: cfg.takes,
         };
         let claimed = queue
             .claim_with(
@@ -264,7 +277,7 @@ pub async fn run_worker(
                 tokio::select! {
                     () = tokio::time::sleep(pause) => {}
                     Some(done) = running.join_next_with_id() => finished(&mut load, &mut stats, &mut faults, done),
-                    () = shutdown.cancelled() => break,
+                    () = leave.cancelled() => break,
                 }
                 continue;
             }

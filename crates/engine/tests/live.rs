@@ -147,6 +147,7 @@ async fn a_running_steps_log_can_be_read_elsewhere() {
             poll: Duration::from_millis(50),
             idle_exit: None,
             placement: engine::queue::Placement::Fifo,
+            takes: engine::queue::Takes::Any,
             cloud: None,
         },
         CancellationToken::new(),

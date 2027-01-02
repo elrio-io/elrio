@@ -221,6 +221,7 @@ pub fn sql(url: &str, statement: &str) -> Vec<String> {
 /// but the first, which made all tables of then. A new migration adds here
 /// what undoes it.
 pub const BEFORE_MIGRATIONS: &str = "
+    ALTER TABLE elrio_workers DROP COLUMN cpus, DROP COLUMN memory_mb, DROP COLUMN make_room;
     DROP TRIGGER elrio_events_in_charge ON elrio_events;
     DROP FUNCTION elrio_events_in_charge(), elrio_in_charge(TEXT, BIGINT);
     ALTER TABLE elrio_events DROP COLUMN token;
