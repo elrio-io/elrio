@@ -84,7 +84,20 @@ pub struct FolderFile {
 /// Splits `s3://bucket/key`.
 pub fn parse_s3_url(url: &str) -> Option<(&str, &str)> {
     let (bucket, key) = url.strip_prefix("s3://")?.split_once('/')?;
-    (!bucket.is_empty() && !key.is_empty()).then_some((bucket, key))
+    (is_bucket(bucket) && !key.is_empty()).then_some((bucket, key))
+}
+
+/// Whether S3 could have a bucket of this name: letters, digits, `.`, `-` and
+/// `_`, with a letter or a digit at both ends and no two dots together.
+fn is_bucket(name: &str) -> bool {
+    let end = |b: Option<&u8>| b.is_some_and(u8::is_ascii_alphanumeric);
+    let bytes = name.as_bytes();
+    end(bytes.first())
+        && end(bytes.last())
+        && !name.contains("..")
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 /// An S3 address as its bucket and key, with two spellings of one place, such
@@ -95,11 +108,7 @@ fn place(url: &str) -> Option<(String, String)> {
     let rest = url.strip_prefix("s3://")?;
     let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
     let parts: Vec<&str> = key.split('/').filter(|p| !p.is_empty()).collect();
-    let named = !bucket.is_empty()
-        && bucket
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
-    named.then(|| (bucket.to_lowercase(), parts.join("/")))
+    is_bucket(bucket).then(|| (bucket.to_lowercase(), parts.join("/")))
 }
 
 /// The folder `url` names, spelled one way and ending in `/`, or `None` if
@@ -162,6 +171,11 @@ impl S3Sources {
     }
 
     async fn client(&self, bucket: &str) -> Result<Arc<dyn ObjectStore>> {
+        if !is_bucket(bucket) {
+            return Err(CasError::Config(format!(
+                "{bucket:?} is not the name of an S3 bucket"
+            )));
+        }
         let clients = || {
             self.clients
                 .lock()
@@ -223,9 +237,6 @@ impl S3Sources {
             .strip_prefix("s3://")
             .ok_or_else(|| CasError::Config(format!("not an s3:// address: {url}")))?;
         let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
-        if bucket.is_empty() {
-            return Err(CasError::Config(format!("no bucket in {url}")));
-        }
         self.open_to_caller(url)?;
         let store = self.client(bucket).await?;
         let prefix = key.trim_end_matches('/');
@@ -406,6 +417,50 @@ fn blocking<T: Send, F: std::future::Future<Output = Result<T>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bucket_has_a_name_that_s3_allows() {
+        for name in ["lab-data", "raw.data", "Old_Lab", "1lab"] {
+            assert!(is_bucket(name), "{name}");
+            assert!(parse_s3_url(&format!("s3://{name}/x")).is_some(), "{name}");
+        }
+        for name in [
+            "",
+            "-lab",
+            "lab-",
+            ".lab",
+            ".",
+            "..",
+            "lab..data",
+            "lab data",
+            "lab%2e",
+            "lab?x",
+        ] {
+            assert!(!is_bucket(name), "{name}");
+            assert_eq!(parse_s3_url(&format!("s3://{name}/x")), None, "{name}");
+            assert_eq!(s3_folder(&format!("s3://{name}/x")), None, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_asked_of_a_bucket_that_s3_cannot_have() {
+        let s3 = S3Sources::default();
+        let dir = tempfile::tempdir().unwrap();
+        for url in ["s3://-lab/a/x", "s3://./a/x", "s3://../a/x"] {
+            assert!(matches!(s3.head_async(url).await, Err(CasError::Config(_))));
+            assert!(matches!(
+                s3.get_async(url, 9).await,
+                Err(CasError::Config(_))
+            ));
+            assert!(matches!(
+                s3.list_async(url, 9).await,
+                Err(CasError::Config(_))
+            ));
+            let to = dir.path().join("x");
+            let copied = s3.download(url, "e", None, &to).await;
+            assert!(matches!(copied, Err(CasError::Config(_))));
+        }
+    }
 
     #[test]
     fn a_teams_bucket_is_open_only_where_it_is_connected_however_it_is_spelt() {
