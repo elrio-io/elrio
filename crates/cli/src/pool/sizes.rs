@@ -86,20 +86,25 @@ pub fn plan(sizes: &[Size], asked: &[Asked], have: &[Have], places: Places) -> P
 
     // What larger machines have to spare serves smaller steps too, but a
     // worker keeps it for the steps of its own size while any wait.
-    let (mut need, mut spare, mut waiting) = (vec![0; n], 0, false);
+    let (mut need, mut waiting) = (vec![0; n], false);
+    let (mut spare_cpus, mut spare_memory) = (0, 0);
     for i in (0..n).rev() {
-        let each = u64::from(sizes[i].cpus).max(1);
-        let left = cpus[i].saturating_sub(spare);
-        spare = spare.saturating_sub(cpus[i]);
-        need[i] = left.div_ceil(each);
+        let (each_cpus, each_memory) = (u64::from(sizes[i].cpus), sizes[i].steps_memory_mb);
+        let left_cpus = cpus[i].saturating_sub(spare_cpus);
+        let left_memory = memory[i].saturating_sub(spare_memory);
+        need[i] = left_cpus.div_ceil(each_cpus.max(1));
         if i > 0 {
-            need[i] = need[i].max(memory[i].div_ceil(sizes[i].steps_memory_mb.max(1)));
+            need[i] = need[i].max(left_memory.div_ceil(each_memory.max(1)));
         }
         waiting |= waits[i];
         if waiting {
-            spare = 0;
+            (spare_cpus, spare_memory) = (0, 0);
         } else {
-            spare += (have[i].machines * each).saturating_sub(left);
+            let has = have[i].machines;
+            spare_cpus =
+                spare_cpus.saturating_sub(cpus[i]) + (has * each_cpus).saturating_sub(left_cpus);
+            spare_memory = spare_memory.saturating_sub(memory[i])
+                + (has * each_memory).saturating_sub(left_memory);
         }
     }
 
@@ -144,12 +149,15 @@ pub fn plan(sizes: &[Size], asked: &[Asked], have: &[Have], places: Places) -> P
 }
 
 /// Takes the running jobs in `placed` off `asked`: a machine has them, so they
-/// need no other.
+/// need no other. Those that `asked` still has as queued were taken since it
+/// was counted.
 pub fn without(mut asked: Vec<Asked>, placed: &[Asked]) -> Vec<Asked> {
     for l in placed {
         let same = |a: &&mut Asked| (a.cpus, a.memory_mb) == (l.cpus, l.memory_mb);
         if let Some(a) = asked.iter_mut().find(same) {
+            let since = l.running.saturating_sub(a.running);
             a.running = a.running.saturating_sub(l.running);
+            a.queued = a.queued.saturating_sub(since);
         }
     }
     asked
@@ -393,5 +401,8 @@ mod tests {
             &[asked(2, 4, 0, 1), asked(4, 40, 0, 1), asked(1, 1, 0, 1)],
         );
         assert_eq!(left, [asked(2, 4, 3, 1), asked(4, 40, 0, 0)]);
+        // Two of three were taken since.
+        let left = without(vec![asked(2, 4, 3, 1)], &[asked(2, 4, 0, 3)]);
+        assert_eq!(left, [asked(2, 4, 1, 0)]);
     }
 }

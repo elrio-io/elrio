@@ -1076,6 +1076,37 @@ async fn a_large_step_does_not_wait_for_a_machine_that_may_take_days_to_finish()
     assert_eq!(asked().await.len(), 2);
 }
 
+/// The run counts its steps, and the pool looks at the machines a moment later.
+#[tokio::test(flavor = "multi_thread")]
+async fn steps_that_a_machine_took_since_the_run_counted_need_no_other() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale_steps(&[(1, 4_000, 1, 0)]);
+    queue.touch_sized("i-0", Some((8, 29_000))).await.unwrap();
+    runs(&client(&on).await, "i-0", 4, (2, 4_000)).await;
+    on.scale_steps(&[(2, 4_000, 4, 0)]);
+    assert_eq!(on.ec2.running(), ["i-0"]);
+    // The step before them has ended since, and they weren't queued yet.
+    on.scale_steps(&[(1, 4_000, 0, 1)]);
+    assert_eq!(on.ec2.running(), ["i-0"]);
+    // One more waits.
+    on.scale_steps(&[(2, 4_000, 5, 0)]);
+    assert_eq!(on.ec2.running(), ["i-0", "i-1"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_128_gb_machine_serves_a_step_that_needs_64_gb() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale_steps(&[(4, 100_000, 1, 0)]);
+    queue.touch_sized("i-0", Some((16, 116_000))).await.unwrap();
+    on.scale_steps(&[(2, 40_000, 2, 0)]);
+    assert_eq!(on.types(), ["r6i.4xlarge"]);
+    // It has memory for no third.
+    on.scale_steps(&[(2, 40_000, 3, 0)]);
+    assert_eq!(on.types(), ["r6i.4xlarge", "r6i.2xlarge"]);
+}
+
 #[test]
 fn steps_that_need_a_machine_that_aws_does_not_have_say_so_while_others_run() {
     let on = Install::new();

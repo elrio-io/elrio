@@ -1539,7 +1539,9 @@ use the same list.
 - **How many** (`sizes::plan`). A running job counts for the machine that it is
   on, and any other for the smallest size that fits its CPUs and its memory.
   Otherwise small jobs that fill a large machine would seem to leave it free for
-  a large one. A size gets as many machines as its jobs' CPUs fill, or their
+  a large one. The run counts its jobs a moment before the pool asks the
+  database who has them, so a job that started or ended in between must not
+  count twice. A size gets as many machines as its jobs' CPUs fill, or their
   memory if that is more. For the smallest size only CPUs count. Room on larger
   machines counts for smaller jobs, unless a job that needs such a machine is
   queued.

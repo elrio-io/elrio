@@ -348,6 +348,8 @@ enum Want {
 #[derive(Default)]
 struct Swept {
     launched: Vec<Machine>,
+    /// The database said the following.
+    looked: bool,
     /// By machine, what the steps that it runs ask for.
     jobs: BTreeMap<String, Vec<Asked>>,
     can_make_room: BTreeSet<String>,
@@ -366,7 +368,16 @@ impl Swept {
         let there = there.filter_map(|m| self.jobs.get(&m.id));
         let there: Vec<Asked> = there.flatten().copied().collect();
         match want {
-            Want::Steps(steps) => sizes::without(steps.clone(), &there),
+            Want::Steps(steps) => {
+                let mut steps = steps.clone();
+                for s in steps.iter_mut().filter(|_| self.looked) {
+                    // Of those that ran when they were counted, some have ended.
+                    let same = |a: &&Asked| (a.cpus, a.memory_mb) == (s.cpus, s.memory_mb);
+                    let run = self.jobs.values().flatten().filter(same);
+                    s.running = s.running.min(run.map(|a| a.running).sum());
+                }
+                sizes::without(steps, &there)
+            }
             Want::Cpus(cpus) => {
                 let there: u64 = there.iter().map(Asked::all_cpus).sum();
                 vec![Asked {
@@ -560,6 +571,7 @@ impl<M: Machines> Pool<M> {
                 let left = after.worked.contains(&m.id) && !seen.at_work.contains(&m.id);
                 m.finishing |= left || seen.leaving.contains(&m.id);
             }
+            swept.looked = true;
             swept.jobs = seen.jobs;
             swept.can_make_room = seen.can_make_room;
             swept.making_room = seen.making_room;
