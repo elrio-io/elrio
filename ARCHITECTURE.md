@@ -1520,9 +1520,43 @@ CPUs and memory its step requests (ingest jobs: one CPU, no memory). A
 worker claims only jobs that fit what it has free (`--cpus`, default all of
 the machine's; `--memory-gb`, untracked by default), so two 8-CPU tasks never
 share an 8-CPU machine while four 2-CPU ones do. A job asking for more than
-the whole machine takes all of it and runs alone, rather than never. The
-scale hook gets the CPUs that the unfinished jobs of every run request
-(`ELRIO_OUTSTANDING_CPUS`), and on AWS sizes the pool from that.
+the whole machine takes all of it and runs alone, rather than never, unless the
+worker has `--only-what-fits`, as in a pool with machines of several sizes
+(below). The scale hook gets what the unfinished jobs of every run request:
+their CPUs (`ELRIO_OUTSTANDING_CPUS`), and as JSON how many jobs are queued and
+running for each pair of CPUs and memory (`ELRIO_OUTSTANDING_STEPS`).
+
+**Machines of several sizes** (`cli/src/pool/sizes.rs`). `pool.json` lists the
+sizes, smallest first, and `largest_worker_gb`, the largest that may start
+(`SIZES` in `lib/elrio-stack.ts`; the parameter `LargestWorkerGb`). Issue 91 is to
+use the same list.
+
+- **One number for memory.** `steps_memory_mb` is what steps get of a size. The
+  pool tags each machine with it, and the worker takes its `--memory-gb` from
+  the tag and not from what it measures. If the two differed by a megabyte, a
+  step could wait for a machine that never takes it. It must stay below what
+  AWS's machines really have.
+- **How many.** A job counts for the smallest size that fits its CPUs and its
+  memory, and a size gets as many machines as its jobs' CPUs fill
+  (`sizes::plan`). Room on larger machines counts for smaller jobs, unless a job
+  that needs such a machine is queued.
+- **Too few places.** `max_workers` holds for all sizes together. The sizes
+  take turns for the places, largest first, so each gets one before any gets
+  two. If a larger size has no place, the pool sets `elrio_workers.make_room`
+  on the smaller machine with the fewest CPUs in use. Its worker reads that with
+  its next sign of life, signs off and leaves once its jobs are done. The place
+  then stays free for the larger size, also while AWS has none to give, because
+  otherwise a small machine would take it and be sent away again each minute.
+  It never goes the other way: a larger machine can run every smaller job.
+- **Who takes what.** A worker with `--only-what-fits` leaves what does not fit,
+  and writes its size to `elrio_workers`, so that only workers that could take a
+  job are asked to keep room for it. `--smaller-size` says what the next smaller
+  machines have. Jobs that ask for more than that come first within a run's
+  position, and while one of them waits for room on a busy machine, no other job
+  is taken there except those of runs before it (Fair shares, below).
+- **A job that fits no size allowed** is refused when a launch is previewed and
+  by `elrio run` with a scale hook (`pool::too_large`). If an admin lowers the
+  limit while such a job is queued, it waits, and the run's page says why.
 
 **Fair shares.** Before placement, `claim_with` looks at which run a job
 belongs to. A run *holds* the sum of its running jobs' portions of a worker,
@@ -1762,7 +1796,7 @@ The setup is one template, `pnpm run template` in `deploy/aws` (CDK with
 assets, no lookups, no region, under 51,200 bytes so it goes inline as
 `TemplateBody`), attached to each release with its SHA-256. Settings are
 `CfnParameter`s (`AlertEmail`, `AdminEmail`, `AdminName`, `RequireLogins`,
-`PublicAddress`, `ZoneId`, `AllowFrom`, `MaxWorkers`, `BudgetUsd`,
+`PublicAddress`, `ZoneId`, `AllowFrom`, `MaxWorkers`, `LargestWorkerGb`, `BudgetUsd`,
 `PublicDataBuckets`, `DataBuckets`, `Running`); the address's resources are conditional
 (`HasAddress`, and `Serving` for the load balancer), the allowed addresses'
 ingress rules come from `Fn::ForEach` (`AWS::LanguageExtensions`), and the
@@ -3765,6 +3799,13 @@ machines ourselves.
 **There is no Auto Scaling group.** One ended a worker halfway through a
 30-minute index build while balancing zones. elrio starts machines and ends
 them, so it must also clean up strays (§14.3).
+
+**A step gets the smallest machine that fits it, from four sizes.** All workers
+had 32 GB, and a step that asked for more ran there alone and could run out of
+memory. Four sizes, each with twice the memory of the one before, are few enough
+that steps still share machines. The limit is 128 GB unless an admin changes it:
+that fits nearly every step of the usual pipelines, and a mistake in a pipeline
+costs at most about twice as much as before.
 
 **The engine moves files, and the step never touches storage.** A file system
 such as Fusion needs network access inside the container, and sends outputs

@@ -151,6 +151,8 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
             jobs,
             cpus,
             memory_gb,
+            only_what_fits,
+            smaller_size,
             idle_exit,
             ref placement,
             affinity_delay,
@@ -179,6 +181,12 @@ pub async fn dispatch(mut cli: Cli, mut launch: LaunchArgs) -> Result<ExitCode> 
                     jobs,
                     cpus,
                     memory_gb,
+                    takes: match only_what_fits {
+                        true => engine::queue::Takes::WhatFits {
+                            smaller: smaller_size,
+                        },
+                        false => engine::queue::Takes::Any,
+                    },
                 },
                 idle_exit,
                 Machine { placement, cloud },
@@ -1009,6 +1017,8 @@ async fn run(
              Start it again once `elrio cloud upgrade` is done"
         );
     }
+    // Workers that nothing starts may be of any size.
+    let sized = workers && scale_cmd.is_some();
     let engine = if workers {
         open_with_workers(cli, &cli.queue_name, jobs.unwrap_or(256), scale_cmd).await?
     } else {
@@ -1049,6 +1059,12 @@ async fn run(
     // Workers have their own machines; only a run here is checked.
     if !workers {
         warn_memory(&engine, &lock);
+    }
+    if sized {
+        let too_large = crate::pool::too_large(&lock)?;
+        if !too_large.is_empty() {
+            bail!("nothing was run: {}", too_large.join("\n"));
+        }
     }
     let from = reuse.as_ref().map(|r| r.from_run);
     if let Some(from) = from {
@@ -1255,6 +1271,14 @@ struct Size {
     jobs: Option<usize>,
     cpus: Option<u32>,
     memory_gb: Option<f64>,
+    takes: engine::queue::Takes,
+}
+
+/// `8:29000`, as the worker pool writes a size of machine.
+pub fn smaller_size(s: &str) -> Result<(u32, u64), String> {
+    s.split_once(':')
+        .and_then(|(cpus, mb)| Some((cpus.parse().ok()?, mb.parse().ok()?)))
+        .ok_or_else(|| "give CPUs and MB, such as 8:29000".to_owned())
 }
 
 async fn worker(
@@ -1288,6 +1312,7 @@ async fn worker(
         poll: Duration::from_millis(500),
         idle_exit: idle_exit.map(Duration::from_secs),
         placement,
+        takes: size.takes,
         cloud,
     };
     // Ctrl-C or SIGTERM (e.g. a spot interruption): stop claiming, finish

@@ -18,6 +18,38 @@ elrio cloud upgrade --max-workers 8
 This also moves elrio to the newest release. To stay on yours, add `--version` with its
 number. [Every setting](../deploy/aws/README.md#every-setting) is in one table.
 
+## Choose the largest worker machine
+
+A step says in its pipeline how much [memory and how many
+processors](software.md#give-a-step-more-memory-or-cpus) it needs. elrio starts the smallest of
+these machines that has both, so that small steps stay on the cheapest one:
+
+| Memory | Of which steps get | Processors | About, for each hour |
+|---|---|---|---|
+| 32 GB | 29 GB | 8 | $0.25 |
+| 64 GB | 58 GB | 8 | $0.30 |
+| 128 GB | 116 GB | 16 | $0.50 |
+| 256 GB | 232 GB | 32 | $0.90 |
+
+The prices are for spot machines in Ireland in January 2027, and they change. The rest of the
+memory is for the machine's own system.
+
+Machines of up to 128 GB may start, unless you choose another limit. To allow the largest one:
+
+```sh
+elrio cloud upgrade --largest-worker-gb 256
+```
+
+A step that needs more than the limit is refused before its run starts. The message names the
+step and the limit it needs.
+
+`--max-workers` counts machines of every size together. When all places are taken and a step
+needs a larger machine, a smaller one finishes its steps, takes no new ones and makes room. A
+step that runs for hours can therefore delay that.
+
+AWS limits how many processors an account may use at once. If yours allows too few for a large
+machine, the run's page says so and what to ask AWS for.
+
 ## Get back in when your internet address changes
 
 Only the internet addresses on your install's list can reach elrio. Your address can change

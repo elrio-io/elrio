@@ -16,7 +16,8 @@ issue](https://github.com/elrio-io/elrio/issues).
 | A database, for the history of every run | About $12 a month |
 | A web address, if you want one | About $20 a month |
 | Storage (S3) for all your files | About $2.30 a month for each 100 GB |
-| Worker machines that run the steps, with 8 processors and 32 GB of memory | About $0.20 an hour for each, and nothing when idle |
+| Worker machines that run the steps, with 8 processors and 32 GB of memory | About $0.25 an hour for each, and nothing when idle |
+| [Larger worker machines](../../docs/look-after-aws.md#choose-the-largest-worker-machine), only for steps that need them | Up to $0.50 an hour for each, and nothing when idle |
 
 elrio starts workers when steps are waiting, and each one ends itself after 15 minutes with
 nothing to do. There are never more than four, unless you raise the limit. AWS emails you
@@ -194,6 +195,7 @@ A database can be left behind, which costs about $12 a month.
 | `--region` | Where in the world it runs | The region of your AWS profile |
 | `--address`, `--allow-from` | The web address, and who can reach it: a list of internet addresses, or `anywhere` | None |
 | `--max-workers` | The most worker machines at once | 4 |
+| `--largest-worker-gb` | The [largest worker machine](../../docs/look-after-aws.md#choose-the-largest-worker-machine) that may start, by its memory: 32, 64, 128 or 256 | 128 |
 | `--budget-usd` | The monthly budget, in US dollars | 50 |
 | `--public-data` | Public S3 buckets that machines may read | `ngi-igenomes` |
 | `--data-buckets` | [Your own S3 buckets](../../docs/your-buckets.md) that machines may read. An AWS admin opens each one first | None |

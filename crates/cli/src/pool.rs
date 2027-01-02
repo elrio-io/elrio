@@ -8,6 +8,7 @@
 //! `elrio serve` looks after the machines when no run does ([`tend`]).
 
 mod aws;
+mod sizes;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -15,8 +16,12 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use core_types::plan::Lockfile;
 use engine::machines::Seen;
+use engine::queue::Asked;
 use serde::{Deserialize, Serialize};
+
+use sizes::{Places, Plan, Size};
 
 /// Where a server machine of an install keeps the pool's settings
 /// (deploy/aws/scripts/elrio-settings.sh).
@@ -46,9 +51,13 @@ const TEND_EVERY: Duration = Duration::from_secs(120);
 pub enum PoolAction {
     /// Launch the workers that the waiting steps need (the scale hook).
     Scale {
-        /// The CPUs that all unfinished steps ask for.
+        /// The CPUs that all unfinished steps ask for, if that is all that is
+        /// known of them.
         #[arg(long, env = "ELRIO_OUTSTANDING_CPUS", default_value_t = 0)]
         cpus: u64,
+        /// What they ask for, as JSON: a list of engine::queue::Asked.
+        #[arg(long, env = "ELRIO_OUTSTANDING_STEPS")]
+        steps: Option<String>,
         /// The elrio version the workers must run.
         #[arg(long = "for-version", env = "ELRIO_VERSION")]
         version: Option<String>,
@@ -67,7 +76,10 @@ pub enum PoolAction {
 
 #[derive(Debug, Clone, Deserialize)]
 struct Config {
-    cpus_per_worker: u64,
+    /// Smallest first.
+    sizes: Vec<Size>,
+    /// The largest size that may start, by its memory.
+    largest_worker_gb: u64,
     /// The most machines at once, of all versions together.
     max_workers: u64,
     max_age_hours: u64,
@@ -88,6 +100,44 @@ fn settled() -> u64 {
     180
 }
 
+impl Config {
+    fn read(text: &[u8]) -> Result<Self> {
+        let cfg: Self = serde_json::from_slice(text)?;
+        let n = cfg.allowed();
+        anyhow::ensure!(
+            n > 0,
+            "no worker machine has as little as {} GB",
+            cfg.largest_worker_gb
+        );
+        let grow =
+            |w: &[Size]| w[0].steps_memory_mb < w[1].steps_memory_mb && w[0].cpus <= w[1].cpus;
+        anyhow::ensure!(
+            cfg.sizes.windows(2).all(grow),
+            "the sizes of worker machine do not go from small to large"
+        );
+        Ok(cfg)
+    }
+
+    /// How many of the sizes may start.
+    fn allowed(&self) -> usize {
+        self.sizes
+            .iter()
+            .take_while(|s| s.memory_gb <= self.largest_worker_gb)
+            .count()
+    }
+
+    /// Which of the sizes allowed a machine counts as. One launched without
+    /// a size, or before the sizes changed, is at least as large.
+    fn size_of(&self, m: &Machine) -> usize {
+        let has = m.steps_memory_mb.unwrap_or(0);
+        let up_to = &self.sizes[..self.allowed()];
+        up_to
+            .iter()
+            .rposition(|s| s.steps_memory_mb <= has)
+            .unwrap_or(0)
+    }
+}
+
 /// A machine that is starting or running.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Machine {
@@ -97,6 +147,8 @@ struct Machine {
     launched: i64,
     /// None for one launched by hand without a version.
     version: Option<String>,
+    /// What steps get of its memory, as its size said when it was launched.
+    steps_memory_mb: Option<u64>,
     /// Takes no more steps and only finishes those it has: past its day (the
     /// cloud's list says so), or its worker left early, as after faults of
     /// the machine (the database says so).
@@ -115,8 +167,15 @@ struct Launched {
 trait Machines {
     /// The pool's machines that are starting or running.
     async fn list(&self) -> Result<Vec<Machine>>;
-    /// Launches up to `count` machines whose workers run `version`.
-    async fn launch(&self, count: u64, version: Option<&str>) -> Result<Launched>;
+    /// Launches up to `count` machines of this size whose workers run
+    /// `version`. `smaller` is the next smaller size.
+    async fn launch(
+        &self,
+        count: u64,
+        version: Option<&str>,
+        size: &Size,
+        smaller: Option<&Size>,
+    ) -> Result<Launched>;
     async fn end(&self, ids: &[String]) -> Result<()>;
     /// How a person sees why a machine that is gone did not start elrio.
     fn how_to_see_why(&self) -> &'static str;
@@ -266,39 +325,102 @@ fn to_launch(launched: &[Machine], version: Option<&str>, want: u64, max: u64) -
     want.saturating_sub(have).min(room)
 }
 
-/// How many workers to grow to.
-#[derive(Debug, Clone, Copy)]
+/// What workers are needed for.
+#[derive(Debug, Clone)]
 enum Want {
-    /// As many as run steps that ask for this many CPUs, those already
-    /// running included.
+    /// Steps that ask for this, those already running included.
+    Steps(Vec<Asked>),
+    /// Steps that ask for this many CPUs, and nothing else is known of them.
     Cpus(u64),
-    /// This many, asked for by hand.
+    /// Nothing that is known: this many of the smallest, asked for by hand.
     Workers(u64),
 }
 
-/// The machines left after a look, and what those that are leaving still run.
+/// The machines left after a look.
+#[derive(Default)]
 struct Swept {
     launched: Vec<Machine>,
-    /// By machine, the CPUs that its steps ask for.
-    leaving: BTreeMap<String, u64>,
+    /// By machine that is leaving, what the steps that it still runs ask for.
+    leaving: BTreeMap<String, Vec<Asked>>,
+    /// By machine that can be asked to make room, the CPUs of its steps.
+    busy: BTreeMap<String, u64>,
+    /// Those that were asked, and have yet to leave.
+    making_room: BTreeSet<String>,
 }
 
 impl Swept {
-    /// The CPUs for which machines that take steps are needed, of the `cpus`
-    /// that all steps of `version` ask for: what a leaving machine runs needs
-    /// no other.
-    fn to_place(&self, cpus: u64, version: Option<&str>) -> u64 {
+    /// The steps for which machines that take steps are needed, of all those
+    /// of `version`: what a leaving machine runs needs no other.
+    fn to_place(&self, want: &Want, version: Option<&str>) -> Vec<Asked> {
         let of = |m: &&Machine| m.version.as_deref() == version;
         let there = self.launched.iter().filter(of);
-        let there: u64 = there.filter_map(|m| self.leaving.get(&m.id)).sum();
-        cpus.saturating_sub(there)
+        let there = there.filter_map(|m| self.leaving.get(&m.id));
+        let there: Vec<Asked> = there.flatten().copied().collect();
+        match want {
+            Want::Steps(steps) => sizes::without(steps.clone(), &there),
+            Want::Cpus(cpus) => {
+                let there: u64 = there.iter().map(Asked::all_cpus).sum();
+                vec![Asked {
+                    cpus: 1,
+                    memory_mb: 0,
+                    queued: cpus.saturating_sub(there),
+                    running: 0,
+                }]
+            }
+            Want::Workers(_) => Vec::new(),
+        }
     }
-}
 
-/// Workers needed to run what is waiting, within the limit.
-fn wanted(cpus: u64, cfg: &Config) -> u64 {
-    cpus.div_ceil(cfg.cpus_per_worker.max(1))
-        .min(cfg.max_workers)
+    fn takes_steps(&self, m: &Machine) -> bool {
+        !m.finishing && !self.making_room.contains(&m.id)
+    }
+
+    /// What to launch, and what has to make room.
+    fn plan(&self, cfg: &Config, want: &Want, version: Option<&str>) -> Plan {
+        let up_to = &cfg.sizes[..cfg.allowed()];
+        if let Want::Workers(n) = want {
+            let mut launch = vec![0; up_to.len()];
+            launch[0] = to_launch(&self.launched, version, *n, cfg.max_workers);
+            return Plan {
+                launch,
+                make_room: vec![0; up_to.len()],
+                too_large: None,
+            };
+        }
+        let mut have = vec![0; up_to.len()];
+        let mut coming = 0;
+        for m in &self.launched {
+            if !self.takes_steps(m) {
+                coming += 1;
+            } else if m.version.as_deref() == version {
+                have[cfg.size_of(m)] += 1;
+            }
+        }
+        let free = cfg.max_workers.saturating_sub(self.launched.len() as u64);
+        let places = Places { free, coming };
+        sizes::plan(up_to, &self.to_place(want, version), &have, places)
+    }
+
+    /// The machines that make room: of each size so many, those first whose
+    /// steps are the least.
+    fn which(&self, cfg: &Config, make_room: &[u64], version: Option<&str>) -> Vec<String> {
+        let mut which = Vec::new();
+        for (i, n) in make_room.iter().enumerate() {
+            let of = |m: &&Machine| {
+                m.version.as_deref() == version && self.takes_steps(m) && cfg.size_of(m) == i
+            };
+            let mut can: Vec<(u64, &str)> = self
+                .launched
+                .iter()
+                .filter(of)
+                .filter_map(|m| Some((*self.busy.get(&m.id)?, m.id.as_str())))
+                .collect();
+            can.sort_unstable();
+            let n = usize::try_from(*n).unwrap_or(usize::MAX);
+            which.extend(can.into_iter().take(n).map(|(_, id)| id.to_owned()));
+        }
+        which
+    }
 }
 
 /// The machines past their time.
@@ -394,7 +516,7 @@ impl<M: Machines> Pool<M> {
         let old = too_old(&launched, now(), &self.cfg);
         self.end(&old, "past their time").await?;
         launched.retain(|m| !old.contains(&m.id));
-        let mut leaving = BTreeMap::new();
+        let mut swept = Swept::default();
         // Asked only now: a worker may have started while this waited for its
         // turn, or for the cloud.
         if let Some(seen) = self.seen().await {
@@ -406,9 +528,14 @@ impl<M: Machines> Pool<M> {
             self.end(&never, "elrio does not run on them").await?;
             launched.retain(|m| !never.contains(&m.id));
             for m in &mut launched {
-                m.finishing |= seen.leaving.contains_key(&m.id);
+                // One that has left and whose machine is still there takes
+                // no steps either.
+                let left = after.worked.contains(&m.id) && !seen.at_work.contains(&m.id);
+                m.finishing |= left || seen.leaving.contains_key(&m.id);
             }
-            leaving = seen.leaving;
+            swept.leaving = seen.leaving;
+            swept.busy = seen.busy;
+            swept.making_room = seen.making_room;
             *starts = after;
             self.keep(starts)?;
         } else if !starts.missing.is_empty() {
@@ -417,7 +544,8 @@ impl<M: Machines> Pool<M> {
             starts.missing.clear();
             self.keep(starts)?;
         }
-        Ok(Swept { launched, leaving })
+        swept.launched = launched;
+        Ok(swept)
     }
 
     /// Launches what is missing of the workers wanted; why no machine is at
@@ -427,47 +555,75 @@ impl<M: Machines> Pool<M> {
         let _turn = self.turn().await?;
         let mut starts = self.starts();
         let swept = self.sweep(&mut starts).await?;
-        let want = match want {
-            Want::Cpus(cpus) => wanted(swept.to_place(cpus, version), &self.cfg),
-            Want::Workers(n) => n.min(self.cfg.max_workers),
-        };
-        let launched = swept.launched;
+        let plan = swept.plan(&self.cfg, &want, version);
         if by_hand {
             starts.failed.retain(|f| f.version.as_deref() != version);
         }
         let failed = starts.problem(version, self.machines.how_to_see_why());
-        let n = to_launch(&launched, version, want, self.cfg.max_workers);
-        let n = starts.allowed(version, &launched, n, now());
-        if n == 0 {
-            return Ok(failed);
+        let too_large = plan.too_large.map(|a| {
+            let (all, allowed) = (&self.cfg.sizes, self.cfg.allowed());
+            let why = sizes::no_machine(a.cpus, a.memory_mb, all, allowed);
+            format!("A step {why}. It waits until then.")
+        });
+        let go = swept.which(&self.cfg, &plan.make_room, version);
+        if !go.is_empty() {
+            let machines = engine::machines::Machines::connect(&self.db).await?;
+            machines.make_room(&go).await?;
+            let go = go.join(" ");
+            eprintln!("elrio pool: {go} finish their steps and make room for larger machines");
         }
-        eprintln!(
-            "elrio pool: {} workers, want {want} of {}",
-            launched.len(),
-            version.unwrap_or("any version")
-        );
-        let got = self.machines.launch(n, version).await?;
-        eprintln!(
-            "elrio pool: launched {} of {n}: {}",
-            got.ids.len(),
-            got.ids.join(" ")
-        );
-        if failed.is_some() || by_hand {
+
+        let mut ids = Vec::new();
+        let mut none = None;
+        // The largest first: only it can run what it is for.
+        for (i, n) in plan.launch.iter().enumerate().rev() {
+            // Those on which these steps could run instead.
+            let serve = |m: &&Machine| self.cfg.size_of(m) >= i;
+            let serving: Vec<Machine> = swept.launched.iter().filter(serve).cloned().collect();
+            let n = starts.allowed(version, &serving, *n, now());
+            if n == 0 {
+                continue;
+            }
+            let size = &self.cfg.sizes[i];
+            eprintln!(
+                "elrio pool: {} workers, {n} more with {} GB for {}",
+                swept.launched.len(),
+                size.memory_gb,
+                version.unwrap_or("any version")
+            );
+            let smaller = i.checked_sub(1).map(|i| &self.cfg.sizes[i]);
+            let got = self.machines.launch(n, version, size, smaller).await?;
+            eprintln!(
+                "elrio pool: launched {} of {n}: {}",
+                got.ids.len(),
+                got.ids.join(" ")
+            );
+            let at_work = |m: &Machine| m.version.as_deref() == version && swept.takes_steps(m);
+            if !serving.iter().any(at_work) {
+                none = none.or(got.problem);
+            }
+            ids.extend(got.ids);
+            // After failed starts, one machine is tried, not one of each size.
+            if starts.gave_up(version) {
+                break;
+            }
+        }
+        if !ids.is_empty() && (failed.is_some() || by_hand) {
             if failed.is_some() {
-                if starts.gave_up(version) && !got.ids.is_empty() {
+                if starts.gave_up(version) {
                     let version = version.unwrap_or_default().to_owned();
                     starts.tried.insert(version, now());
                 }
-                starts.replacements.extend(got.ids.iter().cloned());
+                starts.replacements.extend(ids.iter().cloned());
             }
             self.keep(&starts)?;
         }
-        self.wait_until_listed(&got.ids).await;
-        Ok(match launched.is_empty() {
-            // Nothing can start at all: that is what to say first.
-            true => got.problem.or(failed),
-            false => failed,
-        })
+        if !ids.is_empty() {
+            self.wait_until_listed(&ids).await;
+        }
+        // What nothing but a person can change is said first, then that steps
+        // have no machine at all.
+        Ok(too_large.or(none).or(failed))
     }
 
     /// Waits for the cloud to list the machines it has just launched, so that
@@ -485,8 +641,8 @@ impl<M: Machines> Pool<M> {
     }
 
     /// The scale hook, which keeps why no worker can start for `elrio serve`.
-    async fn scale(&self, cpus: u64, version: Option<&str>) -> Result<()> {
-        let got = self.grow_to(Want::Cpus(cpus), version).await;
+    async fn scale(&self, want: Want, version: Option<&str>) -> Result<()> {
+        let got = self.grow_to(want, version).await;
         let problem = match &got {
             Ok(problem) => problem.clone(),
             Err(e) => Some(format!(
@@ -509,15 +665,31 @@ fn open(path: &Path, db: &str) -> Result<Pool<aws::Ec2>> {
             path.display()
         )
     })?;
-    let cfg: Config = serde_json::from_slice(&text)
+    let cfg = Config::read(&text)
         .with_context(|| format!("{} is not the worker pool's settings", path.display()))?;
-    let machines = aws::Ec2::new(cfg.aws.clone(), cfg.cpus_per_worker, cfg.max_workers)?;
+    let most = cfg.sizes[cfg.allowed() - 1].cpus;
+    let machines = aws::Ec2::new(cfg.aws.clone(), u64::from(most) * cfg.max_workers)?;
     Ok(Pool {
         cfg,
         machines,
         dir: crate::machine::run_dir(),
         db: db.to_owned(),
     })
+}
+
+/// Steps of `lock` that fit no worker machine that this install may start, in
+/// words, each with what to do about it. None where machines are not ours to
+/// choose, as without a pool.
+pub fn too_large(lock: &Lockfile) -> Result<Vec<String>> {
+    let path = config_path();
+    let text = match std::fs::read(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+    };
+    let cfg = Config::read(&text)
+        .with_context(|| format!("{} is not the worker pool's settings", path.display()))?;
+    Ok(sizes::too_large(lock, &cfg.sizes, cfg.allowed()))
 }
 
 /// `elrio pool`.
@@ -539,8 +711,19 @@ pub async fn command(db: &str, action: &PoolAction) -> Result<ExitCode> {
         }
     };
     match action {
-        PoolAction::Scale { cpus, version } => {
-            pool.scale(*cpus, of(version).as_deref()).await?;
+        PoolAction::Scale {
+            cpus,
+            steps,
+            version,
+        } => {
+            let want = match steps.as_deref().filter(|s| !s.is_empty()) {
+                Some(s) => Want::Steps(
+                    serde_json::from_str(s)
+                        .context("ELRIO_OUTSTANDING_STEPS is not a list of steps")?,
+                ),
+                None => Want::Cpus(*cpus),
+            };
+            pool.scale(want, of(version).as_deref()).await?;
         }
         PoolAction::Set { workers: 0, .. } => {
             let _turn = pool.turn().await?;
@@ -563,9 +746,10 @@ pub async fn command(db: &str, action: &PoolAction) -> Result<ExitCode> {
             for m in pool.machines.list().await? {
                 let since = aws_sdk_ssm::primitives::DateTime::from_secs(m.launched);
                 outln!(
-                    "{} {since} {} {}",
+                    "{} {since} {} {} GB {}",
                     m.id,
                     m.version.as_deref().unwrap_or("-"),
+                    pool.cfg.sizes[pool.cfg.size_of(&m)].memory_gb,
                     if m.finishing { "finishing" } else { "" }
                 )?;
             }
@@ -609,13 +793,18 @@ mod tests {
     fn cfg(json: serde_json::Value) -> Config {
         let mut all = serde_json::json!({
             "pool": "elrio", "region": "eu-west-1", "launch_template_id": "lt-123",
-            "subnets": ["subnet-a", "subnet-b"], "instance_types": ["m6i.2xlarge", "m6a.2xlarge"],
-            "cpus_per_worker": 8, "max_workers": 4, "max_age_hours": 24, "max_busy_hours": 72,
+            "subnets": ["subnet-a", "subnet-b"], "largest_worker_gb": 64,
+            "sizes": [
+                { "memory_gb": 32, "cpus": 8, "steps_memory_mb": 29000, "machine_types": ["m6i.2xlarge"] },
+                { "memory_gb": 64, "cpus": 8, "steps_memory_mb": 58000, "machine_types": ["r6i.2xlarge"] },
+                { "memory_gb": 128, "cpus": 16, "steps_memory_mb": 116000, "machine_types": ["r6i.4xlarge"] },
+            ],
+            "max_workers": 4, "max_age_hours": 24, "max_busy_hours": 72,
         });
         for (k, v) in json.as_object().unwrap() {
             all[k] = v.clone();
         }
-        serde_json::from_value(all).unwrap()
+        Config::read(all.to_string().as_bytes()).unwrap()
     }
 
     fn machine(id: &str, minutes: i64) -> Machine {
@@ -623,6 +812,7 @@ mod tests {
             id: id.into(),
             launched: NOW - minutes * 60,
             version: Some("0.1.12".into()),
+            steps_memory_mb: None,
             finishing: false,
         }
     }
@@ -648,11 +838,57 @@ mod tests {
         }
     }
 
+    fn sized(id: &str, steps_memory_mb: u64) -> Machine {
+        Machine {
+            steps_memory_mb: Some(steps_memory_mb),
+            ..machine(id, 1)
+        }
+    }
+
     #[test]
     fn the_workers_wanted_round_up_within_the_limit() {
+        let (cfg, swept) = (cfg(serde_json::json!({})), Swept::default());
+        let launch = |cpus| swept.plan(&cfg, &Want::Cpus(cpus), V).launch;
+        let got = [0, 1, 8, 9, 34].map(launch);
+        assert_eq!(got, [[0, 0], [1, 0], [1, 0], [2, 0], [4, 0]]);
+    }
+
+    #[test]
+    fn a_machine_counts_as_the_largest_size_that_it_has_and_that_is_allowed() {
         let cfg = cfg(serde_json::json!({}));
-        let got: Vec<u64> = [0, 1, 8, 9, 34].map(|cpus| wanted(cpus, &cfg)).into();
-        assert_eq!(got, [0, 1, 1, 2, 4]);
+        let of = |mb| cfg.size_of(&sized("i", mb));
+        // The last was launched before an admin lowered the limit.
+        let got = [29_000, 57_999, 58_000, 116_000].map(of);
+        assert_eq!(got, [0, 0, 1, 1]);
+        assert_eq!(cfg.size_of(&machine("by-hand", 1)), 0);
+    }
+
+    #[test]
+    fn the_machine_with_the_least_to_finish_makes_room_and_is_then_not_counted() {
+        let cfg = cfg(serde_json::json!({}));
+        let step = |cpus, memory_mb, queued| Asked {
+            cpus,
+            memory_mb,
+            queued,
+            running: 0,
+        };
+        let want = Want::Steps(vec![step(2, 1000, 50), step(4, 40_000, 1)]);
+        let mut swept = Swept {
+            launched: ["a", "b", "c", "new"].map(|id| sized(id, 29_000)).into(),
+            busy: [("a", 8), ("b", 2), ("c", 4)]
+                .map(|(id, cpus)| (id.to_owned(), cpus))
+                .into(),
+            ..Swept::default()
+        };
+        let plan = swept.plan(&cfg, &want, V);
+        assert_eq!((&plan.launch, &plan.make_room), (&vec![0, 0], &vec![1, 0]));
+        assert_eq!(swept.which(&cfg, &plan.make_room, V), ["b"]);
+        // Once asked, no other is, for as long as its steps take.
+        swept.making_room.insert("b".into());
+        assert_eq!(swept.plan(&cfg, &want, V).make_room, [0, 0]);
+        // It is gone: the larger one gets its place.
+        swept.launched.retain(|m| m.id != "b");
+        assert_eq!(swept.plan(&cfg, &want, V).launch, [0, 1]);
     }
 
     #[test]
@@ -673,16 +909,31 @@ mod tests {
 
     #[test]
     fn steps_on_leaving_machines_of_the_version_need_no_other() {
+        let one = |cpus| {
+            vec![Asked {
+                cpus,
+                memory_mb: 1000,
+                queued: 0,
+                running: 1,
+            }]
+        };
         let swept = Swept {
             launched: vec![finishing("leaves", 90), of("0.1.13", "other")],
             leaving: [("leaves", 4), ("other", 2), ("gone", 1)]
-                .map(|(id, cpus)| (id.to_owned(), cpus))
+                .map(|(id, cpus)| (id.to_owned(), one(cpus)))
                 .into(),
+            ..Swept::default()
+        };
+        let cpus = |want, version| -> u64 {
+            let placed = swept.to_place(&want, version);
+            placed.iter().map(Asked::all_cpus).sum()
         };
         // The steps of a machine that is gone will need another.
-        assert_eq!(swept.to_place(16, V), 12);
-        assert_eq!(swept.to_place(16, Some("0.1.13")), 14);
-        assert_eq!(swept.to_place(3, V), 0);
+        assert_eq!(cpus(Want::Cpus(16), V), 12);
+        assert_eq!(cpus(Want::Cpus(16), Some("0.1.13")), 14);
+        assert_eq!(cpus(Want::Cpus(3), V), 0);
+        let steps = [one(4), one(1)].concat();
+        assert_eq!(cpus(Want::Steps(steps), V), 1);
     }
 
     #[test]

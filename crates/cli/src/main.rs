@@ -202,6 +202,14 @@ enum Command {
         /// tracked).
         #[arg(long)]
         memory_gb: Option<f64>,
+        /// Leave a step that asks for more CPUs or memory than that to a
+        /// larger worker. Without this, such a step gets all of this one.
+        #[arg(long)]
+        only_what_fits: bool,
+        /// With --only-what-fits: what the next smaller workers have, as
+        /// CPUS:MB. A step that asks for more than that comes first here.
+        #[arg(long, requires = "only_what_fits", value_parser = commands::smaller_size)]
+        smaller_size: Option<(u32, u64)>,
         /// Exit after this many seconds with nothing to do.
         #[arg(long)]
         idle_exit: Option<u64>,

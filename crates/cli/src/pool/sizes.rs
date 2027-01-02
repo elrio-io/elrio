@@ -1,0 +1,332 @@
+//! The sizes of worker machine, and how many of each to have
+//! (ARCHITECTURE.md §14.3). The same on every cloud.
+
+use core_types::plan::Lockfile;
+use engine::queue::Asked;
+use serde::Deserialize;
+
+/// A size of worker machine.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Size {
+    /// What the cloud says it has, which is how people name it.
+    pub memory_gb: u64,
+    pub cpus: u32,
+    /// What steps get of it. A worker of this size takes only what fits that,
+    /// whatever its own machine measures, so that it and the pool agree.
+    pub steps_memory_mb: u64,
+    /// The cloud's names of machines like this.
+    pub machine_types: Vec<String>,
+}
+
+impl Size {
+    fn fits(&self, cpus: u32, memory_mb: u64) -> bool {
+        cpus <= self.cpus && memory_mb <= self.steps_memory_mb
+    }
+}
+
+/// What to do about the machines.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// How many to launch of each size.
+    pub launch: Vec<u64>,
+    /// How many of each size must make room for larger ones.
+    pub make_room: Vec<u64>,
+    /// Waiting steps that fit no size, if any.
+    pub too_large: Option<Asked>,
+}
+
+/// The places for machines, of which there are only so many.
+#[derive(Debug, Clone, Copy)]
+pub struct Places {
+    pub free: u64,
+    /// Those of machines that take no more steps.
+    pub coming: u64,
+}
+
+/// What the steps need of each of `sizes`, smallest first, given that `have`
+/// of each take steps already. Each step counts for the smallest size that
+/// fits it, and a size gets as many machines as its steps' CPUs fill. When
+/// there are too few places, the sizes take turns, the largest first, so that
+/// none goes without.
+pub fn plan(sizes: &[Size], asked: &[Asked], have: &[u64], places: Places) -> Plan {
+    let n = sizes.len();
+    let mut plan = Plan {
+        launch: vec![0; n],
+        make_room: vec![0; n],
+        too_large: None,
+    };
+    let (mut cpus, mut waits) = (vec![0; n], vec![false; n]);
+    for a in asked {
+        match sizes.iter().position(|s| s.fits(a.cpus, a.memory_mb)) {
+            Some(i) => {
+                cpus[i] += a.all_cpus();
+                waits[i] |= a.queued > 0;
+            }
+            None if a.queued > 0 => plan.too_large = Some(*a),
+            None => {}
+        }
+    }
+
+    // What larger machines have to spare serves smaller steps too, but a
+    // worker keeps it for the steps of its own size while any wait.
+    let (mut need, mut spare, mut waiting) = (vec![0; n], 0, false);
+    for i in (0..n).rev() {
+        let each = u64::from(sizes[i].cpus).max(1);
+        let left = cpus[i].saturating_sub(spare);
+        spare = spare.saturating_sub(cpus[i]);
+        need[i] = left.div_ceil(each);
+        waiting |= waits[i];
+        if waiting {
+            spare = 0;
+        } else {
+            spare += (have[i] * each).saturating_sub(left);
+        }
+    }
+
+    let all = have.iter().sum::<u64>() + places.free + places.coming;
+    let mut target = vec![0; n];
+    let mut given = 0;
+    while given < all {
+        let before = given;
+        for i in (0..n).rev() {
+            if target[i] < need[i] && given < all {
+                target[i] += 1;
+                given += 1;
+            }
+        }
+        if given == before {
+            break;
+        }
+    }
+
+    let Places {
+        mut free,
+        mut coming,
+    } = places;
+    for i in (0..n).rev() {
+        let missing = target[i].saturating_sub(have[i]);
+        plan.launch[i] = missing.min(free);
+        free -= plan.launch[i];
+        let mut short = missing - plan.launch[i];
+        let soon = short.min(coming);
+        coming -= soon;
+        short -= soon;
+        for j in 0..i {
+            let extra = have[j].saturating_sub(target[j] + plan.make_room[j]);
+            let go = extra.min(short);
+            plan.make_room[j] += go;
+            short -= go;
+        }
+    }
+    plan
+}
+
+/// Takes the running jobs in `leaving` off `asked`: a machine that is leaving
+/// finishes them, so they need no other.
+pub fn without(mut asked: Vec<Asked>, leaving: &[Asked]) -> Vec<Asked> {
+    for l in leaving {
+        let same = |a: &&mut Asked| (a.cpus, a.memory_mb) == (l.cpus, l.memory_mb);
+        if let Some(a) = asked.iter_mut().find(same) {
+            a.running = a.running.saturating_sub(l.running);
+        }
+    }
+    asked
+}
+
+fn gb(mb: u64) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let gb = mb as f64 / 1000.0;
+    format!("{:.1}", gb).trim_end_matches(".0").to_owned()
+}
+
+fn processors(n: u32) -> String {
+    format!("{n} processor{}", if n == 1 { "" } else { "s" })
+}
+
+/// That what asks for this fits no machine allowed, and what to do. `sizes`
+/// are all that there are, of which the first `allowed` may start.
+pub fn no_machine(cpus: u32, memory_mb: u64, sizes: &[Size], allowed: usize) -> String {
+    let asks = format!(
+        "asks for {} GB of memory and {}",
+        gb(memory_mb),
+        processors(cpus)
+    );
+    let largest = allowed.checked_sub(1).and_then(|i| sizes.get(i));
+    let Some(largest) = largest else {
+        return asks;
+    };
+    let larger = sizes[allowed..].iter().find(|s| s.fits(cpus, memory_mb));
+    let way_out = match larger {
+        Some(s) => format!(
+            "An admin can allow larger ones, which cost more: `elrio cloud upgrade --largest-worker-gb {}`",
+            s.memory_gb
+        ),
+        None => "elrio has none that is large enough, so the step has to ask for less".to_owned(),
+    };
+    format!(
+        "{asks}, but the largest worker machine allowed here has {} GB, of which steps get {}, and {}. {way_out}",
+        largest.memory_gb,
+        gb(largest.steps_memory_mb),
+        processors(largest.cpus)
+    )
+}
+
+/// What is said of each step of `lock` that fits no machine allowed.
+pub fn too_large(lock: &Lockfile, sizes: &[Size], allowed: usize) -> Vec<String> {
+    let mut steps = std::collections::BTreeMap::new();
+    for (id, _) in lock.envs() {
+        let Some(r) = lock.resources.get(&id) else {
+            continue;
+        };
+        if !sizes[..allowed].iter().any(|s| s.fits(r.cpus, r.memory_mb)) {
+            steps
+                .entry(id.base().to_owned())
+                .or_insert((r.cpus, r.memory_mb));
+        }
+    }
+    steps
+        .into_iter()
+        .map(|(step, (cpus, mb))| format!("{step} {}", no_machine(cpus, mb, sizes, allowed)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn size(memory_gb: u64, cpus: u32) -> Size {
+        Size {
+            memory_gb,
+            cpus,
+            steps_memory_mb: memory_gb / 32 * 29_000,
+            machine_types: vec![format!("m{memory_gb}")],
+        }
+    }
+
+    fn sizes() -> [Size; 3] {
+        [size(32, 8), size(64, 8), size(128, 16)]
+    }
+
+    fn asked(cpus: u32, gb: u64, queued: u64, running: u64) -> Asked {
+        Asked {
+            cpus,
+            memory_mb: gb * 1000,
+            queued,
+            running,
+        }
+    }
+
+    /// What is launched and what makes room, of a limit of `most` machines.
+    fn what(asked: &[Asked], have: [u64; 3], most: u64) -> ([u64; 3], [u64; 3]) {
+        let free = most - have.iter().sum::<u64>();
+        let p = plan(&sizes(), asked, &have, Places { free, coming: 0 });
+        (
+            p.launch.try_into().unwrap(),
+            p.make_room.try_into().unwrap(),
+        )
+    }
+
+    const NONE: [u64; 3] = [0; 3];
+
+    #[test]
+    fn each_step_counts_for_the_smallest_machine_that_fits_it() {
+        let steps = [asked(2, 4, 8, 0), asked(4, 40, 3, 0), asked(12, 8, 1, 0)];
+        // 16 CPUs, 12 CPUs that need 64 GB, and 12 that need 16 processors.
+        assert_eq!(what(&steps, NONE, 9), ([2, 2, 1], NONE));
+        // To the megabyte, as a worker of that size counts.
+        let edge = |mb| Asked {
+            memory_mb: mb,
+            ..asked(1, 0, 1, 0)
+        };
+        assert_eq!(what(&[edge(29_000)], NONE, 9).0, [1, 0, 0]);
+        assert_eq!(what(&[edge(29_001)], NONE, 9).0, [0, 1, 0]);
+        assert_eq!(what(&[], NONE, 9), (NONE, NONE));
+    }
+
+    #[test]
+    fn a_larger_machine_with_room_serves_small_steps_unless_large_ones_wait() {
+        let small = asked(2, 4, 4, 0);
+        assert_eq!(what(&[small], [0, 1, 0], 9).0, NONE);
+        assert_eq!(
+            what(&[small, asked(4, 40, 0, 1)], [0, 1, 0], 9).0,
+            [1, 0, 0]
+        );
+        assert_eq!(
+            what(&[asked(2, 4, 2, 0), asked(4, 40, 0, 1)], [0, 1, 0], 9).0,
+            NONE
+        );
+        assert_eq!(
+            what(&[asked(2, 4, 2, 0), asked(4, 40, 1, 0)], [0, 1, 0], 9).0,
+            [1, 0, 0]
+        );
+    }
+
+    #[test]
+    fn small_machines_make_room_for_a_step_that_needs_a_larger_one() {
+        let many = asked(2, 4, 100, 16);
+        assert_eq!(
+            what(&[many, asked(4, 40, 1, 0)], [4, 0, 0], 4),
+            (NONE, [1, 0, 0])
+        );
+        // The sizes share the places evenly, for as long as both have steps.
+        assert_eq!(
+            what(&[many, asked(8, 40, 9, 0)], [4, 0, 0], 4),
+            (NONE, [2, 0, 0])
+        );
+        assert_eq!(
+            what(&[many, asked(8, 40, 9, 1)], [2, 2, 0], 4),
+            (NONE, NONE)
+        );
+        // With one place, the larger machine gets it: it can run all steps.
+        assert_eq!(
+            what(&[many, asked(8, 40, 1, 0)], [1, 0, 0], 1),
+            (NONE, [1, 0, 0])
+        );
+        // And never the other way round.
+        assert_eq!(what(&[many], [0, 4, 0], 4), (NONE, NONE));
+    }
+
+    #[test]
+    fn a_place_that_is_coming_free_is_waited_for() {
+        let steps = [asked(2, 4, 100, 0), asked(8, 40, 1, 0)];
+        let coming = Places { free: 0, coming: 1 };
+        let p = plan(&sizes(), &steps, &[3, 0, 0], coming);
+        assert_eq!((p.launch, p.make_room), (vec![0; 3], vec![0; 3]));
+        // Nor does a small machine take it, should AWS have no large one.
+        let free = Places { free: 1, coming: 0 };
+        assert_eq!(plan(&sizes(), &steps, &[3, 0, 0], free).launch, [0, 1, 0]);
+    }
+
+    #[test]
+    fn a_step_larger_than_any_machine_is_named_and_starts_none() {
+        let huge = asked(4, 200, 1, 0);
+        let places = Places { free: 4, coming: 0 };
+        let p = plan(&sizes(), &[huge, asked(1, 1, 1, 0)], &[0; 3], places);
+        assert_eq!((p.launch, p.too_large), (vec![1, 0, 0], Some(huge)));
+    }
+
+    #[test]
+    fn a_step_that_fits_no_machine_is_told_what_to_change() {
+        let all = [size(32, 8), size(64, 8), size(128, 16), size(256, 32)];
+        let said = no_machine(4, 200_000, &all, 3);
+        for part in [
+            "200 GB",
+            "128 GB, of which steps get 116",
+            "--largest-worker-gb 256",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(no_machine(64, 1_500, &all, 3).contains("1.5 GB of memory and 64 processors"));
+        assert!(no_machine(64, 1_500, &all, 3).contains("ask for less"));
+    }
+
+    #[test]
+    fn what_a_leaving_machine_runs_needs_no_other() {
+        let all = vec![asked(2, 4, 3, 2), asked(4, 40, 0, 1)];
+        let left = without(
+            all,
+            &[asked(2, 4, 0, 1), asked(4, 40, 0, 1), asked(1, 1, 0, 1)],
+        );
+        assert_eq!(left, [asked(2, 4, 3, 1), asked(4, 40, 0, 0)]);
+    }
+}

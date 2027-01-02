@@ -32,6 +32,8 @@ struct Account {
     listed_after: Duration,
     /// Go on listing machines that were ended, as AWS may for a moment.
     lists_ended: bool,
+    /// A type of machine of which AWS has none to spare.
+    has_no: Option<&'static str>,
 }
 
 /// A stand-in for EC2.
@@ -76,6 +78,10 @@ fn answer(a: &mut Account, auth: String, p: BTreeMap<String, String>) -> (u16, S
                 })
                 .collect();
             format!("<reservationSet>{items}</reservationSet>")
+        }
+        "CreateFleet" if a.has_no.is_some_and(|t| p["LaunchTemplateConfigs.1.Overrides.1.InstanceType"] == t) => {
+            "<fleetId>fleet-1</fleetId><errorSet><item><errorCode>InsufficientInstanceCapacity</errorCode>\
+             <errorMessage>none</errorMessage></item></errorSet><fleetInstanceSet/>".to_owned()
         }
         "CreateFleet" => {
             let n: usize = p["TargetCapacitySpecification.TotalTargetCapacity"]
@@ -188,8 +194,14 @@ impl Install {
         // As lib/elrio-stack.ts writes it.
         let pool = json!({
             "pool": "elrio", "region": "eu-west-1", "launch_template_id": "lt-123",
-            "subnets": ["subnet-a", "subnet-b"], "instance_types": ["m6i.2xlarge", "m6a.2xlarge"],
-            "cpus_per_worker": 8, "max_age_hours": 24, "max_busy_hours": 72, "max_workers": 4,
+            "subnets": ["subnet-a", "subnet-b"], "largest_worker_gb": 128,
+            "sizes": [
+                { "memory_gb": 32, "cpus": 8, "steps_memory_mb": 29000, "machine_types": ["m6i.2xlarge", "m6a.2xlarge"] },
+                { "memory_gb": 64, "cpus": 8, "steps_memory_mb": 58000, "machine_types": ["r6i.2xlarge"] },
+                { "memory_gb": 128, "cpus": 16, "steps_memory_mb": 116000, "machine_types": ["r6i.4xlarge"] },
+                { "memory_gb": 256, "cpus": 32, "steps_memory_mb": 232000, "machine_types": ["r6i.8xlarge"] },
+            ],
+            "max_age_hours": 24, "max_busy_hours": 72, "max_workers": 4,
             // The tests' database may only just have started.
             "database_settled_seconds": 0,
         });
@@ -863,4 +875,109 @@ fn the_pools_old_name_still_works() {
     assert!(run(&["list"]).starts_with("i-0 "));
     run(&["set", "0"]);
     assert!(on.ec2.running().is_empty());
+}
+
+/// Steps that ask for `cpus` and `memory_mb`: so many wait, and so many run.
+fn steps(asked: &[(u32, u64, u64, u64)]) -> String {
+    let all: Vec<Value> = asked
+        .iter()
+        .map(|(cpus, memory_mb, queued, running)| {
+            json!({ "cpus": cpus, "memory_mb": memory_mb, "queued": queued, "running": running })
+        })
+        .collect();
+    json!(all).to_string()
+}
+
+impl Install {
+    fn scale_steps(&self, asked: &[(u32, u64, u64, u64)]) -> Value {
+        ok(&self
+            .hook(0)
+            .env("ELRIO_OUTSTANDING_STEPS", steps(asked))
+            .output()
+            .unwrap());
+        self.status("0.1.12")
+    }
+
+    /// The types of machine in each launch so far.
+    fn types(&self) -> Vec<String> {
+        let first = "LaunchTemplateConfigs.1.Overrides.1.InstanceType";
+        let calls = self.ec2.calls("CreateFleet");
+        calls.iter().map(|c| c[first].clone()).collect()
+    }
+}
+
+#[test]
+fn a_step_that_needs_more_memory_gets_a_larger_machine_and_small_ones_do_not() {
+    let on = Install::new();
+    let said = on.scale_steps(&[(2, 4_000, 4, 0), (4, 40_000, 1, 0)]);
+    assert_eq!(said, Value::Null);
+    assert_eq!(on.types(), ["r6i.2xlarge", "m6i.2xlarge"]);
+    // What their workers read when they start.
+    let launched = on.ec2.account.lock().unwrap().machines.clone();
+    assert_eq!(launched[0].tags["elrio-steps-memory-mb"], "58000");
+    assert_eq!(launched[0].tags["elrio-smaller-size"], "8:29000");
+    assert_eq!(launched[1].tags["elrio-steps-memory-mb"], "29000");
+    assert!(!launched[1].tags.contains_key("elrio-smaller-size"));
+    // They are enough.
+    on.scale_steps(&[(2, 4_000, 4, 0), (4, 40_000, 2, 0)]);
+    assert_eq!(on.ec2.running(), ["i-0", "i-1"]);
+}
+
+#[test]
+fn a_step_larger_than_an_admin_allows_waits_and_says_so() {
+    let on = Install::new();
+    let said = on.scale_steps(&[(4, 200_000, 1, 0), (1, 1_000, 1, 0)]);
+    let said = said.as_str().unwrap();
+    for part in ["200 GB of memory", "128 GB", "--largest-worker-gb 256"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert_eq!(on.types(), ["m6i.2xlarge"], "the other steps go on");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_machine_makes_room_for_a_larger_one_when_all_places_are_taken() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    let small = (2, 4_000, 100, 0);
+    on.scale_steps(&[small]);
+    assert_eq!(on.ec2.running().len(), 4);
+    for i in 0..4 {
+        let worker = format!("i-{i}");
+        assert!(!queue.touch_sized(&worker, Some((8, 29_000))).await.unwrap());
+    }
+    let client = works_on(&on, "i-0", 4).await;
+    for id in ["i-1", "i-3"] {
+        let more = "INSERT INTO elrio_tasks (queue, run_id, attempt, task_hash, step, spec, state, worker, cpus, version, lease_expires)
+                    VALUES ('default', 'r', $1, 'h', 's', '{}', 'claimed', $1, 6, '0.1.12', now() + interval '1 hour')";
+        client.execute(more, &[&id]).await.unwrap();
+    }
+    let asked = [small, (4, 40_000, 1, 0)];
+    on.scale_steps(&asked);
+    on.scale_steps(&asked);
+    // The idle one, and only that.
+    for i in 0..4 {
+        let worker = format!("i-{i}");
+        let leaves = queue.touch_sized(&worker, Some((8, 29_000))).await.unwrap();
+        assert_eq!(leaves, i == 2, "{worker}");
+    }
+    assert_eq!(on.ec2.running().len(), 4, "never more than the limit");
+    // It signs off, and its machine is still there for a moment.
+    queue.sign_off("i-2").await.unwrap();
+    on.scale_steps(&asked);
+    assert_eq!(on.types().len(), 1);
+    on.ec2.account.lock().unwrap().machines[2].running = false;
+    on.scale_steps(&asked);
+    assert_eq!(on.types(), ["m6i.2xlarge", "r6i.2xlarge"]);
+    assert!(!queue.touch_sized("i-0", Some((8, 29_000))).await.unwrap());
+}
+
+#[test]
+fn steps_that_need_a_machine_that_aws_does_not_have_say_so_while_others_run() {
+    let on = Install::new();
+    on.scale_steps(&[(2, 4_000, 1, 0)]);
+    on.ec2.account.lock().unwrap().has_no = Some("r6i.2xlarge");
+    let said = on.scale_steps(&[(2, 4_000, 1, 0), (4, 40_000, 1, 0)]);
+    let said = said.as_str().unwrap();
+    assert!(said.contains("no spare machine with 64 GB"), "{said}");
+    assert_eq!(on.ec2.running(), ["i-0"]);
 }

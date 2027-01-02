@@ -136,6 +136,7 @@ async fn run_with_limit(placement: Placement, limit: Option<u64>) -> Outcome {
             poll: Duration::from_millis(50),
             idle_exit: None,
             placement,
+            takes: engine::queue::Takes::Any,
             cloud: None,
         };
         handles.push(tokio::spawn(run_worker(engine, queue, cfg, stop.clone())));
@@ -264,6 +265,7 @@ async fn a_step_goes_to_the_machine_that_holds_its_index_in_a_later_run() {
             placement: Placement::Affinity {
                 delay: AFFINITY_DELAY,
             },
+            takes: engine::queue::Takes::Any,
             cloud: None,
         };
         handles.push(tokio::spawn(run_worker(engine, queue, cfg, stop.clone())));

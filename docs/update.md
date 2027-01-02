@@ -15,6 +15,16 @@ and updating them fixes it.
 If you run your own Postgres, elrio stops after an update and asks you to run
 `elrio db migrate`. With any other setup it updates the database by itself.
 
+## From 0.5.0 or older to a newer version
+
+**On AWS, a step can now get a larger worker machine, which costs more.** Until now every worker
+had 32 GB of memory, and a step that asked for more ran there anyway, alone. Now it gets a machine
+with 64 or 128 GB, for up to about $0.50 an hour. A step that asks for more than 116 GB or 16
+processors is refused before its run starts. To change the limit, add `--largest-worker-gb` to the
+upgrade: 32 starts no larger machines than before, and 256 allows more. [Choose the largest worker
+machine](look-after-aws.md#choose-the-largest-worker-machine) has the sizes. Update elrio on your
+own computer first, because an older one doesn't know this setting.
+
 ## From 0.4.0 or older to a newer version
 
 **Before you upgrade AWS, update elrio on your own computer.** With 0.4.0 the upgrade itself goes

@@ -286,6 +286,7 @@ fn worker(
             poll: Duration::from_millis(100),
             idle_exit: None,
             placement: engine::queue::Placement::Fifo,
+            takes: engine::queue::Takes::Any,
             cloud: None,
         };
         engine::worker::run_worker(eng, queue, cfg, stop).await

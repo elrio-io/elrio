@@ -65,6 +65,9 @@ A step gets 1 CPU and 1,024 MB of memory unless you ask for more:
 "resources": { "cpus": 4, "memory_mb": 16000 }
 ```
 
+On AWS, elrio starts [a machine that is large
+enough](look-after-aws.md#choose-the-largest-worker-machine) for it.
+
 A step that uses more memory than that is stopped. To see how much a step really used, open
 it on the run's page.
 
