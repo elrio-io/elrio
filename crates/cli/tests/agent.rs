@@ -2253,11 +2253,24 @@ fn a_step_that_fits_no_worker_machine_allowed_is_refused_before_the_run() {
         "--scale-cmd",
         "true",
     ];
-    let out = sb
+    let mut child = sb
         .cmd(&run)
         .env("ELRIO_POOL_CONFIG", &pool)
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
+    // Without the check it would wait for a worker forever.
+    let until = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > until {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the run started, though no machine can run its step");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success() && err.contains("align asks for 100 GB"),

@@ -271,9 +271,13 @@ impl Install {
 
     /// Lets this many minutes pass for the machines the pool has missed.
     fn wait(&self, minutes: i64) {
+        self.passes("missing", minutes);
+    }
+
+    fn passes(&self, of: &str, minutes: i64) {
         let path = self.path("run/pool-starts.json");
         let mut starts: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        for since in starts["missing"].as_object_mut().unwrap().values_mut() {
+        for since in starts[of].as_object_mut().unwrap().values_mut() {
             *since = json!(since.as_i64().unwrap() - minutes * 60);
         }
         std::fs::write(path, starts.to_string()).unwrap();
@@ -919,7 +923,7 @@ fn a_step_that_needs_more_memory_gets_a_larger_machine_and_small_ones_do_not() {
     assert_eq!(launched[1].tags["elrio-steps-memory-mb"], "29000");
     assert!(!launched[1].tags.contains_key("elrio-smaller-size"));
     // They are enough.
-    on.scale_steps(&[(2, 4_000, 4, 0), (4, 40_000, 2, 0)]);
+    on.scale_steps(&[(2, 4_000, 3, 1), (4, 40_000, 0, 1)]);
     assert_eq!(on.ec2.running(), ["i-0", "i-1"]);
 }
 
@@ -969,6 +973,107 @@ async fn a_small_machine_makes_room_for_a_larger_one_when_all_places_are_taken()
     on.scale_steps(&asked);
     assert_eq!(on.types(), ["m6i.2xlarge", "r6i.2xlarge"]);
     assert!(!queue.touch_sized("i-0", Some((8, 29_000))).await.unwrap());
+}
+
+/// Puts `n` running steps that ask for this on the machine.
+async fn runs(client: &tokio_postgres::Client, id: &str, n: i32, asks: (i32, i64)) {
+    let step = "INSERT INTO elrio_tasks (queue, run_id, attempt, task_hash, step, spec, state, worker, cpus, memory_mb, version, lease_expires)
+                SELECT 'default', 'r', $1 || '-' || i, 'h', 's', '{}', 'claimed', $1, $2, $3, '0.1.12', now() + interval '1 hour'
+                FROM generate_series(1, $4) i";
+    client
+        .execute(step, &[&id, &asks.0, &asks.1, &n])
+        .await
+        .unwrap();
+}
+
+async fn client(on: &Install) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(&on.db, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_step_gets_a_machine_while_small_ones_fill_the_only_large_one() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale_steps(&[(4, 40_000, 1, 0)]);
+    queue.touch_sized("i-0", Some((8, 58_000))).await.unwrap();
+    // Its large step is done, and small ones took its place.
+    runs(&client(&on).await, "i-0", 4, (2, 4_000)).await;
+    on.scale_steps(&[(2, 4_000, 0, 4)]);
+    assert_eq!(on.types(), ["r6i.2xlarge"], "they need no other machine");
+    on.scale_steps(&[(2, 4_000, 0, 4), (4, 40_000, 1, 0)]);
+    assert_eq!(on.types(), ["r6i.2xlarge", "r6i.2xlarge"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_small_machine_makes_room_while_small_steps_fill_the_only_large_one() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    on.scale_steps(&[(4, 40_000, 1, 0)]);
+    on.scale_steps(&[(2, 4_000, 100, 0), (4, 40_000, 1, 0)]);
+    assert_eq!(on.ec2.running().len(), 4);
+    let size = |i| (8, if i == 0 { 58_000 } else { 29_000 });
+    let client = client(&on).await;
+    for i in 0..4 {
+        let id = format!("i-{i}");
+        queue.touch_sized(&id, Some(size(i))).await.unwrap();
+        runs(&client, &id, 4, (2, 4_000)).await;
+    }
+    on.scale_steps(&[(2, 4_000, 84, 16), (4, 40_000, 1, 0)]);
+    let mut asked = 0;
+    for i in 0..4 {
+        let id = format!("i-{i}");
+        asked += u8::from(queue.touch_sized(&id, Some(size(i))).await.unwrap());
+    }
+    assert_eq!(asked, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_step_does_not_wait_for_a_machine_that_may_take_days_to_finish() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    let steps = [(2, 4_000, 88, 12), (4, 40_000, 1, 0)];
+    on.scale_steps(&[(2, 4_000, 100, 0)]);
+    let client = client(&on).await;
+    for i in 0..4 {
+        let id = format!("i-{i}");
+        queue.touch_sized(&id, Some((8, 29_000))).await.unwrap();
+        runs(&client, &id, if i == 1 { 2 } else { 4 }, (2, 4_000)).await;
+    }
+    // It is past its day.
+    let finishing = ("elrio-finishing".to_owned(), "true".to_owned());
+    on.ec2.account.lock().unwrap().machines[0]
+        .tags
+        .extend([finishing]);
+    let asked = async || {
+        let mut asked = Vec::new();
+        for i in 1..4 {
+            let id = format!("i-{i}");
+            // One that was asked has signed off.
+            let gone = "SELECT 1 FROM elrio_workers WHERE worker = $1";
+            if client.query_opt(gone, &[&id]).await.unwrap().is_none()
+                || queue.touch_sized(&id, Some((8, 29_000))).await.unwrap()
+            {
+                asked.push(id);
+            }
+        }
+        asked
+    };
+    on.scale_steps(&steps);
+    assert_eq!(asked().await, ["i-1"]);
+    on.scale_steps(&steps);
+    queue.sign_off("i-1").await.unwrap();
+    on.scale_steps(&steps);
+    on.scale_steps(&steps);
+    assert_eq!(asked().await, ["i-1"], "its place is waited for");
+    // Its steps take long too.
+    on.passes("making_room", 61);
+    on.scale_steps(&steps);
+    on.scale_steps(&steps);
+    assert_eq!(asked().await.len(), 2);
 }
 
 #[test]

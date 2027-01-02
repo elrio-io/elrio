@@ -1536,17 +1536,23 @@ use the same list.
   the tag and not from what it measures. If the two differed by a megabyte, a
   step could wait for a machine that never takes it. It must stay below what
   AWS's machines really have.
-- **How many.** A job counts for the smallest size that fits its CPUs and its
-  memory, and a size gets as many machines as its jobs' CPUs fill
-  (`sizes::plan`). Room on larger machines counts for smaller jobs, unless a job
-  that needs such a machine is queued.
+- **How many** (`sizes::plan`). A running job counts for the machine that it is
+  on, and any other for the smallest size that fits its CPUs and its memory.
+  Otherwise small jobs that fill a large machine would seem to leave it free for
+  a large one. A size gets as many machines as its jobs' CPUs fill, or their
+  memory if that is more. For the smallest size only CPUs count. Room on larger
+  machines counts for smaller jobs, unless a job that needs such a machine is
+  queued.
 - **Too few places.** `max_workers` holds for all sizes together. The sizes
   take turns for the places, largest first, so each gets one before any gets
   two. If a larger size has no place, the pool sets `elrio_workers.make_room`
   on the smaller machine with the fewest CPUs in use. Its worker reads that with
-  its next sign of life, signs off and leaves once its jobs are done. The place
-  then stays free for the larger size, also while AWS has none to give, because
-  otherwise a small machine would take it and be sent away again each minute.
+  its next sign of life, signs off and leaves once its jobs are done. The pool
+  waits for that place for an hour (`ROOM_WITHIN`) before it asks another
+  machine, and not at all for one that finishes its jobs for another reason,
+  such as its age: those jobs may take days. The place then stays free for the
+  larger size, also while AWS has none to give, because otherwise a small
+  machine would take it and be sent away again each minute.
   It never goes the other way: a larger machine can run every smaller job.
 - **Who takes what.** A worker with `--only-what-fits` leaves what does not fit,
   and writes its size to `elrio_workers`, so that only workers that could take a

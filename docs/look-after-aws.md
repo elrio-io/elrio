@@ -44,8 +44,9 @@ A step that needs more than the limit is refused before its run starts. The mess
 step and the limit it needs.
 
 `--max-workers` counts machines of every size together. When all places are taken and a step
-needs a larger machine, a smaller one finishes its steps, takes no new ones and makes room. A
-step that runs for hours can therefore delay that.
+needs a larger machine, a smaller one finishes its steps, takes no new ones and makes room. If
+that takes longer than an hour, another small one does the same. The large step can still wait
+for hours if every machine runs long steps.
 
 AWS limits how many processors an account may use at once. If yours allows too few for a large
 machine, the run's page says so and what to ask AWS for.

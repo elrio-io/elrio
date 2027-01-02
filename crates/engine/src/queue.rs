@@ -1385,6 +1385,11 @@ impl Asked {
     pub fn all_cpus(&self) -> u64 {
         u64::from(self.cpus) * self.jobs()
     }
+
+    /// And the memory.
+    pub fn all_memory_mb(&self) -> u64 {
+        self.memory_mb.saturating_mul(self.jobs())
+    }
 }
 
 /// `all`, with at least the jobs that this process waits for itself, by what

@@ -35,6 +35,13 @@ pub struct Plan {
     pub too_large: Option<Asked>,
 }
 
+/// The machines of a size that take steps, and what the steps on them ask for.
+#[derive(Debug, Clone, Default)]
+pub struct Have {
+    pub machines: u64,
+    pub jobs: Vec<Asked>,
+}
+
 /// The places for machines, of which there are only so many.
 #[derive(Debug, Clone, Copy)]
 pub struct Places {
@@ -43,23 +50,33 @@ pub struct Places {
     pub coming: u64,
 }
 
-/// What the steps need of each of `sizes`, smallest first, given that `have`
-/// of each take steps already. Each step counts for the smallest size that
-/// fits it, and a size gets as many machines as its steps' CPUs fill. When
+/// What the steps need of each of `sizes`, smallest first, beside the machines
+/// that they `have`. A running step counts for the machine that it is on, and
+/// any other for the smallest size that fits it. A size gets as many machines
+/// as its steps' CPUs fill, or, if it isn't the smallest, their memory. When
 /// there are too few places, the sizes take turns, the largest first, so that
 /// none goes without.
-pub fn plan(sizes: &[Size], asked: &[Asked], have: &[u64], places: Places) -> Plan {
+pub fn plan(sizes: &[Size], asked: &[Asked], have: &[Have], places: Places) -> Plan {
     let n = sizes.len();
     let mut plan = Plan {
         launch: vec![0; n],
         make_room: vec![0; n],
         too_large: None,
     };
-    let (mut cpus, mut waits) = (vec![0; n], vec![false; n]);
-    for a in asked {
+    let (mut cpus, mut memory, mut waits) = (vec![0; n], vec![0; n], vec![false; n]);
+    let mut placed = Vec::new();
+    for (i, h) in have.iter().enumerate() {
+        // A step that is larger than its machine takes all of it, not more.
+        let all = |of: fn(&Asked) -> u64| h.jobs.iter().map(of).sum::<u64>();
+        cpus[i] = all(Asked::all_cpus).min(h.machines * u64::from(sizes[i].cpus));
+        memory[i] = all(Asked::all_memory_mb).min(h.machines * sizes[i].steps_memory_mb);
+        placed.extend(h.jobs.iter().copied());
+    }
+    for a in &without(asked.to_vec(), &placed) {
         match sizes.iter().position(|s| s.fits(a.cpus, a.memory_mb)) {
             Some(i) => {
                 cpus[i] += a.all_cpus();
+                memory[i] += a.all_memory_mb();
                 waits[i] |= a.queued > 0;
             }
             None if a.queued > 0 => plan.too_large = Some(*a),
@@ -75,15 +92,18 @@ pub fn plan(sizes: &[Size], asked: &[Asked], have: &[u64], places: Places) -> Pl
         let left = cpus[i].saturating_sub(spare);
         spare = spare.saturating_sub(cpus[i]);
         need[i] = left.div_ceil(each);
+        if i > 0 {
+            need[i] = need[i].max(memory[i].div_ceil(sizes[i].steps_memory_mb.max(1)));
+        }
         waiting |= waits[i];
         if waiting {
             spare = 0;
         } else {
-            spare += (have[i] * each).saturating_sub(left);
+            spare += (have[i].machines * each).saturating_sub(left);
         }
     }
 
-    let all = have.iter().sum::<u64>() + places.free + places.coming;
+    let all = have.iter().map(|h| h.machines).sum::<u64>() + places.free + places.coming;
     let mut target = vec![0; n];
     let mut given = 0;
     while given < all {
@@ -104,7 +124,7 @@ pub fn plan(sizes: &[Size], asked: &[Asked], have: &[u64], places: Places) -> Pl
         mut coming,
     } = places;
     for i in (0..n).rev() {
-        let missing = target[i].saturating_sub(have[i]);
+        let missing = target[i].saturating_sub(have[i].machines);
         plan.launch[i] = missing.min(free);
         free -= plan.launch[i];
         let mut short = missing - plan.launch[i];
@@ -112,7 +132,9 @@ pub fn plan(sizes: &[Size], asked: &[Asked], have: &[u64], places: Places) -> Pl
         coming -= soon;
         short -= soon;
         for j in 0..i {
-            let extra = have[j].saturating_sub(target[j] + plan.make_room[j]);
+            let extra = have[j]
+                .machines
+                .saturating_sub(target[j] + plan.make_room[j]);
             let go = extra.min(short);
             plan.make_room[j] += go;
             short -= go;
@@ -121,10 +143,10 @@ pub fn plan(sizes: &[Size], asked: &[Asked], have: &[u64], places: Places) -> Pl
     plan
 }
 
-/// Takes the running jobs in `leaving` off `asked`: a machine that is leaving
-/// finishes them, so they need no other.
-pub fn without(mut asked: Vec<Asked>, leaving: &[Asked]) -> Vec<Asked> {
-    for l in leaving {
+/// Takes the running jobs in `placed` off `asked`: a machine has them, so they
+/// need no other.
+pub fn without(mut asked: Vec<Asked>, placed: &[Asked]) -> Vec<Asked> {
+    for l in placed {
         let same = |a: &&mut Asked| (a.cpus, a.memory_mb) == (l.cpus, l.memory_mb);
         if let Some(a) = asked.iter_mut().find(same) {
             a.running = a.running.saturating_sub(l.running);
@@ -216,10 +238,20 @@ mod tests {
         }
     }
 
+    /// Nothing is known of what runs on them.
+    fn machines(have: [u64; 3]) -> Vec<Have> {
+        let jobs = Vec::new;
+        have.map(|machines| Have {
+            machines,
+            jobs: jobs(),
+        })
+        .into()
+    }
+
     /// What is launched and what makes room, of a limit of `most` machines.
     fn what(asked: &[Asked], have: [u64; 3], most: u64) -> ([u64; 3], [u64; 3]) {
         let free = most - have.iter().sum::<u64>();
-        let p = plan(&sizes(), asked, &have, Places { free, coming: 0 });
+        let p = plan(&sizes(), asked, &machines(have), Places { free, coming: 0 });
         (
             p.launch.try_into().unwrap(),
             p.make_room.try_into().unwrap(),
@@ -230,7 +262,7 @@ mod tests {
 
     #[test]
     fn each_step_counts_for_the_smallest_machine_that_fits_it() {
-        let steps = [asked(2, 4, 8, 0), asked(4, 40, 3, 0), asked(12, 8, 1, 0)];
+        let steps = [asked(2, 4, 8, 0), asked(6, 40, 2, 0), asked(12, 8, 1, 0)];
         // 16 CPUs, 12 CPUs that need 64 GB, and 12 that need 16 processors.
         assert_eq!(what(&steps, NONE, 9), ([2, 2, 1], NONE));
         // To the megabyte, as a worker of that size counts.
@@ -287,21 +319,54 @@ mod tests {
     }
 
     #[test]
+    fn a_running_step_counts_for_the_machine_that_it_is_on() {
+        let places = Places { free: 3, coming: 0 };
+        let launch = |on: Asked, all: &[Asked]| {
+            let mut have = machines([0, 1, 0]);
+            have[1].jobs = vec![on];
+            plan(&sizes(), all, &have, places).launch
+        };
+        // Small steps fill the large machine's processors, or its memory.
+        let large = asked(2, 40, 1, 0);
+        let small = asked(2, 4, 0, 4);
+        assert_eq!(launch(small, &[small]), NONE);
+        assert_eq!(launch(small, &[small, large]), [0, 1, 0]);
+        let small = asked(1, 10, 0, 5);
+        assert_eq!(launch(small, &[small, large]), [0, 1, 0]);
+        // Here both fit.
+        let small = asked(1, 10, 0, 1);
+        assert_eq!(launch(small, &[small, large]), NONE);
+        // A worker that an older elrio started takes steps that are too large.
+        let huge = asked(8, 200, 0, 1);
+        assert_eq!(launch(huge, &[huge]), NONE);
+    }
+
+    #[test]
+    fn large_steps_that_memory_keeps_apart_get_machines_of_their_own() {
+        assert_eq!(what(&[asked(2, 50, 4, 0)], NONE, 9).0, [0, 4, 0]);
+        assert_eq!(what(&[asked(2, 50, 4, 0)], NONE, 3).0, [0, 3, 0]);
+        // Small ones are counted by their processors alone.
+        assert_eq!(what(&[asked(2, 20, 4, 0)], NONE, 9).0, [1, 0, 0]);
+    }
+
+    #[test]
     fn a_place_that_is_coming_free_is_waited_for() {
         let steps = [asked(2, 4, 100, 0), asked(8, 40, 1, 0)];
         let coming = Places { free: 0, coming: 1 };
-        let p = plan(&sizes(), &steps, &[3, 0, 0], coming);
+        let p = plan(&sizes(), &steps, &machines([3, 0, 0]), coming);
         assert_eq!((p.launch, p.make_room), (vec![0; 3], vec![0; 3]));
         // Nor does a small machine take it, should AWS have no large one.
         let free = Places { free: 1, coming: 0 };
-        assert_eq!(plan(&sizes(), &steps, &[3, 0, 0], free).launch, [0, 1, 0]);
+        let p = plan(&sizes(), &steps, &machines([3, 0, 0]), free);
+        assert_eq!(p.launch, [0, 1, 0]);
     }
 
     #[test]
     fn a_step_larger_than_any_machine_is_named_and_starts_none() {
         let huge = asked(4, 200, 1, 0);
         let places = Places { free: 4, coming: 0 };
-        let p = plan(&sizes(), &[huge, asked(1, 1, 1, 0)], &[0; 3], places);
+        let steps = [huge, asked(1, 1, 1, 0)];
+        let p = plan(&sizes(), &steps, &machines(NONE), places);
         assert_eq!((p.launch, p.too_large), (vec![1, 0, 0], Some(huge)));
     }
 

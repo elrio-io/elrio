@@ -28,13 +28,13 @@ pub struct Seen {
     pub at_work: BTreeSet<String>,
     /// All that the database knows of, frozen ones too: elrio did run there.
     pub known: BTreeSet<String>,
-    /// Those of them that take no more jobs and only finish what they have,
-    /// with what these jobs ask for, counted as the scale hook's are: without
-    /// the jobs of lost runs.
-    pub leaving: BTreeMap<String, Vec<Asked>>,
-    /// The CPUs that the jobs of each live worker ask for, if it is one that
-    /// makes room for a larger machine when asked.
-    pub busy: BTreeMap<String, u64>,
+    /// What the jobs in each one's hands ask for, counted as the scale hook's
+    /// are: without the jobs of lost runs.
+    pub jobs: BTreeMap<String, Vec<Asked>>,
+    /// Those that take no more jobs and only finish what they have.
+    pub leaving: BTreeSet<String>,
+    /// The live ones that make room for a larger machine when asked.
+    pub can_make_room: BTreeSet<String>,
     /// Those of them that have been asked.
     pub making_room: BTreeSet<String>,
     /// When the newest run started, in milliseconds since the Unix epoch.
@@ -79,17 +79,17 @@ impl Machines {
             )
             .await
             .map_err(pg)?;
-        let leaving = self
+        let jobs = self
             .client
             .query(
                 "SELECT t.worker, t.cpus, t.memory_mb, count(*) FILTER (WHERE NOT EXISTS (
                      SELECT 1 FROM elrio_runs r WHERE r.run_id = t.run_id
-                     AND r.last_seen < now() - make_interval(secs => $2)))
+                     AND r.last_seen < now() - make_interval(secs => $2))),
+                   bool_or(NOT EXISTS (
+                     SELECT 1 FROM elrio_workers w WHERE w.queue = t.queue AND w.worker = t.worker
+                     AND w.last_seen > now() - make_interval(secs => $1)))
                  FROM elrio_tasks t
                  WHERE t.state = 'claimed' AND t.worker IS NOT NULL
-                   AND NOT EXISTS (
-                     SELECT 1 FROM elrio_workers w WHERE w.queue = t.queue AND w.worker = t.worker
-                     AND w.last_seen > now() - make_interval(secs => $1))
                  GROUP BY t.worker, t.cpus, t.memory_mb",
                 &[&SILENT_FOR.as_secs_f64(), &RUN_LOST_AFTER.as_secs_f64()],
             )
@@ -98,11 +98,9 @@ impl Machines {
         let sized = self
             .client
             .query(
-                "SELECT w.worker, bool_or(w.make_room), COALESCE(sum(t.cpus), 0)::BIGINT
-                 FROM elrio_workers w
-                 LEFT JOIN elrio_tasks t ON t.queue = w.queue AND t.worker = w.worker AND t.state = 'claimed'
-                 WHERE w.cpus IS NOT NULL AND w.last_seen > now() - make_interval(secs => $1)
-                 GROUP BY w.worker",
+                "SELECT worker, bool_or(make_room) FROM elrio_workers
+                 WHERE cpus IS NOT NULL AND last_seen > now() - make_interval(secs => $1)
+                 GROUP BY worker",
                 &[&SILENT_FOR.as_secs_f64()],
             )
             .await
@@ -120,7 +118,7 @@ impl Machines {
             return Ok(None);
         }
         let mut by_worker: BTreeMap<String, Vec<Asked>> = BTreeMap::new();
-        for r in &leaving {
+        for r in &jobs {
             by_worker.entry(r.get(0)).or_default().push(Asked {
                 cpus: u32::try_from(r.get::<_, i32>(1)).unwrap_or(0),
                 memory_mb: u64::try_from(r.get::<_, i64>(2)).unwrap_or(0),
@@ -135,11 +133,9 @@ impl Machines {
                 .map(|r| r.get(0))
                 .collect(),
             known: rows.iter().map(|r| r.get(0)).collect(),
-            leaving: by_worker,
-            busy: sized
-                .iter()
-                .map(|r| (r.get(0), u64::try_from(r.get::<_, i64>(2)).unwrap_or(0)))
-                .collect(),
+            jobs: by_worker,
+            leaving: jobs.iter().filter(|r| r.get(4)).map(|r| r.get(0)).collect(),
+            can_make_room: sized.iter().map(|r| r.get(0)).collect(),
             making_room: sized
                 .iter()
                 .filter(|r| r.get(1))

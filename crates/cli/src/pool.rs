@@ -21,7 +21,7 @@ use engine::machines::Seen;
 use engine::queue::Asked;
 use serde::{Deserialize, Serialize};
 
-use sizes::{Places, Plan, Size};
+use sizes::{Have, Places, Plan, Size};
 
 /// Where a server machine of an install keeps the pool's settings
 /// (deploy/aws/scripts/elrio-settings.sh).
@@ -38,6 +38,9 @@ const TO_START: i64 = 20 * 60;
 const MISSING_FOR: i64 = 2 * 60;
 /// After the replacements failed too, how long until one machine is tried.
 const TRY_AGAIN: i64 = 60 * 60;
+/// How long the place of a machine that makes room is waited for. Its steps
+/// may take days, so after that another is asked.
+const ROOM_WITHIN: i64 = 60 * 60;
 /// An hour's grace past a machine's time, in which it ends or tags itself.
 const GRACE_HOURS: u64 = 1;
 /// How long to wait for the cloud to list a machine it has just launched,
@@ -200,6 +203,9 @@ struct Starts {
     /// version ("" for none): it may go away by itself, and so never be
     /// among `failed`.
     tried: BTreeMap<String, i64>,
+    /// The machines asked to make room, and when: their workers sign off at
+    /// once, and the database then knows no more of it.
+    making_room: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -224,6 +230,8 @@ impl Starts {
         let mut missing = BTreeMap::new();
         self.worked
             .retain(|id| launched.iter().any(|m| m.id == *id));
+        self.making_room
+            .retain(|id, _| launched.iter().any(|m| m.id == *id));
         for m in launched {
             let at_work = seen.at_work.contains(&m.id);
             if at_work || m.finishing || seen.known.contains(&m.id) {
@@ -340,21 +348,22 @@ enum Want {
 #[derive(Default)]
 struct Swept {
     launched: Vec<Machine>,
-    /// By machine that is leaving, what the steps that it still runs ask for.
-    leaving: BTreeMap<String, Vec<Asked>>,
-    /// By machine that can be asked to make room, the CPUs of its steps.
-    busy: BTreeMap<String, u64>,
-    /// Those that were asked, and have yet to leave.
+    /// By machine, what the steps that it runs ask for.
+    jobs: BTreeMap<String, Vec<Asked>>,
+    can_make_room: BTreeSet<String>,
+    /// Those that were asked, and have yet to sign off.
     making_room: BTreeSet<String>,
+    /// Those that were asked within [`ROOM_WITHIN`].
+    asked_lately: BTreeSet<String>,
 }
 
 impl Swept {
     /// The steps for which machines that take steps are needed, of all those
-    /// of `version`: what a leaving machine runs needs no other.
+    /// of `version`: what a machine that takes no more runs needs no other.
     fn to_place(&self, want: &Want, version: Option<&str>) -> Vec<Asked> {
-        let of = |m: &&Machine| m.version.as_deref() == version;
+        let of = |m: &&Machine| m.version.as_deref() == version && !self.takes_steps(m);
         let there = self.launched.iter().filter(of);
-        let there = there.filter_map(|m| self.leaving.get(&m.id));
+        let there = there.filter_map(|m| self.jobs.get(&m.id));
         let there: Vec<Asked> = there.flatten().copied().collect();
         match want {
             Want::Steps(steps) => sizes::without(steps.clone(), &there),
@@ -375,6 +384,18 @@ impl Swept {
         !m.finishing && !self.making_room.contains(&m.id)
     }
 
+    /// Of a machine that takes no more steps: whether its place is worth
+    /// waiting for. Those that it still runs may take days.
+    fn leaves_soon(&self, m: &Machine) -> bool {
+        !self.jobs.contains_key(&m.id) || self.asked_lately.contains(&m.id)
+    }
+
+    /// The CPUs that the steps on a machine ask for.
+    fn busy(&self, id: &str) -> u64 {
+        let jobs = self.jobs.get(id).into_iter().flatten();
+        jobs.map(Asked::all_cpus).sum()
+    }
+
     /// What to launch, and what has to make room.
     fn plan(&self, cfg: &Config, want: &Want, version: Option<&str>) -> Plan {
         let up_to = &cfg.sizes[..cfg.allowed()];
@@ -387,13 +408,18 @@ impl Swept {
                 too_large: None,
             };
         }
-        let mut have = vec![0; up_to.len()];
+        let mut have = vec![Have::default(); up_to.len()];
         let mut coming = 0;
         for m in &self.launched {
             if !self.takes_steps(m) {
-                coming += 1;
+                coming += u64::from(self.leaves_soon(m));
             } else if m.version.as_deref() == version {
-                have[cfg.size_of(m)] += 1;
+                let have = &mut have[cfg.size_of(m)];
+                have.machines += 1;
+                // Of `Cpus` it is not known which of them are running.
+                if matches!(want, Want::Steps(_)) {
+                    have.jobs.extend(self.jobs.get(&m.id).into_iter().flatten());
+                }
             }
         }
         let free = cfg.max_workers.saturating_sub(self.launched.len() as u64);
@@ -413,7 +439,8 @@ impl Swept {
                 .launched
                 .iter()
                 .filter(of)
-                .filter_map(|m| Some((*self.busy.get(&m.id)?, m.id.as_str())))
+                .filter(|m| self.can_make_room.contains(&m.id))
+                .map(|m| (self.busy(&m.id), m.id.as_str()))
                 .collect();
             can.sort_unstable();
             let n = usize::try_from(*n).unwrap_or(usize::MAX);
@@ -531,11 +558,14 @@ impl<M: Machines> Pool<M> {
                 // One that has left and whose machine is still there takes
                 // no steps either.
                 let left = after.worked.contains(&m.id) && !seen.at_work.contains(&m.id);
-                m.finishing |= left || seen.leaving.contains_key(&m.id);
+                m.finishing |= left || seen.leaving.contains(&m.id);
             }
-            swept.leaving = seen.leaving;
-            swept.busy = seen.busy;
+            swept.jobs = seen.jobs;
+            swept.can_make_room = seen.can_make_room;
             swept.making_room = seen.making_room;
+            let lately = |at: &i64| now() - at < ROOM_WITHIN;
+            let asked = after.making_room.iter().filter(|(_, at)| lately(at));
+            swept.asked_lately = asked.map(|(id, _)| id.clone()).collect();
             *starts = after;
             self.keep(starts)?;
         } else if !starts.missing.is_empty() {
@@ -569,6 +599,10 @@ impl<M: Machines> Pool<M> {
         if !go.is_empty() {
             let machines = engine::machines::Machines::connect(&self.db).await?;
             machines.make_room(&go).await?;
+            let at = now();
+            let asked = go.iter().map(|id| (id.clone(), at));
+            starts.making_room.extend(asked);
+            self.keep(&starts)?;
             let go = go.join(" ");
             eprintln!("elrio pool: {go} finish their steps and make room for larger machines");
         }
@@ -838,6 +872,16 @@ mod tests {
         }
     }
 
+    /// A step that runs.
+    fn one(cpus: u32) -> Vec<Asked> {
+        vec![Asked {
+            cpus,
+            memory_mb: 1000,
+            queued: 0,
+            running: 1,
+        }]
+    }
+
     fn sized(id: &str, steps_memory_mb: u64) -> Machine {
         Machine {
             steps_memory_mb: Some(steps_memory_mb),
@@ -875,17 +919,21 @@ mod tests {
         let want = Want::Steps(vec![step(2, 1000, 50), step(4, 40_000, 1)]);
         let mut swept = Swept {
             launched: ["a", "b", "c", "new"].map(|id| sized(id, 29_000)).into(),
-            busy: [("a", 8), ("b", 2), ("c", 4)]
-                .map(|(id, cpus)| (id.to_owned(), cpus))
+            jobs: [("a", 8), ("b", 2), ("c", 4)]
+                .map(|(id, cpus)| (id.to_owned(), one(cpus)))
                 .into(),
+            can_make_room: ["a", "b", "c"].map(str::to_owned).into(),
             ..Swept::default()
         };
         let plan = swept.plan(&cfg, &want, V);
         assert_eq!((&plan.launch, &plan.make_room), (&vec![0, 0], &vec![1, 0]));
         assert_eq!(swept.which(&cfg, &plan.make_room, V), ["b"]);
-        // Once asked, no other is, for as long as its steps take.
+        // Once asked, no other is for a while.
         swept.making_room.insert("b".into());
+        swept.asked_lately.insert("b".into());
         assert_eq!(swept.plan(&cfg, &want, V).make_room, [0, 0]);
+        swept.asked_lately.clear();
+        assert_eq!(swept.plan(&cfg, &want, V).make_room, [1, 0]);
         // It is gone: the larger one gets its place.
         swept.launched.retain(|m| m.id != "b");
         assert_eq!(swept.plan(&cfg, &want, V).launch, [0, 1]);
@@ -909,17 +957,16 @@ mod tests {
 
     #[test]
     fn steps_on_leaving_machines_of_the_version_need_no_other() {
-        let one = |cpus| {
-            vec![Asked {
-                cpus,
-                memory_mb: 1000,
-                queued: 0,
-                running: 1,
-            }]
-        };
         let swept = Swept {
-            launched: vec![finishing("leaves", 90), of("0.1.13", "other")],
-            leaving: [("leaves", 4), ("other", 2), ("gone", 1)]
+            launched: vec![
+                finishing("leaves", 90),
+                Machine {
+                    finishing: true,
+                    ..of("0.1.13", "other")
+                },
+                machine("stays", 90),
+            ],
+            jobs: [("leaves", 4), ("other", 2), ("gone", 1), ("stays", 1)]
                 .map(|(id, cpus)| (id.to_owned(), one(cpus)))
                 .into(),
             ..Swept::default()
