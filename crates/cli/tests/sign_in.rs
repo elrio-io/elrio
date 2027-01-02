@@ -5187,16 +5187,37 @@ async fn a_bucket_opens_even_if_s3_is_too_busy_at_first_to_say_where_it_is() {
 }
 
 /// Starts `asked`, which must wait while the analyses are held still, makes
-/// `change`, and lets go.
+/// `change` once it does, and lets go. How long `asked` takes to get there
+/// depends on the machine, so the log says when: the server's, or that of
+/// the run it starts. Needs `ELRIO_LOG=engine=debug`.
 async fn changed_meanwhile<T>(
+    sb: &Sandbox,
+    server: &Server,
     log: &engine::eventlog::EventLog,
     asked: impl Future<Output = T>,
     change: impl Future<Output = ()>,
 ) -> T {
     let still = log.analyses().hold_still().await.unwrap();
+    let waits = || {
+        let runs = std::fs::read_dir(sb.dir.path().join("store/launches"));
+        let runs = runs.into_iter().flatten().flatten();
+        let said = runs.filter_map(|f| std::fs::read_to_string(f.path()).ok());
+        let server = server.said.lock().unwrap().clone();
+        let all = said.chain([server]);
+        all.map(|s| {
+            s.matches("waiting for an analysis that is held still")
+                .count()
+        })
+        .sum::<usize>()
+    };
+    let before = waits();
     let mut asked = std::pin::pin!(asked);
-    let early = tokio::time::timeout(std::time::Duration::from_secs(3), &mut asked).await;
-    assert!(early.is_err(), "it did not wait");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while waits() == before {
+        assert!(Instant::now() < deadline, "it did not get there");
+        let early = tokio::time::timeout(Duration::from_millis(50), &mut asked).await;
+        assert!(early.is_err(), "it did not wait");
+    }
     change.await;
     drop(still);
     asked.await
@@ -5217,7 +5238,9 @@ async fn an_analysis_cannot_move_away_from_the_files_of_a_run_that_is_starting()
     for name in ["Batch 3", "Batch 4"] {
         sb.ok(&["analyses", "add", name, "--project", "ATLAS"]);
     }
-    let server = sb.serve_with_logins_and(&sign_in, DATA, &reach(&s3));
+    let mut env = reach(&s3);
+    env.push(("ELRIO_LOG", "engine=debug"));
+    let server = sb.serve_with_logins_and(&sign_in, DATA, &env);
     let priya = log_in(&server, "priya@example.com").await;
     let sam = log_in(&server, "sam@example.com").await;
     let launch = on("s3://lab-data/atlas/header.txt");
@@ -5234,7 +5257,7 @@ async fn an_analysis_cannot_move_away_from_the_files_of_a_run_that_is_starting()
 
     // The analysis moves once the run's files are checked: it doesn't start.
     let start = start_in(&server, &sam, &launch, json!({ "analysis": 1 }));
-    let (status, body) = changed_meanwhile(&log, start, move_to_beacon(1)).await;
+    let (status, body) = changed_meanwhile(&sb, &server, &log, start, move_to_beacon(1)).await;
     assert!(!status.is_success(), "{body}");
     assert!(
         body.to_string().contains("was moved to another project"),
@@ -5252,7 +5275,7 @@ async fn an_analysis_cannot_move_away_from_the_files_of_a_run_that_is_starting()
         let filing = Filing::Analysis(Some("2".parse().unwrap()));
         log.file_run(run, filing, None).await.unwrap();
     };
-    let (status, body) = changed_meanwhile(&log, ask, put_in).await;
+    let (status, body) = changed_meanwhile(&sb, &server, &log, ask, put_in).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
     // The analysis moves while someone puts a run in it.
@@ -5261,7 +5284,7 @@ async fn an_analysis_cannot_move_away_from_the_files_of_a_run_that_is_starting()
         .unwrap();
     let to = json!({ "analysis": 2 });
     let ask = post(&server, Some(&priya), "/api/v1/runs/COUNT-1/analysis", &to);
-    let (status, body) = changed_meanwhile(&log, ask, move_to_beacon(2)).await;
+    let (status, body) = changed_meanwhile(&sb, &server, &log, ask, move_to_beacon(2)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 

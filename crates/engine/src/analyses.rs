@@ -212,6 +212,9 @@ impl Analyses {
         let here = MOVING.lock().await;
         let mut tries = 0;
         while !self.client.try_lock(MOVING_LOCK).await.map_err(db)? {
+            if tries == 0 {
+                tracing::debug!("waiting for an analysis that is held still");
+            }
             tries += 1;
             if tries > 300 {
                 return Err(EventLogError::Refused(
