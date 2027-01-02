@@ -1107,6 +1107,27 @@ async fn an_idle_128_gb_machine_serves_a_step_that_needs_64_gb() {
     assert_eq!(on.types(), ["r6i.4xlarge", "r6i.2xlarge"]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn small_steps_do_not_wait_for_memory_that_a_large_one_holds() {
+    let on = Install::new();
+    let queue = PgQueue::connect(&on.db, "default").await.unwrap();
+    let large = (12, 110_000, 0, 1);
+    on.scale_steps(&[(12, 110_000, 1, 0)]);
+    queue.touch_sized("i-0", Some((16, 116_000))).await.unwrap();
+    let client = client(&on).await;
+    runs(&client, "i-0", 1, (12, 110_000)).await;
+    // It leaves 4 processors, but only 6 GB.
+    on.scale_steps(&[large, (1, 3_000, 2, 0)]);
+    assert_eq!(on.types(), ["r6i.4xlarge"], "both fit");
+    on.scale_steps(&[large, (2, 8_000, 2, 0)]);
+    assert_eq!(on.types(), ["r6i.4xlarge", "m6i.2xlarge"]);
+    // What runs on the small machine has no use for that room.
+    queue.touch_sized("i-1", Some((8, 29_000))).await.unwrap();
+    runs(&client, "i-1", 1, (8, 16_000)).await;
+    on.scale_steps(&[large, (8, 16_000, 0, 1), (2, 8_000, 1, 0)]);
+    assert_eq!(on.types().len(), 3);
+}
+
 #[test]
 fn steps_that_need_a_machine_that_aws_does_not_have_say_so_while_others_run() {
     let on = Install::new();

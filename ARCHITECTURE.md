@@ -1543,8 +1543,8 @@ use the same list.
   database who has them, so a job that started or ended in between must not
   count twice. A size gets as many machines as its jobs' CPUs fill, or their
   memory if that is more. For the smallest size only CPUs count. Room on larger
-  machines counts for smaller jobs, unless a job that needs such a machine is
-  queued.
+  machines counts for smaller jobs, as far as both their CPUs and their memory
+  reach, unless a job that needs such a machine is queued.
 - **Too few places.** `max_workers` holds for all sizes together. The sizes
   take turns for the places, largest first, so each gets one before any gets
   two. If a larger size has no place, the pool sets `elrio_workers.make_room`

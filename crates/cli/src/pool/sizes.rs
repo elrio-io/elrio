@@ -64,6 +64,8 @@ pub fn plan(sizes: &[Size], asked: &[Asked], have: &[Have], places: Places) -> P
         too_large: None,
     };
     let (mut cpus, mut memory, mut waits) = (vec![0; n], vec![0; n], vec![false; n]);
+    // The CPUs and memory of the steps that no machine has yet.
+    let mut open = vec![(0, 0); n];
     let mut placed = Vec::new();
     for (i, h) in have.iter().enumerate() {
         // A step that is larger than its machine takes all of it, not more.
@@ -75,8 +77,8 @@ pub fn plan(sizes: &[Size], asked: &[Asked], have: &[Have], places: Places) -> P
     for a in &without(asked.to_vec(), &placed) {
         match sizes.iter().position(|s| s.fits(a.cpus, a.memory_mb)) {
             Some(i) => {
-                cpus[i] += a.all_cpus();
-                memory[i] += a.all_memory_mb();
+                open[i].0 += a.all_cpus();
+                open[i].1 += a.all_memory_mb();
                 waits[i] |= a.queued > 0;
             }
             None if a.queued > 0 => plan.too_large = Some(*a),
@@ -87,24 +89,24 @@ pub fn plan(sizes: &[Size], asked: &[Asked], have: &[Have], places: Places) -> P
     // What larger machines have to spare serves smaller steps too, but a
     // worker keeps it for the steps of its own size while any wait.
     let (mut need, mut waiting) = (vec![0; n], false);
-    let (mut spare_cpus, mut spare_memory) = (0, 0);
+    let mut spare = (0, 0);
     for i in (0..n).rev() {
+        let served = served(open[i], spare);
+        spare = (spare.0 - served.0, spare.1 - served.1);
+        cpus[i] += open[i].0 - served.0;
+        memory[i] += open[i].1 - served.1;
         let (each_cpus, each_memory) = (u64::from(sizes[i].cpus), sizes[i].steps_memory_mb);
-        let left_cpus = cpus[i].saturating_sub(spare_cpus);
-        let left_memory = memory[i].saturating_sub(spare_memory);
-        need[i] = left_cpus.div_ceil(each_cpus.max(1));
+        need[i] = cpus[i].div_ceil(each_cpus.max(1));
         if i > 0 {
-            need[i] = need[i].max(left_memory.div_ceil(each_memory.max(1)));
+            need[i] = need[i].max(memory[i].div_ceil(each_memory.max(1)));
         }
         waiting |= waits[i];
         if waiting {
-            (spare_cpus, spare_memory) = (0, 0);
+            spare = (0, 0);
         } else {
             let has = have[i].machines;
-            spare_cpus =
-                spare_cpus.saturating_sub(cpus[i]) + (has * each_cpus).saturating_sub(left_cpus);
-            spare_memory = spare_memory.saturating_sub(memory[i])
-                + (has * each_memory).saturating_sub(left_memory);
+            spare.0 += (has * each_cpus).saturating_sub(cpus[i]);
+            spare.1 += (has * each_memory).saturating_sub(memory[i]);
         }
     }
 
@@ -146,6 +148,19 @@ pub fn plan(sizes: &[Size], asked: &[Asked], have: &[Have], places: Places) -> P
         }
     }
     plan
+}
+
+/// How much of `open`, the CPUs and memory that steps ask for, finds room in
+/// `spare`: the same portion of both, since a step needs both at once.
+fn served(open: (u64, u64), spare: (u64, u64)) -> (u64, u64) {
+    let mut served = (open.0.min(spare.0), open.1.min(spare.1));
+    if open.1 > spare.1 {
+        served.0 = served.0.min(open.0.saturating_mul(spare.1) / open.1);
+    }
+    if open.0 > spare.0 {
+        served.1 = served.1.min(open.1.saturating_mul(spare.0) / open.0);
+    }
+    served
 }
 
 /// Takes the running jobs in `placed` off `asked`: a machine has them, so they
