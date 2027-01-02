@@ -35,7 +35,9 @@ project's S3 folders there, so that only its members can browse them, and [conne
 team's own buckets](your-buckets.md) to it.
 
 If you remove someone from a project, or remove their account, they lose access within a few
-seconds.
+seconds. A run that they or their agent asked for there, and that hasn't started yet, then
+doesn't start. If you change someone's role to Member, no run of theirs that is still waiting
+starts.
 
 ## Connect a terminal
 

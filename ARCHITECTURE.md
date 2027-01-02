@@ -3262,7 +3262,8 @@ changes what a run computes or reuses.
   A launch is bounded by the person behind it (`person_behind`: the account,
   or the agent's), looked up again when it is approved and, once
   its images are built or an upgrade is over, just before it starts. `launch_args`, which each of
-  these goes through, needs that person to see the launch's project or
+  these goes through, needs that person's role to still allow starting runs,
+  and the person to see the launch's project or
   analysis and the runs in `--resume` and `--reuse-from`. API: `GET` and
   `POST /api/v1/projects/{key}/folders` and `POST …/folders/remove`
   (`FolderOfProject { folder }`; changes need `manage-project`); `elrio
@@ -3393,7 +3394,8 @@ may do is not built (issue 97).
   touched: `moving` names the project that a run or an analysis leaves and the
   one it joins, and `starting` names the project a run goes in and those of the
   runs it reuses. `request_asks` reads the same from a waiting request when
-  someone answers it, and `still_may` names the run's project again before a
+  someone answers it, `launch_args` asks again before a launch starts, and
+  `still_may` names the run's project again before a
   stop or a cleanup. `Action::fits` says which places an action can have, and a
   check that names another is refused with 500. A role is the same in every
   place so far, so nothing else depends on the place:

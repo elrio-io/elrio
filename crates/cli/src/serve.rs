@@ -2690,7 +2690,8 @@ async fn launch_args(
     welcome(app, &target.spec).map_err(|e| Fail::Bad(format!("{name}: {e}")))?;
     let options =
         crate::launch::options_for(&target.spec).map_err(|e| Fail::Bad(format!("{name}: {e}")))?;
-    let seen = seeing_as(app, person_behind(app, by).await?.as_ref()).await?;
+    let person = person_behind(app, by).await?;
+    let seen = seeing_as(app, person.as_ref()).await?;
     let into = launched_into(app, req).await?;
     if !seen.project(into.as_ref()) {
         return Err(Fail::Bad(match (&req.project, req.analysis) {
@@ -2699,13 +2700,34 @@ async fn launch_args(
             (None, None) => "there is no such project".into(),
         }));
     }
+    let mut from = Vec::new();
     for run in reused(req) {
-        run_seen(app, &seen, run).await?;
+        let run = run_seen(app, &seen, run).await?;
+        let at = app.engine.log().run_place(run).await?;
+        from.push(Place::of(at.project.as_ref()));
     }
     let goes = match preview && req.project.is_none() && req.analysis.is_none() {
         true => Goes::NotSaid,
         false => Goes::In(into),
     };
+    let place = match &goes {
+        Goes::NotSaid => Place::Somewhere,
+        Goes::In(into) => Place::of(into.as_ref()),
+    };
+    let asks = starting(&place, req.reuse.is_some().then_some(from));
+    if let Some(p) = &person
+        && let Some((a, _)) = asks.iter().find(|(a, at)| !p.role.allows(*a, at))
+    {
+        return Err(Fail::Forbidden(format!(
+            "account {}, which this is for, has the role {} and may no longer {}",
+            p.number,
+            p.role,
+            match a {
+                Action::ReuseEarlierWork => "reuse earlier runs",
+                _ => "start runs",
+            }
+        )));
+    }
     if let Goes::In(into) = &goes {
         may_go_in(app, &seen, req.options.values(), into.as_ref()).await?;
     }
