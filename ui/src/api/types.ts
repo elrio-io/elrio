@@ -555,7 +555,7 @@ export type StepSelector = string;
  * This interface was referenced by `undefined`'s JSON-Schema definition
  * via the `patternProperty` "^[A-Za-z_][A-Za-z0-9_]{0,63}$".
  */
-export type ParamValue = boolean | number | string;
+export type ParamValue = boolean | number | string | string[];
 /**
  * source id
  */
@@ -793,7 +793,7 @@ export type NodeKind = "input" | "table" | "step" | "decision";
  * What kind of folder a table can be built from (ARCHITECTURE.md §15).
  */
 export type FromFolder = "fastq";
-export type SettingType = "choice" | "number" | "text" | "yes_no";
+export type SettingType = "choice" | "number" | "text" | "options" | "yes_no";
 /**
  * The command a task runs, with `{params.X}`, `{inputs.X}` and `{outputs.X}`
  * placeholders. `{{` and `}}` are literal braces.

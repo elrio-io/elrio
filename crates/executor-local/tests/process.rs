@@ -91,7 +91,7 @@ async fn reports_exit_codes_and_runs_scripts() {
         .unwrap();
     assert_eq!(out, ExecOutcome::Exited { code: 7 });
 
-    let script = Rendered::Script("echo hi > out/x; test \"$TZ\" = UTC".into());
+    let script = Rendered::from("echo hi > out/x; test \"$TZ\" = UTC");
     let out = ex
         .execute(req(d.path(), script), CancellationToken::new())
         .await
@@ -105,7 +105,7 @@ async fn reports_exit_codes_and_runs_scripts() {
     // `sh -eu`: an unset variable is an error.
     let out = ex
         .execute(
-            req(d.path(), Rendered::Script("echo $UNSET".into())),
+            req(d.path(), Rendered::from("echo $UNSET")),
             CancellationToken::new(),
         )
         .await
@@ -127,7 +127,7 @@ async fn a_failing_tool_in_a_pipe_fails_the_step() {
     ] {
         let out = ex
             .execute(
-                req(d.path(), Rendered::Script(script.into())),
+                req(d.path(), Rendered::from(script)),
                 CancellationToken::new(),
             )
             .await
@@ -149,7 +149,7 @@ fn alive(pid: i32) -> bool {
 async fn cancel_kills_the_whole_process_group() {
     let (d, ex) = setup();
     // A background grandchild that would outlive a naive kill of the shell.
-    let script = Rendered::Script("sleep 300 & echo $! > out/pid; wait".into());
+    let script = Rendered::from("sleep 300 & echo $! > out/pid; wait");
     let cancel = CancellationToken::new();
     let task = tokio::spawn({
         let cancel = cancel.clone();
@@ -194,7 +194,7 @@ async fn cancel_kills_the_whole_process_group() {
 #[tokio::test]
 async fn times_out() {
     let (d, ex) = setup();
-    let mut r = req(d.path(), Rendered::Script("sleep 30".into()));
+    let mut r = req(d.path(), Rendered::from("sleep 30"));
     r.timeout = Some(Duration::from_millis(200));
     assert_eq!(
         ex.execute(r, CancellationToken::new()).await.unwrap(),

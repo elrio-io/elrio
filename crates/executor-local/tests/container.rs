@@ -87,7 +87,7 @@ async fn sandbox_is_hermetic() {
     let ex = ContainerExecutor::new(rt);
     let out = ex
         .execute(
-            req(d.path(), &pinned, Rendered::Script(script.into())),
+            req(d.path(), &pinned, Rendered::from(script)),
             CancellationToken::new(),
         )
         .await
@@ -135,11 +135,7 @@ async fn oversized_cpu_requests_are_capped() {
         return;
     };
     let d = workdir();
-    let mut r = req(
-        d.path(),
-        &pinned,
-        Rendered::Script("echo ok > out/x".into()),
-    );
+    let mut r = req(d.path(), &pinned, Rendered::from("echo ok > out/x"));
     r.resources.cpus = 4096;
     let out = ContainerExecutor::new(rt)
         .execute(r, CancellationToken::new())
@@ -253,7 +249,7 @@ async fn run_script(
     let d = workdir();
     let out = ex
         .execute(
-            req(d.path(), image, Rendered::Script(script.into())),
+            req(d.path(), image, Rendered::from(script)),
             CancellationToken::new(),
         )
         .await
@@ -312,7 +308,7 @@ async fn image_entrypoint_is_honoured() {
     let pinned = entrypoint_image(&rt, &base);
     let d = workdir();
     let ex = ContainerExecutor::new(rt);
-    let script = Rendered::Script("echo \"$HOOK\" > out/hook".into());
+    let script = Rendered::from("echo \"$HOOK\" > out/hook");
     let out = ex
         .execute(req(d.path(), &pinned, script), CancellationToken::new())
         .await
@@ -340,7 +336,7 @@ async fn cancel_kills_and_removes_the_container() {
         return;
     };
     let d = workdir();
-    let r = req(d.path(), &pinned, Rendered::Script("sleep 600".into()));
+    let r = req(d.path(), &pinned, Rendered::from("sleep 600"));
     let name = format!("elrio-{}-", r.attempt.to_string().to_lowercase());
     let cancel = CancellationToken::new();
     let task = tokio::spawn({
@@ -391,11 +387,7 @@ async fn missing_images_are_pulled_by_immutable_reference_and_verified() {
     assert!(status.success());
     let d = workdir();
     let ex = ContainerExecutor::new(rt.clone());
-    let mut r = req(
-        d.path(),
-        &busybox,
-        Rendered::Script("echo pulled > out/x".into()),
-    );
+    let mut r = req(d.path(), &busybox, Rendered::from("echo pulled > out/x"));
     r.image_ref = Some(pull_ref);
     let out = ex.execute(r, CancellationToken::new()).await.unwrap();
     assert_eq!(
@@ -413,7 +405,7 @@ async fn missing_images_are_pulled_by_immutable_reference_and_verified() {
             digest: format!("sha256:{}", "0".repeat(64)),
             ..busybox
         },
-        Rendered::Script("true".into()),
+        Rendered::from("true"),
     );
     wrong.image_ref = alpine.pull_ref.clone();
     let err = ex

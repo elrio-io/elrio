@@ -40,7 +40,7 @@ fn workdir() -> tempfile::TempDir {
 fn req(root: &Path, pinned: &PinnedImage, script: &str, memory_mb: u64) -> ExecRequest {
     ExecRequest {
         workdir: root.join("work"),
-        command: Rendered::Script(script.into()),
+        command: Rendered::from(script),
         env: ResolvedEnv::Container {
             image_digest: pinned.digest.clone(),
             platform: pinned.platform.clone(),

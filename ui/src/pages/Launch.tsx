@@ -137,7 +137,7 @@ function SettingField({
               {s.description}
             </span>
           )}
-          {s.type === "number" && `${takes(s)}. `}
+          {(s.type === "number" || s.type === "options") && `${takes(s)}. `}
           {own === undefined ? "Required." : `The pipeline's own: ${own}.`}
         </>
       }

@@ -40,10 +40,10 @@ test("settings_are_filled_in_with_the_pipelines_own_and_checked_before_the_revie
   await expect(field(page, "group").getByRole("alert")).toHaveText("group must be chosen");
   // What only elrio can tell leads back here from the review.
   await field(page, "times").getByRole("textbox").fill("3");
-  await field(page, "group").getByRole("textbox").fill("lab; rm");
+  await field(page, "group").getByRole("textbox").fill("-o lab");
   await next(page).click();
   const problems = page.locator('[data-field="problems"]');
-  await expect(problems).toContainText("group can have only letters, digits, spaces and");
+  await expect(problems).toContainText('group can\'t be "-o lab"');
   await problems.getByRole("button", { name: "Fix in Settings" }).click();
   await expect(field(page, "times").getByRole("textbox")).toHaveValue("3");
   // Chromium logs the 422 answer of the check as an error.
@@ -53,7 +53,7 @@ test("settings_are_filled_in_with_the_pipelines_own_and_checked_before_the_revie
 test("a_run_shows_its_settings_and_what_they_left_out_and_is_compared_by_them", async ({ page }) => {
   test.setTimeout(150_000);
   await settings(page);
-  await field(page, "group").getByRole("textbox").fill("lab");
+  await field(page, "group").getByRole("textbox").fill("R&D #3");
   await next(page).click();
   const preview = page.locator('[data-field="preview"]');
   await expect(preview).toContainText("upper runs once");
@@ -64,12 +64,14 @@ test("a_run_shows_its_settings_and_what_they_left_out_and_is_compared_by_them", 
   await settings(page);
   await field(page, "loud").getByRole("switch").uncheck();
   await field(page, "times").getByRole("textbox").fill("3");
-  await field(page, "group").getByRole("textbox").fill("lab");
+  await field(page, "group").getByRole("textbox").fill("R&D #3");
+  await expect(field(page, "extra")).toContainText("Options for a program, such as --name 3. The pipeline's own: nothing.");
+  await field(page, "extra").getByRole("textbox").fill("--for 'a  b'");
   await next(page).click();
   await expect(preview.locator('[data-left-out="upper"]')).toHaveText("upper is left out: loud is no");
-  await expect(page.getByText("group lab; loud no (the pipeline's own is yes); style plain; times 3 (the pipeline's own is 1)")).toBeVisible();
+  await expect(page.getByText("extra --for 'a  b' (the pipeline's own is nothing); group R&D #3; loud no (the pipeline's own is yes); style plain; times 3 (the pipeline's own is 1)")).toBeVisible();
   await next(page).click();
-  await expect(page.locator('[data-field="start-line"]')).toContainText("with group lab, loud no, times 3, reading 1 file");
+  await expect(page.locator('[data-field="start-line"]')).toContainText("with extra --for 'a  b', group R&D #3, loud no, times 3, reading 1 file");
   await page.getByRole("button", { name: "Back" }).click();
   await expect(preview).toBeVisible();
   const second = await start(page);
@@ -79,7 +81,12 @@ test("a_run_shows_its_settings_and_what_they_left_out_and_is_compared_by_them", 
   const chosen = page.locator('[data-field="chosen"]');
   await expect(chosen.locator('[data-setting="loud"]')).toHaveText("no changed from yes");
   await expect(chosen.locator('[data-setting="style"]')).toHaveText("plain");
-  await expect(chosen.locator('[data-setting="group"]')).toHaveText("lab chosen for this run");
+  await expect(chosen.locator('[data-setting="group"]')).toHaveText("R&D #3 chosen for this run");
+
+  // The step got the text whole, and each option as a word of its own.
+  await page.goto(`${second}?tab=results`);
+  await page.getByRole("link", { name: "out.txt" }).first().click();
+  await expect(page.locator('[data-field="text"]')).toContainText("plain R&D #3 --for a  b");
 
   await page.goto(`${first}/compare/${second.split("/").pop()}`);
   const loud = page.locator('[data-pair="setting:loud"]');
@@ -93,7 +100,7 @@ test("a_run_shows_its_settings_and_what_they_left_out_and_is_compared_by_them", 
   await next(page).click();
   await expect(field(page, "loud").getByRole("switch")).not.toBeChecked();
   await expect(field(page, "times").getByRole("textbox")).toHaveValue("3");
-  await expect(field(page, "group").getByRole("textbox")).toHaveValue("lab");
+  await expect(field(page, "group").getByRole("textbox")).toHaveValue("R&D #3");
 });
 
 test("a_pipelines_page_says_what_can_be_chosen_and_which_steps_depend_on_it", async ({ page }) => {

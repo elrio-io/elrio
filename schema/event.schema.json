@@ -1730,6 +1730,13 @@
         },
         {
           "type": "string"
+        },
+        {
+          "description": "Each item is an argument of its own.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       ]
     },

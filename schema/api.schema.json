@@ -4958,6 +4958,13 @@
         },
         {
           "type": "string"
+        },
+        {
+          "description": "Each item is an argument of its own.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       ]
     },
@@ -7556,9 +7563,14 @@
           "const": "number"
         },
         {
-          "description": "Letters, digits, spaces and a few marks that no shell acts on.",
+          "description": "Any text on one line that doesn't start with an option.",
           "type": "string",
           "const": "text"
+        },
+        {
+          "description": "Options for a program, such as `--gzip --fastqc`. Each word is an\nargument of its own, and quotes keep words together.",
+          "type": "string",
+          "const": "options"
         },
         {
           "description": "`true` or `false`.",

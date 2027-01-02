@@ -71,7 +71,7 @@ impl Executor for ProcessExecutor {
         }
         let argv = match &req.command {
             Rendered::Argv(argv) => argv.clone(),
-            Rendered::Script(script) => script_argv(script),
+            Rendered::Script { values, script } => script_argv(values, script),
         };
         let (prog, args) = argv
             .split_first()

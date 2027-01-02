@@ -138,6 +138,35 @@ denies `unsafe`, so SIGPIPE is not reset.
   `{outputs.X}` and, filled in before the plan, `{settings.X}` (§4.6) only, with `{{` as an escape. No conditionals, no filters, and
   no third-party template engine, because template semantics are part of task
   identity and must never change underneath us.
+- **A value is never part of a script.** A program gets each value as one
+  argument, whatever is in it, or one for each item of a list (a param that
+  is a list, an input with several files, a setting of type `options`).
+  `engine::values::lift` first makes every `{settings.x}`, `{row.x}` and
+  `{key}` of a command a param, such as `row_label`, so there is one way in.
+  `core_types::script` then reads the script's quotes, `$(...)`, `[[ ... ]]`,
+  `$((...))` and `<<`, and writes `"${elrio_params_row_label}"` or what that
+  place needs. `Rendered::Script.values` assigns those variables before the
+  script. A value of only letters, digits and `_-./,:+@%` is written out, which
+  means the same and keeps long lists of files short, except in the lines after
+  `<<END`, which a value `END` would end.
+- **Where text can't be an argument, the pipeline is refused when it is added**
+  (`Place::refuses`, `values::wrong_place`): in single quotes, where it is mostly
+  code for a program such as awk, in `[[ ... ]]`, `((...))` and `${...}`, and after
+  `<<'END'`. So it is in a script that the shell may read otherwise than the scan
+  does, such as one with a `case` inside `$(...)`, and a construct that the scan
+  doesn't know belongs there. Numbers, choices, keys, columns with `accepts` and
+  the pipeline's own text are allowed if they are plain. A placeholder right
+  after `$` or `\` is refused too.
+- **A script gets no `$(`, `${` or backtick from outside the pipeline**
+  (`template::no_code`), because bash reads even a variable as code where a
+  script counts with it, as in `(( n > 5 ))`, and reading the script can't show
+  every such place. The names of files are checked when the task starts.
+- **A value can't add an option.** Programs such as `tar` have options that
+  name a command to run. So `values::no_option` refuses a word that starts with
+  `-` because of a value from outside the pipeline, unless a digit or `.`
+  follows. `{row.a}-{row.b}` with an empty `a` is such a word. An option that the
+  pipeline writes itself, such as `-{row.x}`, is its author's choice, and so is
+  a setting of type `options`.
 - **Templates cannot reference `resources`.** The resolver rejects them. If a
   tool needs a thread count, that is a param (`params.threads`), and the
   resolver can check `resources.cpus >= params.threads`. This makes "resources
@@ -362,15 +391,10 @@ launch chooses by name. `engine::settings` has all of it.
   every setting that a command, `when` or variant names, and the references
   in `otherwise`. A mistake in a step that is usually left out would otherwise
   show only when somebody chooses it.
-- **Text can't add a command.** A value goes into a script as it is, so
-  `settings::MARKS` lists the marks that are allowed, and none of them makes a
-  shell run anything. A word can't start with `-` either, unless a digit or `.`
-  follows, because programs such as `tar` have options that name a command to
-  run. Two texts can form such a word only together, as in
-  `{settings.a}-{settings.b}` with an empty `a`, so `no_made_option` looks once
-  more at each command, param and path with its values in place. Otherwise
-  whoever may start a run could add a command to it. An option that the pipeline
-  writes itself, such as `-{settings.a}`, is its author's choice.
+- **In a command, a setting is a param** of the step, such as
+  `settings_min_length`, and reaches it like any other value (§4.1). A `text`
+  can't start with an option. `options` become a list (`values::split`): quotes
+  keep words together, and nothing else has a meaning.
 - **Reuse.** With `--resume` or `--reuse-from`, `settings::differences` says
   first which settings differ from that run, in the terminal and in a preview.
 - **Choices from elsewhere.** `choices` is a list today. An object in its place
@@ -3649,6 +3673,13 @@ are no rules between settings and no expressions, so the form can show every
 choice and the preview can name every step left out. Memory and CPUs are not
 settings, because they don't belong in what identifies a result, and passwords
 can't be, because the history keeps every value.
+
+**Values are arguments, not text in a script** (§4.1). Nextflow pastes them
+in, so a sample called `c.76A>T` writes to a file `T`, and whoever fills in a
+samplesheet can change what a pipeline runs. We first refused the characters
+that a shell reads, which refused real names in biology. Quoting a value where
+it is pasted depends on reading the script correctly, and a mistake there would
+run the value. With a variable, such a mistake can't.
 
 **elrio never runs Nextflow underneath.** It would bring back
 Java, a second language and a second place to look when a run fails. Each

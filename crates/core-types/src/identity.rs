@@ -10,8 +10,9 @@ use crate::spec::{CommandTemplate, OutputDecl, OutputKind, ParamValue};
 use crate::{Digest, Name, RelPath};
 
 /// Version of the task-identity rules. Bump when anything that feeds the task
-/// hash changes meaning. History: 2 made every input a (possibly one-item) list.
-pub const IDENTITY_SCHEME: u32 = 2;
+/// hash changes meaning. History: 2 made every input a (possibly one-item) list;
+/// 3 made each value in a command one argument, whatever it contains.
+pub const IDENTITY_SCHEME: u32 = 3;
 
 /// Version of the hermetic sandbox profile (environment, mounts, network,
 /// hostname, shell). History: 2 fixed the container hostname (was random); 3 runs
@@ -142,7 +143,20 @@ mod tests {
     fn golden_task_hash() {
         assert_eq!(
             sample().task_hash().unwrap().to_hex(),
-            "b7bb37f39a4157a41d21d40c41f252f8e7fdbade6c4be03058adf3bf3875a2cc"
+            "13ce4f144d3d90d1c552e0722c0f2c0d88a1f184b35145ba99205aecba675fda"
+        );
+    }
+
+    /// A list is hashed as one, and not as its text.
+    #[test]
+    fn golden_task_hash_with_a_list() {
+        let mut v = sample();
+        let list = ["--gzip", "a b"].map(str::to_owned).to_vec();
+        v.params
+            .insert("n".parse().unwrap(), ParamValue::List(list));
+        assert_eq!(
+            v.task_hash().unwrap().to_hex(),
+            "faaccc0c6892b2ff029f04f58f7e5315e8fc811891773ff634ecc377d744a48c"
         );
     }
 

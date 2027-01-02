@@ -85,14 +85,14 @@ have the same value, unless a step uses `per` to run for each value.
 
 | Field | Required | What it is |
 |---|---|---|
-| `type` | Yes | `"choice"`, `"number"` for a whole number, `"text"` or `"yes_no"` |
+| `type` | Yes | `"choice"`, `"number"` for a whole number, `"text"`, `"yes_no"`, or `"options"` for options of a program |
 | `description` | | What it does, for the people who choose it |
 | `default` | | The value if nobody chooses one. For `yes_no` it is `true` or `false`. Without it, every run has to choose |
 | `choices` | For `choice` | The values to choose from |
 | `min`, `max` | | The smallest and largest `number` |
 
-Text can have letters, digits, spaces and `_ - . , : / + = @ % ~ ^`, because it goes into
-commands. No word in it can start with `-`, unless a digit or `.` follows. Each setting is also an
+A `text` is one line, and can't start with `-` unless a digit or `.` follows. The words of
+`options` can, and each is [an argument of its own](#values-in-a-command). Each setting is also an
 option of `elrio run`, so it can't have the name of an input or of one of elrio's own options. If
 the pipeline has several tables, it can't have the name of a table either. [Let people choose settings](settings.md) shows how to use them.
 
@@ -120,7 +120,7 @@ the pipeline has several tables, it can't have the name of a table either. [Let 
 | `outputs` | Yes | [The files the step makes](#outputs-of-a-step) |
 | `inputs` | | [The files the step reads](#inputs-of-a-step) |
 | `for_each` | | [What to run it once for](#for_each). Without it, the step runs once |
-| `params` | | Settings for the command, such as `{ "threads": 4 }`: text, whole numbers, or `true` and `false`. Write a decimal number as text, `"0.05"` |
+| `params` | | Settings for the command, such as `{ "threads": 4 }`: text, whole numbers, `true` and `false`, or a list of texts. Write a decimal number as text, `"0.05"` |
 | `resources` | | `cpus`, 1 unless you say otherwise, and `memory_mb`, 1024 unless you say otherwise |
 | `variants` | | [A different command for some samples](#variants) |
 | `kind` | | `"decision"` for a step that [decides whether others run](#kind-and-when) |
@@ -145,13 +145,39 @@ elrio fills in these names. For a real brace, write it twice: `{{` or `}}`.
 
 | Name | Becomes | Can be used in |
 |---|---|---|
-| `{inputs.reads}` | The path of that input, or of all its files with spaces between them | `command` |
+| `{inputs.reads}` | The path of that input, or the paths of all its files, each an argument of its own | `command` |
 | `{outputs.count}` | The path of that output | `command` |
 | `{params.threads}` | That setting | `command` |
 | `{settings.peaks}` | What was chosen for that setting. Yes and no become `true` and `false` | `command`, `params`, `path`, `stage_as` |
 | `{key}` | The sample's name | `command`, `params`, `path`, `stage_as` |
 | `{row.group}` | The value in that column of the sample's row | `command`, `params`, `path`, `stage_as` |
 | `{i}` | The number of the file in a list | `stage_as` |
+
+#### Values in a command
+
+A program gets each value as one argument, whatever is in it. With
+`plot --label {row.label} --min 20`, the labels `day 3`, `c.76A>T` and `5'UTR` all reach `plot` as
+they are in the samplesheet, and the command needs no quotes.
+
+- **For several arguments, use a list.** With `"params": { "chroms": ["chr1", "chr2"] }`,
+  `{params.chroms}` is two arguments. The text `"chr1 chr2"` would be one.
+- **Write a program's options in the command itself,** as in `trim_galore --gzip {inputs.reads}`, or
+  as a list. An empty text is still an argument, and an empty list is none.
+- **A value can't start with `-` and a letter** if it comes from a samplesheet or a setting,
+  because the program could take it as an option. `--label={row.label}` is fine with any value.
+- **In some places, only some values work:** numbers, yes and no, a choice, `{key}`, a column with
+  `accepts`, and what `pipeline.json` says itself. These places are single quotes, `[[ … ]]`,
+  `((…))`, `${{…}}` and the lines after `<<'END'`. Other text could be read as code there, so elrio
+  refuses the pipeline when you add it, and says what to change. After `<<'END'` and in `((…))`
+  and `${{…}}`, a choice with a space doesn't work either. To compare text, write
+  `[ {row.label} = control ]`. To use it in awk, put it in a variable:
+  `LABEL={row.label} awk '{{ print ENVIRON["LABEL"], $1 }}'`.
+- **elrio can't protect code that you write for another program** in double quotes or after `<<END`,
+  as in `python -c "…"`, `python - <<END` or `eval "…"`. That program reads the value as code. Give it
+  as an argument there too: `python script.py {row.label}`.
+- **In a script, text from outside the pipeline can't have `$(`, `${` or a backtick,** because bash
+  runs these where a script counts with a value. elrio says so before the run starts.
+  In a command written as a list, they are fine.
 
 ### Inputs of a step
 

@@ -73,8 +73,11 @@ pub enum SettingType {
     Choice,
     /// A whole number. Write a decimal as text.
     Number,
-    /// Letters, digits, spaces and a few marks that no shell acts on.
+    /// Any text on one line that doesn't start with an option.
     Text,
+    /// Options for a program, such as `--gzip --fastqc`. Each word is an
+    /// argument of its own, and quotes keep words together.
+    Options,
     /// `true` or `false`.
     YesNo,
 }
@@ -596,15 +599,24 @@ pub enum ParamValue {
     Bool(bool),
     Int(i64),
     Str(String),
+    /// Each item is an argument of its own.
+    List(Vec<String>),
 }
 
 impl ParamValue {
-    /// The text substituted into a command template.
+    /// The value as text, such as for a message or a path.
     pub fn render(&self) -> String {
+        self.words().join(" ")
+    }
+
+    /// The arguments that it is in a command: one, or one for each item of
+    /// a list.
+    pub fn words(&self) -> Vec<String> {
         match self {
-            Self::Bool(b) => b.to_string(),
-            Self::Int(i) => i.to_string(),
-            Self::Str(s) => s.clone(),
+            Self::Bool(b) => vec![b.to_string()],
+            Self::Int(i) => vec![i.to_string()],
+            Self::Str(s) => vec![s.clone()],
+            Self::List(items) => items.clone(),
         }
     }
 }
@@ -612,10 +624,10 @@ impl ParamValue {
 impl<'de> Deserialize<'de> for ParamValue {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
-        impl serde::de::Visitor<'_> for V {
+        impl<'de> serde::de::Visitor<'de> for V {
             type Value = ParamValue;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a string, integer or boolean")
+                f.write_str("a string, integer, boolean or list of strings")
             }
             fn visit_bool<E>(self, v: bool) -> Result<ParamValue, E> {
                 Ok(ParamValue::Bool(v))
@@ -638,6 +650,16 @@ impl<'de> Deserialize<'de> for ParamValue {
             }
             fn visit_string<E>(self, v: String) -> Result<ParamValue, E> {
                 Ok(ParamValue::Str(v))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<ParamValue, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(ParamValue::List(items))
             }
         }
         d.deserialize_any(V)

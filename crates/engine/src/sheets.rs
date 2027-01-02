@@ -172,8 +172,12 @@ fn row_columns(step: &SpecStep) -> Vec<Name> {
                   outputs: &BTreeMap<Name, OutputDecl>,
                   out: &mut Vec<Name>| {
         for p in params.values() {
-            if let ParamValue::Str(s) = p {
-                out.extend(placeholders(s, false));
+            match p {
+                ParamValue::Str(s) => out.extend(placeholders(s, false)),
+                ParamValue::List(items) => {
+                    out.extend(items.iter().flat_map(|s| placeholders(s, false)));
+                }
+                ParamValue::Bool(_) | ParamValue::Int(_) => {}
             }
         }
         for o in outputs.values() {

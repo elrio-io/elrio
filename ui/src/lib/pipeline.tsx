@@ -28,12 +28,13 @@ export function holds(c: SheetColumn, local: boolean): string {
 }
 
 /** A setting's value, such as `yes`, `3` or `broad`. */
-export const settingWords = (v: ParamValue): string => (v === true ? "yes" : v === false ? "no" : v === "" ? "nothing" : String(v));
+export const settingWords = (v: ParamValue): string => (v === true ? "yes" : v === false ? "no" : v === "" ? "nothing" : Array.isArray(v) ? v.join(", ") : String(v));
 
 /** What a setting can be, such as "A whole number from 1 to 9". */
 export function takes(s: LaunchSetting): string {
   if (s.type === "yes_no") return "Yes or no";
   if (s.type === "text") return "Text";
+  if (s.type === "options") return "Options for a program, such as --name 3";
   if (s.type === "choice") {
     const all = s.choices ?? [];
     return all.length > 1 ? `${all.slice(0, -1).join(", ")} or ${all[all.length - 1]}` : all.join("");

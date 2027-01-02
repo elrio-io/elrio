@@ -25,6 +25,18 @@ says that the server "did not answer", and leaves the upgrade out of the install
 in a pipeline's package list could use the AWS rights of elrio's machines while elrio built the
 pipeline's container. It could then read and change the files and runs of every project.
 
+**Values in commands work in a new way, which closes another hole.** In 0.4.0 and older, text in a
+samplesheet became part of a step's script, so it could change what the step runs. Now a program
+gets each value [as one argument](pipeline-json.md#values-in-a-command). For your pipelines, this
+means:
+
+- Steps that finished before the update can't be reused, once, because every step has a new
+  identity. Old runs and their files stay as they are.
+- A param that holds several options as one text, such as `"--gzip --fastqc"`, no longer works. Write
+  them in the command, or as a list: `["--gzip", "--fastqc"]`.
+- elrio refuses a pipeline that has text from a samplesheet in single quotes, `[[ … ]]` or another
+  place where it could be read as code, and says how to write it.
+
 **Update the `elrio-install` role when an admin has time.** This upgrade works without it, but a
 later one may need the role's new permission. Someone with admin rights runs [step 1 of the AWS
 page](../deploy/aws/README.md#1-make-the-elrio-install-role) again, with the same options as the

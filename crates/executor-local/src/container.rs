@@ -542,8 +542,8 @@ impl ContainerExecutor {
                 }
                 args.extend(argv.iter().cloned());
             }
-            Rendered::Script(script) => {
-                args.extend(script_argv(script));
+            Rendered::Script { values, script } => {
+                args.extend(script_argv(values, script));
             }
         }
         Ok(args)

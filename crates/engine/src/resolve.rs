@@ -24,6 +24,7 @@ use core_types::template::{self, TemplateError};
 use core_types::{Digest, Key, Name, RelPath, SourceId, StepId};
 
 use crate::dag;
+use crate::values;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ResolveError {
@@ -1240,25 +1241,52 @@ pub(crate) fn expand(
         out.variants = None;
     }
 
-    let sub = |s: &str, escape: bool| substitute(s, key, row, escape).map_err(invalid);
-    out.command = match out.command.take() {
-        Some(CommandTemplate::Argv(v)) => Some(CommandTemplate::Argv(
-            v.iter().map(|a| sub(a, true)).collect::<Result<_, _>>()?,
-        )),
-        Some(CommandTemplate::Script(s)) => Some(CommandTemplate::Script(sub(&s, true)?)),
-        None => {
-            return Err(invalid(
-                "has no command (and no variant supplied one)".into(),
-            ));
+    let mut command = out
+        .command
+        .take()
+        .ok_or_else(|| invalid("has no command (and no variant supplied one)".into()))?;
+    let script = matches!(command, CommandTemplate::Script(_));
+    let sub = |s: &str| {
+        let text = substitute(s, key, row).map_err(invalid)?;
+        if text != s {
+            values::no_code(script, &text).map_err(invalid)?;
         }
+        Ok::<_, ResolveError>(text)
     };
-    for v in out.params.values_mut() {
-        if let ParamValue::Str(s) = v {
-            *s = sub(s, false)?;
+    let taken = out.params.keys().cloned().collect();
+    let value = |inner: &str| values::in_row(inner, key, |col| row_value(row, col));
+    let lifted = values::lift(&mut command, &taken, value).map_err(invalid)?;
+    for (_, text) in lifted.values() {
+        values::no_code(script, text).map_err(invalid)?;
+    }
+    let mut chosen: BTreeSet<Name> = lifted.keys().cloned().collect();
+    for (name, v) in &mut out.params {
+        match v {
+            ParamValue::Str(s) => {
+                if values::starts_with_value(s) {
+                    chosen.insert(name.clone());
+                }
+                *s = sub(s)?;
+            }
+            ParamValue::List(items) => {
+                for item in items {
+                    let outside = values::starts_with_value(item);
+                    *item = sub(item)?;
+                    if outside && values::is_option(item) {
+                        return Err(invalid(values::option_message(item)));
+                    }
+                }
+            }
+            ParamValue::Bool(_) | ParamValue::Int(_) => {}
         }
     }
+    let lifted = lifted.into_iter();
+    out.params
+        .extend(lifted.map(|(n, (_, v))| (n, ParamValue::Str(v))));
+    values::no_option(&command, &out.params, &chosen).map_err(invalid)?;
+    out.command = Some(command);
     for o in out.outputs.values_mut() {
-        let path = sub(o.path.as_str(), false)?;
+        let path = sub(o.path.as_str())?;
         o.path = path
             .parse()
             .map_err(|e| invalid(format!("output path {path:?}: {e}")))?;
@@ -1280,32 +1308,19 @@ fn row_value(row: Option<&TaskRow>, col: &str) -> Result<String, String> {
     value_of(row, &col)
 }
 
-/// Replaces `{key}` and `{row.<column>}`. In command templates (`escape`),
-/// existing `{{`/`}}` escapes and other placeholders are kept, and
-/// substituted values have their braces escaped.
-fn substitute(
-    s: &str,
-    key: Option<&Key>,
-    row: Option<&TaskRow>,
-    escape: bool,
-) -> Result<String, String> {
-    fill(s, escape, |inner| {
-        Ok(if inner == "key" {
-            Some(key.ok_or("uses {key} but has no for_each")?.to_string())
-        } else if let Some(col) = inner.strip_prefix("row.") {
-            Some(row_value(row, col)?)
-        } else {
-            None
-        })
+/// Replaces `{key}` and `{row.<column>}` in a param or a path, and keeps
+/// other text in braces.
+fn substitute(s: &str, key: Option<&Key>, row: Option<&TaskRow>) -> Result<String, String> {
+    replace(s, false, |inner| {
+        values::in_row(inner, key, |col| row_value(row, col))
     })
 }
 
-/// Replaces each `{name}` in `s` that `value` has a value for, and keeps the
-/// others. In a command (`escape`), `{{` is a brace, and braces in a value
-/// are written that way.
-pub(crate) fn fill(
+/// Replaces each `{name}` in `s` that `value` has something for, and keeps
+/// the others. In a command, `{{` is a brace.
+pub(crate) fn replace(
     s: &str,
-    escape: bool,
+    command: bool,
     mut value: impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> Result<String, String> {
     let mut out = String::new();
@@ -1313,7 +1328,7 @@ pub(crate) fn fill(
     while let Some(start) = rest.find('{') {
         out.push_str(&rest[..start]);
         let after = &rest[start..];
-        if escape && after.starts_with("{{") {
+        if command && after.starts_with("{{") {
             out.push_str("{{");
             rest = &after[2..];
             continue;
@@ -1323,7 +1338,6 @@ pub(crate) fn fill(
             return Ok(out);
         };
         match value(&after[1..end])? {
-            Some(v) if escape => out.push_str(&v.replace('{', "{{").replace('}', "}}")),
             Some(v) => out.push_str(&v),
             None => out.push_str(&after[..=end]),
         }
@@ -1342,7 +1356,7 @@ fn substitute_keep_items(
     let protected = s
         .replace("{i}", "\u{0}i\u{0}")
         .replace("{key}", "\u{0}key\u{0}");
-    let done = substitute(&protected, key, row, false)?;
+    let done = substitute(&protected, key, row)?;
     Ok(done
         .replace("\u{0}i\u{0}", "{i}")
         .replace("\u{0}key\u{0}", "{key}"))
@@ -1570,11 +1584,6 @@ pub(crate) fn stage(
             .or_else(|| inst.key.as_ref().map(ToString::to_string))
             .unwrap_or_default();
         let s = template.replace("{i}", &i.to_string()).replace("{key}", &k);
-        if list && s.chars().any(char::is_whitespace) {
-            return Err(invalid(format!(
-                "input {name}: list paths may not contain whitespace ({s:?})"
-            )));
-        }
         let stage_as: RelPath = s
             .parse()
             .map_err(|e| invalid(format!("input {name}: stage_as {s:?}: {e}")))?;
@@ -1851,21 +1860,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn substitution_escapes_command_values_and_keeps_placeholders() {
+    fn a_params_text_keeps_other_placeholders() {
         let key: Key = "S1".parse().unwrap();
         let row = TaskRow {
             cells: [("mode".parse().unwrap(), Value::Text("a{b}".into()))].into(),
             ..TaskRow::default()
         };
-        let got = substitute(
-            "x {key} {row.mode} {inputs.r1} {{lit}}",
-            Some(&key),
-            Some(&row),
-            true,
-        )
-        .unwrap();
-        assert_eq!(got, "x S1 a{{b}} {inputs.r1} {{lit}}");
-        assert!(substitute("{row.mode}", None, None, false).is_err());
+        let got = substitute("x {key} {row.mode} {other}", Some(&key), Some(&row));
+        assert_eq!(got.unwrap(), "x S1 a{b} {other}");
+        assert!(substitute("{row.mode}", None, None).is_err());
         assert_eq!(
             substitute_keep_items("p/{key}/{i}_{row.mode}", Some(&key), Some(&row)).unwrap(),
             "p/{key}/{i}_a{b}"
