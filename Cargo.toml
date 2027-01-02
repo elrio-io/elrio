@@ -11,7 +11,7 @@ publish = false
 
 [workspace.dependencies]
 # The operating system's own store for an agent's key (ARCHITECTURE.md §13, §19).
-keyring-core = "=1.1.0"
+keyring-core = "=1.1.1"
 apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
 windows-native-keyring-store = "=1.1.0"
 core-types = { path = "crates/core-types" }
@@ -34,11 +34,11 @@ axum = "0.8.9"
 # Pinned to releases at least 7 days old when added.
 aws-config = { version = "=1.15.0", features = ["behavior-version-latest"] }
 aws-credential-types = "=1.4.0"
-aws-sdk-cloudformation = "=1.148.0"
-aws-sdk-s3 = "=1.166.0"
-aws-sdk-ssm = "=1.143.0"
-aws-sdk-route53 = "=1.143.0"
-aws-sdk-sts = "=1.134.0"
+aws-sdk-cloudformation = "=1.149.0"
+aws-sdk-s3 = "=1.167.0"
+aws-sdk-ssm = "=1.144.0"
+aws-sdk-route53 = "=1.144.0"
+aws-sdk-sts = "=1.135.0"
 sha2 = "0.11"
 rust-embed = "8.13.0"
 clap = { version = "4.6", features = ["derive", "env", "string"] }
