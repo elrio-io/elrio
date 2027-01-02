@@ -12,6 +12,7 @@ page says what works, what we have only tried in tests, and what is missing.
 | [Choose settings](settings.md) when you start a run, in the web UI, a terminal or through an agent | Works |
 | Build containers from a list of packages | Works |
 | Count genes in RNA-seq samples, with [a ready-made pipeline](https://github.com/elrio-io/pipelines/blob/main/rnaseq/README.md) | Works on small test samples, on Linux. Not tried on a Mac, nor on a whole human genome |
+| Find the genes that differ between groups of samples, with [a ready-made pipeline](https://github.com/elrio-io/pipelines/blob/main/compare_groups/README.md) | Works on Linux. On nf-core's test data, up to 24 samples, it finds the same genes as nf-core. Not tried on a Mac or on AWS |
 | Reuse results from a run you name, and resume a failed one | Works |
 | Trace a file back to its inputs, and compare two runs | Works |
 | Save a run's results as a folder | Works |
